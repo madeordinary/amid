@@ -6,7 +6,8 @@ enum HistoryCommitStage: Sendable { case generationsDurable, manifestDurable }
 enum HistoryMemoryStage: String, Sendable { case decoded, validated, assigned, decodeReturned, enforced, enforceReturned, grouped, encoded, written, indexReady, loadReturned }
 
 public actor HistoryStore {
-    private struct Archive: Codable { var version: Int = 3; var settings: HistorySettings; var aggregates: [HistoryAggregate]; var alerts: [AlertEvent]; var actions: [ActionRecord]; var shortenedByCap: Bool; var segmentFiles: [String]? = nil }
+    /// Version 4 manifests and generations use the compressed `AMZ1` envelope; versions 1...3 still load.
+    private struct Archive: Codable { var version: Int = 4; var settings: HistorySettings; var aggregates: [HistoryAggregate]; var alerts: [AlertEvent]; var actions: [ActionRecord]; var shortenedByCap: Bool; var segmentFiles: [String]? = nil }
     private let directory: URL
     private let keyProvider: any HistoryKeyProvider
     private let maxBytes: Int
@@ -42,6 +43,15 @@ public actor HistoryStore {
     private var workingName: String?
     private var revision: UInt64 = 0
     private var entityListCache: [HistoryEntity]?
+    private var entityDirectoryBuilds = 0
+    // Entity membership: committed generations containing each token, plus one for the working minute's rows.
+    private var memberRefs: [Int:Int] = [:]
+    private var workingMembers = Set<Int>()
+    // Quiet system groups fold into one Other row unless recently active (RAM only; entity ID -> last seen).
+    private static let promotionCPUPercent = 1.0
+    private static let promotionMemoryBytes = 100.0 * 1024 * 1024
+    private static let demotionSeconds: TimeInterval = 3600
+    private var promoted: [String:Date] = [:]
     private struct CachedBucket { var generation: String; var points: [HistoryAggregate] }
     private struct QueryCache { var entity: String; var buckets: [String:CachedBucket] }
     private var queryCaches: [QueryCache] = []
@@ -88,27 +98,26 @@ public actor HistoryStore {
         guard let first = rows.first, rows.allSatisfy({ segmentName($0) == segmentName(first) }), Set(rows.map(\.id)).count == rows.count else { throw HistoryStorageError.invalidEnvelope }
         var members = Set<Int>()
         for row in rows {
-            let token: Int
-            if let existing = tokens[row.entityID] { token = existing }
-            else { token = nextToken; nextToken += 1; tokens[row.entityID] = token }
+            let token = token(for:row.entityID)
             members.insert(token)
-            if entityRecords[token].map({ $0.latest <= row.start }) ?? true { entityRecords[token] = EntityRecord(id:row.entityID,name:row.name,latest:row.start) }
+            record(row, token:token)
         }
         return Bucket(path:path,bytes:bytes,count:rows.count,first:rows.map(\.start).min()!,last:rows.map(\.start).max()!,end:rows.map { $0.start.addingTimeInterval($0.resolution) }.max()!,resolution:first.resolution,members:members.sorted(),migration:rows.contains { $0.requiresPersistenceMigration },noncanonical:rows.contains { hasSignedZero($0) || $0.resolution != 3600 || $0.start.timeIntervalSince1970 != floor($0.start.timeIntervalSince1970 / 3600) * 3600 })
     }
     private func decodeAndAssignArchive() throws -> SymmetricKey {
         try validateDirectory()
         let encrypted = try Data(contentsOf:file)
-        guard encrypted.prefix(4) == Data("AMID".utf8) else { throw HistoryStorageError.invalidEnvelope }
+        guard HistoryEnvelope.hasKnownMagic(encrypted) else { throw HistoryStorageError.invalidEnvelope }
         let loadKey = try keyProvider.existingKey()
         let archive = try JSONDecoder().decode(Archive.self,from:decrypt(encrypted,using:loadKey))
-        guard (1...3).contains(archive.version) else { throw HistoryStorageError.unsupportedVersion(archive.version) }
+        guard (1...4).contains(archive.version) else { throw HistoryStorageError.unsupportedVersion(archive.version) }
         // No key or decoded row array is retained by the actor after this synchronous operation.
-        catalog.removeAll(); tokens.removeAll(); entityRecords.removeAll(); nextToken = 0
+        resetDirectory(); nextToken = 0
         aggregates.removeAll(); aggregateIndex.removeAll(); workingName = nil; workingCommittedIDs.removeAll(); dirtySegments.removeAll(); stagedWrites = 0
         clearQueryCache()
         var candidate: [String:Bucket] = [:]
-        if archive.version == 3 {
+        // Version 4 lists committed generations exactly as version 3 did; both may reference legacy `AMID` buckets.
+        if archive.version >= 3 {
             guard let files = archive.segmentFiles else { throw HistoryStorageError.invalidEnvelope }
             for name in files {
                 guard name.hasPrefix("bucket-"), name.hasSuffix(".aesgcm"), !name.contains("/"), !name.contains("..") else { throw HistoryStorageError.invalidEnvelope }
@@ -134,7 +143,8 @@ public actor HistoryStore {
         }
         memoryObserver?(.decoded, candidate.values.reduce(0) { $0 + $1.count } + archive.aggregates.count, 0)
         memoryObserver?(.validated, candidate.values.reduce(0) { $0 + $1.count } + archive.aggregates.count, 0)
-        settings = archive.settings; catalog = candidate; alerts = archive.alerts; actions = archive.actions
+        settings = archive.settings; alerts = archive.alerts; actions = archive.actions
+        for (logical,entry) in candidate { setCatalog(logical,entry) }
         shortened = archive.shortenedByCap; bytes = encrypted.count + candidate.values.reduce(0) { $0 + $1.bytes }; failure = nil
         for (logical,rows) in inlineGroups {
             let existing = try catalog[logical].map { try readBucket($0,using:loadKey) } ?? []
@@ -155,28 +165,51 @@ public actor HistoryStore {
     public func metadata() -> HistoryMetadata {
         HistoryMetadata(settings:settings,alerts:alerts,actions:actions,aggregateCount:failure == nil ? aggregateCount : 0,storageBytes:bytes,shortenedByCap:shortened,error:failure,revision:revision)
     }
+    /// Every entity with at least one retained row, named by its most recently observed row.
+    /// Rebuilt only after a membership or name change; it never decrypts a bucket.
     public func entities() -> [HistoryEntity] {
         guard failure == nil else { return [] }
         if let entityListCache { return entityListCache }
-        let active = Set(catalog.values.flatMap(\.members)).union(aggregates.compactMap { tokens[$0.entityID] })
-        do {
-            var key: SymmetricKey?
-            for token in active {
-                guard let record = entityRecords[token] else { continue }
-                let entries = catalog.values.filter { $0.members.contains(token) }
-                let latestStored = max(entries.map(\.last).max() ?? .distantPast, aggregates.filter { $0.entityID == record.id }.map(\.start).max() ?? .distantPast)
-                if record.latest > latestStored {
-                    let rows: [HistoryAggregate]
-                    if let entry = entries.max(by:{ $0.last < $1.last }) {
-                        if key == nil { key = try keyProvider.existingKey() }
-                        rows = try readBucket(entry,using:key!).filter { $0.entityID == record.id }
-                    } else { rows = aggregates.filter { $0.entityID == record.id } }
-                    if let latest = rows.max(by:{ $0.start < $1.start }) { entityRecords[token] = EntityRecord(id:record.id,name:latest.name,latest:latest.start) }
-                }
-            }
-        } catch { unavailable(); return [] }
-        let result = active.compactMap { entityRecords[$0] }.map { HistoryEntity(id:$0.id,name:$0.name) }.sorted { lhs,rhs in lhs.id == "system" ? rhs.id != "system" : rhs.id == "system" ? false : lhs.id < rhs.id }
+        func rank(_ id: String) -> Int { id == HistoryEntityID.system ? 0 : id == HistoryEntityID.other ? 1 : 2 }
+        let result = memberRefs.keys.compactMap { entityRecords[$0] }.map { HistoryEntity(id:$0.id,name:$0.name) }
+            .sorted { rank($0.id) == rank($1.id) ? $0.id < $1.id : rank($0.id) < rank($1.id) }
+        entityDirectoryBuilds += 1
         entityListCache = result; return result
+    }
+    func entityDirectoryDiagnostics() -> (builds: Int, memberTokens: Int) { (entityDirectoryBuilds, memberRefs.count) }
+    private func token(for entityID: String) -> Int {
+        if let existing = tokens[entityID] { return existing }
+        let token = nextToken; nextToken += 1; tokens[entityID] = token; return token
+    }
+    /// Keeps the latest observed name; a changed name refreshes the cached directory.
+    private func record(_ row: HistoryAggregate, token: Int) {
+        guard entityRecords[token].map({ $0.latest <= row.start }) ?? true else { return }
+        if entityRecords[token]?.name != row.name { entityListCache = nil }
+        entityRecords[token] = EntityRecord(id:row.entityID,name:row.name,latest:row.start)
+    }
+    private func retainMember(_ token: Int) {
+        let count = memberRefs[token, default:0]
+        memberRefs[token] = count + 1
+        if count == 0 { entityListCache = nil }
+    }
+    private func releaseMember(_ token: Int) {
+        guard let count = memberRefs[token] else { return }
+        if count > 1 { memberRefs[token] = count - 1 } else { memberRefs.removeValue(forKey:token); entityListCache = nil }
+    }
+    /// The only catalog mutation path, so membership counts stay exact. New members are retained before old ones
+    /// are released: restaging a generation with the same entities is not a membership change.
+    private func setCatalog(_ logical: String, _ entry: Bucket?) {
+        let old = catalog[logical]
+        if let entry { for token in entry.members { retainMember(token) }; catalog[logical] = entry } else { catalog.removeValue(forKey:logical) }
+        if let old { for token in old.members { releaseMember(token) } }
+    }
+    private func resetDirectory() {
+        catalog.removeAll(); tokens.removeAll(); entityRecords.removeAll(); memberRefs.removeAll(); workingMembers.removeAll(); entityListCache = nil
+    }
+    private func isMember(_ token: Int, of entry: Bucket) -> Bool {
+        var low = 0, high = entry.members.count
+        while low < high { let middle = (low + high) / 2; if entry.members[middle] < token { low = middle + 1 } else { high = middle } }
+        return low < entry.members.count && entry.members[low] == token
     }
     public func clearQueryCache() { queryCaches.removeAll() }
     public func history(entityID: String, since: Date, until: Date) -> HistoryQuery {
@@ -184,7 +217,7 @@ public actor HistoryStore {
         guard since.timeIntervalSince1970.isFinite, until.timeIntervalSince1970.isFinite, since <= until, until.timeIntervalSince(since).isFinite, until.timeIntervalSince(since) <= 30 * 86400 else { return reply([],"Invalid history range.") }
         guard failure == nil else { return reply([],failure) }
         guard let token = tokens[entityID] else { return reply([],nil) }
-        let matching = catalog.filter { $0.value.last >= since && $0.value.first <= until && $0.key != workingName && $0.value.members.contains(token) }
+        let matching = catalog.filter { $0.value.last >= since && $0.value.first <= until && $0.key != workingName && isMember(token,of:$0.value) }
         var cache = queryCaches.first { $0.entity == entityID } ?? QueryCache(entity:entityID,buckets:[:])
         cache.buckets = cache.buckets.filter { matching[$0.key] != nil }
         var key: SymmetricKey?
@@ -229,21 +262,37 @@ public actor HistoryStore {
         let changedProjects = settings.excludedProjects != value.excludedProjects
         settings = value; recentHistoryCache = nil; recentEntitiesCache = nil; clearQueryCache()
         if let latest = recent.last { excludedAlertIDs = excludedEntities(in:latest) }
+        if changedApps || changedProjects { promoted = promoted.filter { !excluded($0.key) }; entityListCache = nil }
         if failure == nil && (changedApps || changedProjects) {
+            // Folded Other sums cannot subtract a newly excluded contribution, so any exclusion change purges them.
+            func purged(_ id: String) -> Bool { excluded(id) || id == HistoryEntityID.other || (changedApps && id.hasPrefix("project:")) || (changedProjects && id.hasPrefix("app:")) }
             do {
                 var key: SymmetricKey?
                 for logical in catalog.keys.sorted() {
                     if key == nil { key = try keyProvider.existingKey() }
-                    let rows = try readRows(logical,using:key!).filter { !excluded($0.entityID) && !(changedApps && $0.entityID.hasPrefix("project:")) && !(changedProjects && $0.entityID.hasPrefix("app:")) }
+                    let rows = try readRows(logical,using:key!).filter { !purged($0.entityID) }
                     try stage(rows,logical:logical,using:key!)
                 }
-                aggregates.removeAll { excluded($0.entityID) || (changedApps && $0.entityID.hasPrefix("project:")) || (changedProjects && $0.entityID.hasPrefix("app:")) }; rebuildAggregateIndex()
+                aggregates.removeAll { purged($0.entityID) }; rebuildAggregateIndex()
             } catch { unavailable() }
         }
         alerts.removeAll { settings.excludedApplications.contains($0.entityID) || isExcludedEntity($0.entityID) || (changedProjects && [.appCPU,.appMemoryGrowth,.lowActivityServer].contains($0.category)) }
         actions.removeAll { isExcludedEntity($0.targetID) || (changedProjects && !settings.excludedProjects.isEmpty) }
-        revision &+= 1; entityListCache = nil
+        revision &+= 1
         enforce(now:now); save()
+    }
+    /// Bundles outside Apple's system support folders are user-facing apps (including /System/Applications built-ins
+    /// and Cryptex Safari) and always get their own row; other application groups need promotion.
+    static func recordedIndividually(_ entityID: String) -> Bool {
+        guard entityID.hasPrefix("app:bundle:") else { return false }
+        let path = entityID.dropFirst(11)
+        return !path.hasPrefix("/System/Library/") && !path.hasPrefix("/Library/Apple/")
+    }
+    /// Aliases are keyed by entity ID or raw application ID/project path; other IDs are never sliced.
+    private func storedName(_ id: String, _ name: String) -> String {
+        if let alias = settings.aliases[id] { return alias }
+        let raw = id.hasPrefix("app:") ? id.dropFirst(4) : id.hasPrefix("project:") ? id.dropFirst(8) : nil
+        return raw.flatMap { settings.aliases[String($0)] } ?? name
     }
     private func excluded(_ id: String) -> Bool { (id.hasPrefix("app:") && settings.excludedApplications.contains(String(id.dropFirst(4)))) || (id.hasPrefix("project:") && settings.excludedProjects.contains(String(id.dropFirst(8)))) }
     private func excludedEntities(in snapshot: Snapshot) -> Set<String> {
@@ -284,12 +333,15 @@ public actor HistoryStore {
         let logical = "bucket-\(Int64(start.timeIntervalSince1970))-60.aesgcm"
         if workingName != logical {
             do {
-                if let old = workingName, dirtySegments.contains(old) { try stage(aggregates,logical:old,using:keyProvider.existingKey()); dirtySegments.remove(old) }
-                aggregates = try catalog[logical].map { try readBucket($0,using:keyProvider.existingKey()) } ?? []
+                try autoreleasepool {
+                    if let old = workingName, dirtySegments.contains(old) { try stage(aggregates,logical:old,using:keyProvider.existingKey()); dirtySegments.remove(old) }
+                    aggregates = try catalog[logical].map { try readBucket($0,using:keyProvider.existingKey()) } ?? []
+                }
                 workingName = logical; workingCommittedIDs = Set(aggregates.map(\.id)); rebuildAggregateIndex()
             } catch { unavailable(); return }
         }
-        var groups: [(String,String,Double?,Double?,Bool,Set<MemoryMethod>)] = [("system","System",snapshot.system.cpuPercent,snapshot.system.memory.active.map { Double($0) },snapshot.availability != .available,[])]
+        var groups: [(String,String,Double?,Double?,Bool,Set<MemoryMethod>)] = [(HistoryEntityID.system,"System",snapshot.system.cpuPercent,snapshot.system.memory.active.map { Double($0) },snapshot.availability != .available,[])]
+        // Exclusions are applied before grouping, so neither individual rows nor the Other sum can contain them.
         let applicationGroups: [ResourceGroup], projectGroups: [ResourceGroup]
         if settings.excludedApplications.isEmpty, settings.excludedProjects.isEmpty, let applications, let projects { applicationGroups = applications; projectGroups = projects }
         else {
@@ -297,8 +349,23 @@ public actor HistoryStore {
             var filtered = snapshot; filtered.processes = permitted
             applicationGroups = ResourceGroup.applications(filtered, sortedByMemory: false); projectGroups = ResourceGroup.projects(filtered, sortedByMemory: false)
         }
-        groups.reserveCapacity(1 + applicationGroups.count + projectGroups.count)
-        for group in applicationGroups { let total = Self.summary(group); groups.append(("app:" + group.id,group.name,total.cpu,total.memory,total.partial,total.methods)) }
+        groups.reserveCapacity(2 + applicationGroups.count + projectGroups.count)
+        if !promoted.isEmpty { promoted = promoted.filter { snapshot.timestamp.timeIntervalSince($0.value) <= Self.demotionSeconds } }
+        var quiet: (count: Int, cpu: Double?, memory: Double?, partial: Bool, methods: Set<MemoryMethod>) = (0, nil, nil, false, [])
+        for group in applicationGroups {
+            let id = "app:" + group.id, total = Self.summary(group)
+            if Self.recordedIndividually(id) { groups.append((id,group.name,total.cpu,total.memory,total.partial,total.methods)); continue }
+            if (total.cpu ?? 0) >= Self.promotionCPUPercent || (total.memory ?? 0) >= Self.promotionMemoryBytes || promoted[id] != nil {
+                promoted[id] = snapshot.timestamp
+                groups.append((id,group.name,total.cpu,total.memory,total.partial,total.methods)); continue
+            }
+            quiet.count += 1
+            if let cpu = total.cpu { quiet.cpu = (quiet.cpu ?? 0) + cpu }
+            if let memory = total.memory { quiet.memory = (quiet.memory ?? 0) + memory }
+            quiet.partial = quiet.partial || total.partial
+            quiet.methods.formUnion(total.methods)
+        }
+        if quiet.count > 0 { groups.append((HistoryEntityID.other,localized("Other quiet processes"),quiet.cpu,quiet.memory,quiet.partial,quiet.methods)) }
         for group in projectGroups { let total = Self.summary(group); groups.append(("project:" + group.id,group.name,total.cpu,total.memory,total.partial,total.methods)) }
         // Every row in this minute shares the start, so the id suffix and the segment (== logical) are computed once.
         let idSuffix = ":\(start.timeIntervalSince1970):60.0"
@@ -307,12 +374,17 @@ public actor HistoryStore {
             let index: Int
             let aggregateID = id + idSuffix
             if let existing = aggregateIndex[aggregateID] { index = existing }
-            else { aggregates.append(HistoryAggregate(entityID:id,name:settings.aliases[id] ?? settings.aliases[String(id.dropFirst(id.hasPrefix("app:") ? 4 : 8))] ?? name,start:start,resolution:60)); index = aggregates.count - 1; aggregateIndex[aggregateID] = index }
-            if id == "system", continuous {
+            else {
+                aggregates.append(HistoryAggregate(entityID:id,name:storedName(id,name),start:start,resolution:60)); index = aggregates.count - 1; aggregateIndex[aggregateID] = index
+                let token = token(for:id)
+                if workingMembers.insert(token).inserted { retainMember(token) }
+                record(aggregates[index],token:token)
+            }
+            if id == HistoryEntityID.system, continuous {
                 if snapshot.system.loadAverage.count >= 3 { aggregates[index].load1.add(snapshot.system.loadAverage[0]); aggregates[index].load5.add(snapshot.system.loadAverage[1]); aggregates[index].load15.add(snapshot.system.loadAverage[2]) }
                 aggregates[index].swap.add(snapshot.system.memory.swapUsed.map { Double($0) }); aggregates[index].pressureStates.insert(snapshot.system.memory.pressure)
             }
-            aggregates[index].samples += 1; aggregates[index].cadences.insert(snapshot.cadence); aggregates[index].partial = aggregates[index].partial || partial
+            aggregates[index].samples += 1; aggregates[index].cadences.insert(snapshot.cadence); aggregates[index].cadences = HistoryAggregate.cadenceBounds(aggregates[index].cadences); aggregates[index].partial = aggregates[index].partial || partial
             if continuous {
                 let duration = max(0, min(interval,60))
                 aggregates[index].observedSeconds += duration
@@ -322,8 +394,7 @@ public actor HistoryStore {
             }
             else { aggregates[index].gapSeconds += interval }
         }
-        revision &+= 1; entityListCache = nil
-        for row in aggregates { if tokens[row.entityID] == nil { let token = nextToken; nextToken += 1; tokens[row.entityID] = token }; let token = tokens[row.entityID]!; if entityRecords[token].map({ $0.latest <= row.start }) ?? true { entityRecords[token] = EntityRecord(id:row.entityID,name:row.name,latest:row.start) } }
+        revision &+= 1
         if previous == nil || floor(previous!.timeIntervalSince1970 / 60) != floor(snapshot.timestamp.timeIntervalSince1970 / 60) { enforce(now:snapshot.timestamp) }
         // Persist at minute boundaries: every raw sample remains in RAM only.
         if previous == nil || floor(previous!.timeIntervalSince1970 / 60) != floor(snapshot.timestamp.timeIntervalSince1970 / 60) { save() }
@@ -417,10 +488,10 @@ public actor HistoryStore {
         return true
     }
     public func suspendObservation() { observationInterrupted = true; clearQueryCache() }
-    public func clearMemory() { clearQueryCache(); recent.removeAll(); recentIntervals.removeAll(); recentHistoryCache = nil; recentEntitiesCache = nil; excludedAlertIDs.removeAll(); observationInterrupted = true; if settings.retention == .off || settings.retention == nil { alerts.removeAll(); actions.removeAll() } }
+    public func clearMemory() { clearQueryCache(); recent.removeAll(); recentIntervals.removeAll(); recentHistoryCache = nil; recentEntitiesCache = nil; excludedAlertIDs.removeAll(); promoted.removeAll(); observationInterrupted = true; if settings.retention == .off || settings.retention == nil { alerts.removeAll(); actions.removeAll() } }
     public func clear() {
-        aggregates.removeAll(); catalog.removeAll(); tokens.removeAll(); entityRecords.removeAll(); workingName = nil; workingCommittedIDs.removeAll(); entityListCache = nil; clearQueryCache(); revision &+= 1
-        alerts.removeAll(); actions.removeAll(); recent.removeAll(); recentIntervals.removeAll(); recentHistoryCache = nil; recentEntitiesCache = nil; excludedAlertIDs.removeAll(); previous = nil; observationInterrupted = false; shortened = false; failure = nil
+        aggregates.removeAll(); resetDirectory(); workingName = nil; workingCommittedIDs.removeAll(); clearQueryCache(); revision &+= 1
+        alerts.removeAll(); actions.removeAll(); recent.removeAll(); recentIntervals.removeAll(); recentHistoryCache = nil; recentEntitiesCache = nil; excludedAlertIDs.removeAll(); promoted.removeAll(); previous = nil; observationInterrupted = false; shortened = false; failure = nil
         do { try validateDirectory(); if FileManager.default.fileExists(atPath:directory.path) { for url in try FileManager.default.contentsOfDirectory(at:directory,includingPropertiesForKeys:nil) where url.lastPathComponent == "history.aesgcm" || url.lastPathComponent.hasPrefix("bucket-") || url.lastPathComponent.hasPrefix(".cipher-") { try FileManager.default.removeItem(at:url) } }; aggregateIndex.removeAll(); dirtySegments.removeAll(); stagedWrites = 0; bytes = 0; if settings.retention != nil { try persist() } } catch { failure = "Could not clear the encrypted history store." }
     }
     public func flush() { guard settings.retention != nil else { return }; save() }
@@ -429,19 +500,22 @@ public actor HistoryStore {
         return try catalog[logical].map { try readBucket($0,using:key) } ?? []
     }
     private func stage(_ rows: [HistoryAggregate], logical: String, using key: SymmetricKey) throws {
-        if rows.isEmpty { catalog.removeValue(forKey:logical); if logical == workingName { aggregates.removeAll(); workingCommittedIDs.removeAll(); rebuildAggregateIndex() }; revision &+= 1; entityListCache = nil; clearQueryCache(); return }
+        if rows.isEmpty { setCatalog(logical,nil); if logical == workingName { aggregates.removeAll(); workingCommittedIDs.removeAll(); rebuildAggregateIndex() }; revision &+= 1; clearQueryCache(); return }
         try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
         let path = String(logical.dropLast(7)) + "-" + UUID().uuidString + ".aesgcm"
+        // Rows written before version 4 may carry every measured cadence; keep only the displayed extremes.
+        var rows = rows
+        for index in rows.indices where rows[index].cadences.count > 2 { rows[index].cadences = HistoryAggregate.cadenceBounds(rows[index].cadences) }
         let data = try encrypt(rows,using:key)
         try writeCiphertext(data,to:directory.appendingPathComponent(path))
         var entry = try describe(rows,path:path,bytes:data.count)
         entry.migration = false
-        catalog[logical] = entry
+        setCatalog(logical,entry)
         if logical == workingName { aggregates = rows; rebuildAggregateIndex(); dirtySegments.remove(logical) }
-        stagedWrites += 1; revision &+= 1; entityListCache = nil
+        stagedWrites += 1; revision &+= 1
     }
     private func merge(_ value: HistoryAggregate, into result: inout HistoryAggregate) {
-        result.cpu.merge(value.cpu); result.memory.merge(value.memory); result.memoryMethods.formUnion(value.memoryMethods); result.cpuObservedSeconds += value.cpuObservedSeconds; result.memoryObservedSeconds += value.memoryObservedSeconds; result.metricCoverageEstimated = result.metricCoverageEstimated || value.metricCoverageEstimated; result.load1.merge(value.load1); result.load5.merge(value.load5); result.load15.merge(value.load15); result.swap.merge(value.swap); result.pressureStates.formUnion(value.pressureStates); result.samples += value.samples; result.observedSeconds += value.observedSeconds; result.gapSeconds += value.gapSeconds; result.cadences.formUnion(value.cadences); result.partial = result.partial || value.partial
+        result.cpu.merge(value.cpu); result.memory.merge(value.memory); result.memoryMethods.formUnion(value.memoryMethods); result.cpuObservedSeconds += value.cpuObservedSeconds; result.memoryObservedSeconds += value.memoryObservedSeconds; result.metricCoverageEstimated = result.metricCoverageEstimated || value.metricCoverageEstimated; result.load1.merge(value.load1); result.load5.merge(value.load5); result.load15.merge(value.load15); result.swap.merge(value.swap); result.pressureStates.formUnion(value.pressureStates); result.samples += value.samples; result.observedSeconds += value.observedSeconds; result.gapSeconds += value.gapSeconds; result.cadences = HistoryAggregate.cadenceBounds(result.cadences.union(value.cadences)); result.partial = result.partial || value.partial
     }
     private func enforce(now: Date, using loadKey: SymmetricKey? = nil) {
         guard failure == nil else { return }
@@ -449,20 +523,20 @@ public actor HistoryStore {
         // inside a minute marks it complete.
         let minute = floor(now.timeIntervalSince1970 / 60)
         enforcedMinute = now.timeIntervalSince1970 > minute * 60 ? minute : nil
-        guard let retention = settings.retention, retention != .off else { catalog.removeAll(); aggregates.removeAll(); aggregateIndex.removeAll(); workingName = nil; workingCommittedIDs.removeAll(); tokens.removeAll(); entityRecords.removeAll(); nextToken = 0; clearQueryCache(); entityListCache = nil; alerts.removeAll { now.timeIntervalSince($0.updatedAt) > 900 }; actions.removeAll { now.timeIntervalSince($0.timestamp) > 900 }; return }
+        guard let retention = settings.retention, retention != .off else { resetDirectory(); aggregates.removeAll(); aggregateIndex.removeAll(); workingName = nil; workingCommittedIDs.removeAll(); nextToken = 0; clearQueryCache(); alerts.removeAll { now.timeIntervalSince($0.updatedAt) > 900 }; actions.removeAll { now.timeIntervalSince($0.timestamp) > 900 }; return }
         let cutoff = now.addingTimeInterval(-retention.seconds)
         alerts.removeAll { $0.updatedAt < cutoff }; actions.removeAll { $0.timestamp < cutoff }
-        do {
+        do { try autoreleasepool {
             var key = loadKey
             func getKey() throws -> SymmetricKey { if let key { return key }; let fetched = try keyProvider.existingKey(); key = fetched; return fetched }
             if let name = workingName, dirtySegments.contains(name) {
-                aggregates.removeAll { $0.start.addingTimeInterval($0.resolution) <= cutoff }
+                aggregates.removeAll { $0.start.addingTimeInterval($0.resolution) <= cutoff }; rebuildAggregateIndex()
                 workingCommittedIDs.formIntersection(aggregates.map(\.id))
                 if !aggregates.isEmpty { _ = try describe(aggregates,path:catalog[name]?.path ?? "",bytes:catalog[name]?.bytes ?? 0) }
             }
             for name in catalog.keys.sorted() {
                 let entry = catalog[name]!
-                if entry.end <= cutoff { catalog.removeValue(forKey:name); if name == workingName { aggregates.removeAll(); workingName = nil; workingCommittedIDs.removeAll(); rebuildAggregateIndex() }; revision &+= 1; entityListCache = nil }
+                if entry.end <= cutoff { setCatalog(name,nil); if name == workingName { aggregates.removeAll(); workingName = nil; workingCommittedIDs.removeAll(); rebuildAggregateIndex() }; revision &+= 1 }
                 else if entry.first < cutoff {
                     let rows = try readRows(name,using:getKey()).filter { $0.start.addingTimeInterval($0.resolution) > cutoff }
                     if rows.count != entry.count { try stage(rows,logical:name,using:getKey()) }
@@ -488,13 +562,14 @@ public actor HistoryStore {
                         merge(value,into:&result); merged[resultKey] = result
                     }
                 }
-                for name in names { catalog.removeValue(forKey:name); if name == workingName { aggregates = kept[name] ?? []; workingCommittedIDs.formIntersection(aggregates.map(\.id)); rebuildAggregateIndex() } }
-                for (name,rows) in kept { try stage(rows,logical:name,using:getKey()) }
+                // Merged hours are retained before their minutes are released, so rollup is not a membership change.
                 let output = Dictionary(grouping:merged.values,by:segmentName)
                 for (name,rows) in output { try stage(rows,logical:name,using:getKey()) }
-                revision &+= 1; entityListCache = nil
+                for (name,rows) in kept { try stage(rows,logical:name,using:getKey()) }
+                for name in names where output[name] == nil && kept[name] == nil { setCatalog(name,nil); if name == workingName { aggregates.removeAll(); workingCommittedIDs.removeAll(); rebuildAggregateIndex() } }
+                revision &+= 1
             }
-        } catch { unavailable() }
+        } } catch { unavailable() }
     }
     private func rebuildAggregateIndex() {
         aggregateIndex.removeAll(keepingCapacity: true)
@@ -503,8 +578,14 @@ public actor HistoryStore {
             let replaced = aggregateIndex.updateValue(index, forKey: aggregates[index].id)
             precondition(replaced == nil)
         }
+        var members = Set<Int>(); members.reserveCapacity(aggregates.count)
+        for row in aggregates { members.insert(token(for:row.entityID)) }
+        for token in members where !workingMembers.contains(token) { retainMember(token) }
+        for token in workingMembers where !members.contains(token) { releaseMember(token) }
+        workingMembers = members
     }
-    private func save() { guard failure == nil, settings.retention != nil else { return }; do { try persist(); failure = nil } catch { clearQueryCache(); failure = "Encrypted history could not be saved. No plaintext fallback." } }
+    /// Commits drain their own autorelease pool: a busy actor executor may not, and each commit lists the store directory.
+    private func save() { guard failure == nil, settings.retention != nil else { return }; do { try autoreleasepool { try persist() }; failure = nil } catch { clearQueryCache(); failure = "Encrypted history could not be saved. No plaintext fallback." } }
     private func validateDirectory() throws {
         var info = stat()
         if lstat(directory.path,&info) == 0 { guard info.st_mode & S_IFMT == S_IFDIR else { throw HistoryStorageError.unsafePath } }
@@ -514,14 +595,8 @@ public actor HistoryStore {
         var info = stat(); guard lstat(url.path,&info) == 0, info.st_mode & S_IFMT == S_IFREG else { throw HistoryStorageError.unsafePath }
     }
     private func segmentName(_ value: HistoryAggregate) -> String { "bucket-\(Int64(value.start.timeIntervalSince1970))-\(Int(value.resolution)).aesgcm" }
-    private func decrypt(_ data: Data, using key: SymmetricKey) throws -> Data {
-        guard data.prefix(4) == Data("AMID".utf8) else { throw HistoryStorageError.invalidEnvelope }
-        return try AES.GCM.open(AES.GCM.SealedBox(combined:data.dropFirst(4)),using:key,authenticating:Data("AMID".utf8))
-    }
-    private func encrypt<T:Encodable>(_ value: T, using key: SymmetricKey) throws -> Data {
-        let plain = try JSONEncoder().encode(value)
-        return Data("AMID".utf8) + (try AES.GCM.seal(plain,using:key,authenticating:Data("AMID".utf8)).combined!)
-    }
+    private func decrypt(_ data: Data, using key: SymmetricKey) throws -> Data { try HistoryEnvelope.open(data,using:key) }
+    private func encrypt<T:Encodable>(_ value: T, using key: SymmetricKey) throws -> Data { try HistoryEnvelope.seal(JSONEncoder().encode(value),using:key) }
     private func hasSignedZero(_ value: HistoryAggregate) -> Bool {
         func negativeZero(_ value: Double) -> Bool { value == 0 && value.sign == .minus }
         return negativeZero(value.cpu.sum) || negativeZero(value.memory.sum) || negativeZero(value.load1.sum) || negativeZero(value.load5.sum) || negativeZero(value.load15.sum) || negativeZero(value.swap.sum) || negativeZero(value.observedSeconds) || negativeZero(value.gapSeconds) || negativeZero(value.cpuObservedSeconds) || negativeZero(value.memoryObservedSeconds)
@@ -566,13 +641,14 @@ public actor HistoryStore {
         for name in try FileManager.default.contentsOfDirectory(atPath:directory.path) where (name.hasPrefix("bucket-") && !activePaths.contains(name)) || name.hasPrefix(".cipher-") { try FileManager.default.removeItem(at:directory.appendingPathComponent(name)) }
         try synchronizeDirectory()
         memoryObserver?(.written, aggregateCount, stagedWrites)
-        if catalog.keys.contains(where:{next[$0] == nil}) { revision &+= 1; entityListCache = nil }
-        catalog = next
+        let removed = catalog.keys.filter { next[$0] == nil }
+        if !removed.isEmpty { revision &+= 1 }
+        for name in removed { setCatalog(name,nil) }
         if let name = workingName, catalog[name] == nil { aggregates.removeAll(); workingName = nil; workingCommittedIDs.removeAll(); rebuildAggregateIndex() }
         workingCommittedIDs = Set(aggregates.map(\.id))
         dirtySegments.removeAll(); stagedWrites = 0; bytes = manifest.count + size
-        let active = Set(catalog.values.flatMap(\.members)).union(aggregates.compactMap { tokens[$0.entityID] })
-        entityRecords = entityRecords.filter { active.contains($0.key) }; tokens = tokens.filter { active.contains($0.value) }
+        // Forget entities without any retained row; membership counts make this linear in the directory size.
+        entityRecords = entityRecords.filter { memberRefs[$0.key] != nil }; tokens = tokens.filter { memberRefs[$0.value] != nil }
         memoryObserver?(.indexReady, aggregateCount, 0)
     }
     private func synchronizeDirectory() throws {

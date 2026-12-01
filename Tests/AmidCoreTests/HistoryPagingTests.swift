@@ -107,7 +107,8 @@ final class HistoryPagingTests: XCTestCase, @unchecked Sendable {
         let base = Date(timeIntervalSince1970:floor(Date().timeIntervalSince1970 / 60) * 60)
         await store.updateSettings(.init(retention:.week),now:base)
         func observed(_ time: Date, name: String) -> Snapshot {
-            let process = ProcessSample(identity:.init(bootID:"owned",pid:1,uid:1,startSeconds:1,startMicroseconds:0),executable:"/owned/application",name:name,applicationID:"owned.app",applicationName:name,groupingReason:"fixture")
+            // Active enough to be recorded individually rather than folded into Other.
+            let process = ProcessSample(identity:.init(bootID:"owned",pid:1,uid:1,startSeconds:1,startMicroseconds:0),executable:"/owned/application",name:name,cpuPercent:1,applicationID:"owned.app",applicationName:name,groupingReason:"fixture")
             return Snapshot(timestamp:time,processes:[process],cadence:5,expectedCadence:5,availability:.available)
         }
         await store.ingest(observed(base.addingTimeInterval(3601),name:"Later name"))

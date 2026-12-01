@@ -2,7 +2,7 @@
 
 Original Amid code is MIT; see [LICENSE](../LICENSE). [Package.swift](../Package.swift) declares only local targets: CAmid, AmidCore, AmidApp and amid-probe. No external Swift packages or network-fetched runtime dependency is declared. The application needs no Python/Node runtime, account, model download or Serel installation.
 
-Runtime uses Apple SDK facilities: Swift/SwiftUI, AppKit, Foundation, Charts, CryptoKit, Security, LocalAuthentication, ServiceManagement, UserNotifications, IOKit and public Darwin/libproc/Mach interfaces. Apple supplies these platform components under its SDK/platform terms; Amid does not relicense them. XCTest and the owned Node/Python/Swift fixture runtimes are development/test dependencies. Fixtures must record the versions actually run; a missing runtime leaves that fixture gate open rather than installing it silently.
+Runtime uses Apple SDK facilities: Swift/SwiftUI, AppKit, Foundation, Charts, Compression, CryptoKit, Security, LocalAuthentication, ServiceManagement, UserNotifications, IOKit and public Darwin/libproc/Mach interfaces. Apple supplies these platform components under its SDK/platform terms; Amid does not relicense them. History compression uses Foundation's built-in LZFSE encoder and the Compression framework's stream decoder (bounded at 64 MiB of plaintext); it adds no package or downloaded dependency. XCTest and the owned Node/Python/Swift fixture runtimes are development/test dependencies. Fixtures must record the versions actually run; a missing runtime leaves that fixture gate open rather than installing it silently.
 
 ## Observed build baseline
 

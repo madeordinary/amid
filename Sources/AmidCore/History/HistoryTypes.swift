@@ -6,6 +6,12 @@ public enum HistoryRetention: String, Codable, Sendable, CaseIterable {
     public var seconds: TimeInterval { switch self { case .off: 0; case .day: 86400; case .week: 604800; case .month: 2592000 } }
     public var title: String { switch self { case .off: localized("Off"); case .day: localized("24 hours"); case .week: localized("7 days"); case .month: localized("30 days") } }
 }
+/// Persisted entity IDs that are not an application or project group.
+public enum HistoryEntityID {
+    public static let system = "system"
+    /// One row per minute summing every permitted, unpromoted system process group.
+    public static let other = "other"
+}
 public struct HistorySettings: Codable, Sendable {
     public var alertEnabledRules: [String] = AlertCategory.allCases.map(\.rawValue)
     public var diskThresholdBytes: UInt64 = 10 * 1024 * 1024 * 1024
@@ -56,6 +62,13 @@ public struct HistoryAggregate: Codable, Sendable, Identifiable {
     public var gapSeconds: Double = 0
     public var cadences: Set<Double> = []
     public var partial: Bool = false
+    /// The UI shows only the measured extremes, so storage keeps at most the minimum and maximum cadence.
+    static func cadenceBounds(_ values: Set<Double>) -> Set<Double> {
+        guard values.count > 2 else { return values }
+        let measured = values.filter { $0.isFinite && $0 > 0 }
+        let basis = measured.isEmpty ? values : measured
+        return [basis.min()!, basis.max()!]
+    }
     public var coverage: Double { min(1, observedSeconds / resolution) }
     public var cpuCoverage: Double { min(1, max(0, cpuObservedSeconds / resolution)) }
     public var memoryCoverage: Double { min(1, max(0, memoryObservedSeconds / resolution)) }

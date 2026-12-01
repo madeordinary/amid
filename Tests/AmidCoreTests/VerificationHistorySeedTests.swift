@@ -86,7 +86,7 @@ final class VerificationHistorySeedTests: XCTestCase, @unchecked Sendable {
         let segment = try XCTUnwrap(sourceFiles.first { $0.lastPathComponent.hasPrefix("bucket-") })
         for name in ["history.aesgcm", segment.lastPathComponent] {
             let data = try Data(contentsOf: output.appendingPathComponent(name))
-            XCTAssertThrowsError(try AES.GCM.open(AES.GCM.SealedBox(combined: data.dropFirst(4)), using: key, authenticating: Data("AMID".utf8)))
+            XCTAssertThrowsError(try HistoryEnvelope.open(data, using: key))
         }
         await imported.store.load()
         let initialMetadata = await imported.store.metadata(); XCTAssertNil(initialMetadata.error)
@@ -96,7 +96,7 @@ final class VerificationHistorySeedTests: XCTestCase, @unchecked Sendable {
         let written = try FileManager.default.contentsOfDirectory(at: output, includingPropertiesForKeys: nil).filter { $0.pathExtension == "aesgcm" }
         for file in written {
             let data = try Data(contentsOf: file)
-            XCTAssertThrowsError(try AES.GCM.open(AES.GCM.SealedBox(combined: data.dropFirst(4)), using: key, authenticating: Data("AMID".utf8)))
+            XCTAssertThrowsError(try HistoryEnvelope.open(data, using: key))
         }
         for (name, bytes) in originals { XCTAssertEqual(try Data(contentsOf: input.appendingPathComponent(name)), bytes) }
     }

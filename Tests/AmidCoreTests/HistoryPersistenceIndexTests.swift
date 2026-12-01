@@ -141,8 +141,8 @@ extension HistoryPersistenceIndexTests {
         Data("AMID".utf8) + (try AES.GCM.seal(clear, using: key, authenticating: Data("AMID".utf8)).combined!)
     }
     private func clear(_ file: URL, key: SymmetricKey) throws -> Data {
-        let data = try Data(contentsOf: file)
-        return try AES.GCM.open(AES.GCM.SealedBox(combined: data.dropFirst(4)), using: key, authenticating: Data("AMID".utf8))
+        // Fixture generations stay legacy `AMID`; anything the store writes is compressed `AMZ1`.
+        try HistoryEnvelope.open(Data(contentsOf: file), using: key)
     }
     private func writeFixture(_ directory: URL, key: SymmetricKey, groups: [[HistoryAggregate]], inline: [HistoryAggregate] = [],
                               version: Int = 3, excluded: Set<String> = [], mutate: ((inout [[String: Any]]) -> Void)? = nil) throws -> [String] {
@@ -308,7 +308,7 @@ extension HistoryPersistenceIndexTests {
             _ = try writeFixture(directory, key: key.key(), groups: [], inline: [row], version: version)
             let store = fixedStore(directory, key: key, now: now); await store.load()
             let state = await store.state(); XCTAssertNil(state.error); XCTAssertEqual(state.aggregates.count, 1)
-            let migrated = try manifest(directory, key: key.key()); XCTAssertEqual(migrated.version, 3)
+            let migrated = try manifest(directory, key: key.key()); XCTAssertEqual(migrated.version, 4)
             XCTAssertTrue(migrated.aggregates.isEmpty); XCTAssertEqual(migrated.segmentFiles?.count, 1)
             let reload = fixedStore(directory, key: key, now: now); await reload.load()
             let reloadedState = await reload.state()
