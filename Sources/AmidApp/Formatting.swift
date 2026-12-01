@@ -20,6 +20,18 @@ func percent(_ value: Double?) -> String {
     guard let value, value.isFinite else { return localized("Unavailable") }
     return (value / 100).formatted(.percent.precision(.fractionLength(1)))
 }
+func memoryPressureLabel(_ pressure: Pressure, availability: Availability) -> String {
+    guard availability == .available else { return localized("Unavailable") }
+    return pressure == .unknown ? localized("Awaiting macOS") : localized(pressure.rawValue.capitalized)
+}
+
+func memoryPressureDetail(_ memory: MemorySnapshot) -> String {
+    let figures = [
+        memory.compressed.map { localizedFormat("%@ compressed", bytes($0)) },
+        memory.swapUsed.map { localizedFormat("%@ swap used", bytes($0)) }
+    ].compactMap { $0 }
+    return figures.isEmpty ? localized("Measurements unavailable") : figures.joined(separator: " · ")
+}
 func batteryPowerDescription(_ battery: BatterySnapshot) -> String {
     if battery.isCharging == true { return localized("Charging") }
     guard let onBattery = battery.onBattery else { return localized("Power source unavailable") }

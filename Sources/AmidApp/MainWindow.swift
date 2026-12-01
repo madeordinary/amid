@@ -92,7 +92,10 @@ struct OverviewScreen: View {
             VStack(alignment: .leading, spacing: 24) {
                 HStack(spacing: 12) {
                     MetricCard(title: localized("System CPU"), value: percent(model.overviewPresentation.system.cpuPercent), detail: "Share of \(model.overviewPresentation.system.logicalCPUCount) logical cores", symbol: "cpu")
-                    MetricCard(title: localized("Memory pressure"), value: model.overviewPresentation.system.memory.pressure.rawValue.capitalized, detail: "Swap used · \(bytes(model.overviewPresentation.system.memory.swapUsed))", symbol: "memorychip")
+                    MetricCard(title: localized("Memory pressure"),
+                               value: memoryPressureLabel(model.overviewPresentation.system.memory.pressure, availability: model.overviewPresentation.availability),
+                               detail: memoryPressureDetail(model.overviewPresentation.system.memory), symbol: "memorychip")
+                        .help(localized("macOS reports memory pressure when the level changes."))
                     MetricCard(title: localized("Startup disk available"), value: bytes(model.overviewPresentation.system.volumes.first(where: \.isStartup)?.available), detail: localized("OS-reported available capacity"), symbol: "internaldrive")
                 }
                 if model.overviewPresentation.availability != .available {

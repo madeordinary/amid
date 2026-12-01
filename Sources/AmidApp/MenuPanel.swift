@@ -17,7 +17,11 @@ struct MenuPanel: View {
                 Text("Choose your local history preference to begin.").font(.callout)
             } else {
                 KeyValue(name: localized("System CPU"), value: percent(model.snapshot.system.cpuPercent))
-                KeyValue(name: localized("Memory pressure"), value: localized(model.snapshot.system.memory.pressure.rawValue.capitalized))
+                KeyValue(name: localized("Memory pressure"), value: memoryPressureLabel(model.snapshot.system.memory.pressure, availability: model.snapshot.availability))
+                    .help(localized("macOS reports memory pressure when the level changes."))
+                if model.snapshot.availability == .available, model.snapshot.system.memory.pressure == .unknown, let compressed = model.snapshot.system.memory.compressed {
+                    KeyValue(name: localized("Compressed memory"), value: bytes(compressed))
+                }
                 KeyValue(name: localized("Swap"), value: bytes(model.snapshot.system.memory.swapUsed))
                 KeyValue(name: localized("Startup available"), value: bytes(model.snapshot.system.volumes.first(where: \.isStartup)?.available))
                 Divider()

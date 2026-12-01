@@ -85,8 +85,20 @@ final class MenuObservationTests: XCTestCase {
         XCTAssertNotEqual(model.menuTitle, oldTitle)
         XCTAssertEqual(changes.count, 1)
         model.settings.numericMenuMetric = "memory"
+        XCTAssertEqual(model.menuTitle, "Unavailable")
+        model.snapshot.availability = .available
+        XCTAssertEqual(model.menuTitle, "Awaiting macOS")
         model.snapshot.system.memory.pressure = .warning
         XCTAssertEqual(model.menuTitle, "Warning")
+    }
+
+    func testPressureDetailUsesOnlyMeasuredFigures() {
+        var memory = MemorySnapshot()
+        XCTAssertEqual(memoryPressureDetail(memory), "Measurements unavailable")
+        memory.compressed = 1_048_576
+        XCTAssertEqual(memoryPressureDetail(memory), "\(bytes(memory.compressed)) compressed")
+        memory.swapUsed = 0
+        XCTAssertEqual(memoryPressureDetail(memory), "\(bytes(memory.compressed)) compressed · \(bytes(0)) swap used")
     }
 
     @MainActor

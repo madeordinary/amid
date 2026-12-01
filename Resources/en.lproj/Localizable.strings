@@ -116,6 +116,11 @@
 /* display labels */
 "Awaiting delta" = "Awaiting delta";
 
+"Awaiting macOS" = "Awaiting macOS";
+"%@ compressed" = "%@ compressed";
+"%@ swap used" = "%@ swap used";
+"macOS reports memory pressure when the level changes." = "macOS reports memory pressure when the level changes.";
+
 /* AppModel.swift:49 */
 "Awaiting your choice" = "Awaiting your choice";
 

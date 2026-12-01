@@ -159,7 +159,7 @@ final class AppModel {
     var menuTitle: String {
         switch settings.numericMenuMetric {
         case "cpu": percent(snapshot.system.cpuPercent)
-        case "memory": snapshot.system.memory.pressure.rawValue.capitalized
+        case "memory": memoryPressureLabel(snapshot.system.memory.pressure, availability: snapshot.availability)
         default: ""
         }
     }
