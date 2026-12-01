@@ -20,10 +20,13 @@
 - Foundation can rewrite an existing /private/tmp fixture path to /tmp during standardization. Validate an exact owned temporary child lexically plus descriptor-based owner/type/no-follow checks; canonicalize both sides when comparing observed executable aliases.
 - AppModel.start() replaces any injected store with the real Application Support store and Keychain key. Never call start() from tests; drive load paths through retryStore() on an owned temporary store.
 - Use per-command DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer and project-local module caches. Do not alter global toolchain selection.
+- Seeded hidden GUI benchmarks need `-ApplePersistenceIgnoreState YES` and `--benchmark-retention week`. If no status file appears within 6 s of `open -n`, `open` the bundle once more. The first sample after idle costs about 12 ms extra, so alternate builds and compare paired runs.
+- Swift String `==` is canonical equivalence, not UTF-8 byte identity. Compare bytes before reusing a cached kernel string.
 - An encrypted manifest commits generation membership. Sync directory metadata before deleting superseded generations; never import orphan bucket files.
 
 ## Workflow
 - Pause must stop collection without stopping RAM-retention expiry. Clear logical sample references in inspectors, action previews and sampler identity caches as well as the history ring.
 - Actor awaits can return stale settings. Keep the UI draft authoritative and serialize/coalesce saves of its latest revision. The draft is authoritative only after saved settings are imported: during startup/retry load it holds defaults, so refuse settings writers and let the import replace it.
 - Source may be ahead of the packaged binary. Record exact build/test exit and observations; never let a source correction imply a passed UI or performance gate.
+- Headless agy (`agy -p … --mode plan --output-format stream-json`) ends its turn when any shell command is denied. Tell it not to use run_command and read the `result` event. Never pass `--dangerously-skip-permissions`.
 - Serel Memory is primary for private local project memory; Kit verify-map records real runs separately from recipes. Keep all memory-bank files and backup branches/bundles out of public commits and pushes; publish only curated reusable docs. Hooks remain off.
