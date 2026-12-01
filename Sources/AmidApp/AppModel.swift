@@ -39,7 +39,11 @@ final class AppModel {
     var alertEvents: [AlertEvent] = []
     var storageBytes = 0
     var shortenedByCap = false
+    /// Transient UI failure (notifications, login item, export, benchmark report). Cleared only by the user or a retry.
     var error: String?
+    /// Encrypted-history failure reported by the store; its recovery is "Retry history access".
+    private(set) var storeError: String?
+    func dismissError() { error = nil }
     var showOnboarding = false
     var groupNavigationRevision = 0
     func openGroup(_ id: String, projects: Bool) {
@@ -133,12 +137,31 @@ final class AppModel {
         isVerification = arguments.contains("--verification") || arguments.contains("--performance-verification")
         isPerformanceVerification = arguments.contains("--performance-verification")
         seedRequest = VerificationHistorySeedRequest.parse(arguments: arguments)
+        // Verification-only screen selection, so screenshots need no UI automation permission.
+        if isVerification, let index = arguments.firstIndex(of: "--verification-destination"), arguments.indices.contains(index + 1),
+           let requested = Destination(rawValue: arguments[index + 1]) { destination = requested }
+        if isVerification, let index = arguments.firstIndex(of: "--verification-render-panel"), arguments.indices.contains(index + 1),
+           arguments[index + 1].hasPrefix("/") { panelRenderPath = arguments[index + 1] }
     }
+    /// Verification-only: an absolute PNG path the menu panel is rendered to after a few samples.
+    private(set) var panelRenderPath: String?
+    private var panelRendered = false
+    /// Renders the menu panel off screen once, after the third accepted sample. Verification builds only.
+    private func renderPanelIfRequested() {
+        guard let path = panelRenderPath, !panelRendered, refreshCount >= 3 else { return }
+        panelRendered = true
+        let renderer = ImageRenderer(content: MenuPanel(model: self).background(Color(nsColor: .windowBackgroundColor)))
+        renderer.scale = 2
+        guard let image = renderer.nsImage, let tiff = image.tiffRepresentation,
+              let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { return }
+        try? png.write(to: URL(fileURLWithPath: path))
+    }
+    private var refreshCount = 0
     private func failVerificationStartup() {
         verificationStartupFailed = true
         store = nil
         showOnboarding = false
-        error = "Verification history seed was invalid or unavailable; startup stopped."
+        storeError = "Verification history seed was invalid or unavailable; startup stopped."
     }
     var paused: Bool { settings.paused }
     private(set) var applications: [ResourceGroup] = []
@@ -156,13 +179,28 @@ final class AppModel {
     var cadence: Double {
         SamplingPolicy.cadence(detailVisible: detailVisible, onBattery: snapshot.system.battery?.onBattery == true, thermal: snapshot.system.thermalState)
     }
+    /// Menu bar text: whole numbers that don't jitter, never a status word. Pressure is carried by the icon.
     var menuTitle: String {
+        // A cleared snapshot (sleep, lock, pause expiry) has no readings, so both fall back to a dash.
+        let memory = snapshot.system.memory.used.map(bytes) ?? "—"
+        let cpu = compactPercent(snapshot.system.cpuPercent)
         switch settings.numericMenuMetric {
-        case "cpu": percent(snapshot.system.cpuPercent)
-        case "memory": memoryPressureLabel(snapshot.system.memory.pressure, availability: snapshot.availability)
-        default: ""
+        case "cpu": return cpu
+        case "memory": return memory
+        case "both": return cpu + " · " + memory
+        default: return ""
         }
     }
+    /// Spoken menu bar value, including pressure, so VoiceOver never depends on the icon.
+    var menuAccessibilityValue: String {
+        guard snapshot.availability == .available else { return statusTitle }
+        let system = snapshot.system
+        return localizedFormat("CPU %@ of this Mac. Memory used %@. Memory pressure %@.",
+                               percent(system.cpuPercent), memoryUsedDetail(system.memory),
+                               memoryPressureLabel(system.memory.pressure, availability: snapshot.availability))
+    }
+    /// Alias first, then a readable name for well-known shared services, then the observed name.
+    func displayName(_ id: String, fallback: String) -> String { settings.aliases[id] ?? friendlyGroupName(fallback) }
     var coverageDescription: String { localizedFormat("%ld observed · %ld inaccessible · %ld enumerated", snapshot.processes.count, snapshot.inaccessibleCount, snapshot.enumeratedCount) }
     var cadenceDescription: String {
         guard let lastRefresh else { return localized("No sample yet") }
@@ -171,8 +209,9 @@ final class AppModel {
     func alias(_ id: String, fallback: String) -> String { settings.aliases[id] ?? fallback }
     func historyDisplayName(entityID: String, fallback: String) -> String {
         if entityID == "system" { return localized("System") }
+        if entityID == "other" { return localized("Other quiet processes") }
         let rawID = String(entityID.dropFirst(entityID.hasPrefix("app:") ? 4 : entityID.hasPrefix("project:") ? 8 : 0))
-        return settings.aliases[entityID] ?? settings.aliases[rawID] ?? fallback
+        return settings.aliases[entityID] ?? settings.aliases[rawID] ?? friendlyGroupName(fallback)
     }
     func start() async {
         guard !started else { return }; started = true
@@ -212,12 +251,15 @@ final class AppModel {
             await acceptHistory(choice)
         }
         if settings.retention != nil { startRequestedBenchmark() }
+        // A quit that began during startup must not leave a sampling loop behind.
+        guard !quitting else { return }
         loop = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { break }
                 await self.refresh()
                 let wait = self.cadence
-                do { try await Task.sleep(for: .seconds(wait)) } catch { break }
+                // A 10% tolerance lets macOS coalesce this wakeup with others; the actual cadence is still measured and shown.
+                do { try await Task.sleep(for: .seconds(wait), tolerance: .seconds(wait * 0.1)) } catch { break }
             }
         }
     }
@@ -283,8 +325,10 @@ final class AppModel {
         await syncStore()
         pipelineProfile?.end(syncToken)
         guard activeGeneration == generation, !sleeping, !locked, !paused else { return }
-        benchmarkSession?.observe(available: collected.availability == .available && error == nil,
+        benchmarkSession?.observe(available: collected.availability == .available && error == nil && storeError == nil,
                                   cadence: requestedCadence, processCount: collected.processes.count)
+        refreshCount += 1
+        if panelRenderPath != nil { renderPanelIfRequested() }
         let notificationToken = pipelineProfile?.begin(.notifications)
         await deliverNotifications(events, generation: activeGeneration) { [weak self] event in await self?.deliver(event) }
         pipelineProfile?.end(notificationToken)
@@ -327,11 +371,11 @@ final class AppModel {
             do {
                 try await Task.sleep(for: .seconds(30))
                 if args.contains("--benchmark-hidden") { NSApplication.shared.hide(nil) }
-                session.begin(active: !paused && !sleeping && !locked && !clearingHistory && error == nil && store != nil)
+                session.begin(active: !paused && !sleeping && !locked && !clearingHistory && error == nil && storeError == nil && store != nil)
                 guard session.evidence.phase == .measuring else { session.finish(active: false); return }
                 pipelineProfile?.start()
                 try await Task.sleep(for: .seconds(seconds))
-                session.finish(active: !paused && !sleeping && !locked && !clearingHistory && error == nil && store != nil)
+                session.finish(active: !paused && !sleeping && !locked && !clearingHistory && error == nil && storeError == nil && store != nil)
             } catch { session.invalidate("The benchmark was cancelled before completion."); session.finish(active: false) }
             pipelineProfile?.finish(benchmarkPhase:session.evidence.phase.rawValue)
             if session.writeFailed || pipelineProfile?.writeFailed == true || profileOutputInvalid { self.error = localized("The requested local performance report could not be completed.") }
@@ -405,7 +449,7 @@ final class AppModel {
         guard let state = await store?.metadata() else { return }
         guard activeGeneration == generation, !clearingHistory, !quitting else { return }
         alertEvents = state.alerts.filter { $0.dismissedAt == nil && !dismissedAlertIDs.contains($0.id) }.sorted { $0.updatedAt > $1.updatedAt }
-        storageBytes = state.storageBytes; shortenedByCap = state.shortenedByCap; error = state.error.map { localized($0) }
+        storageBytes = state.storageBytes; shortenedByCap = state.shortenedByCap; storeError = state.error.map { localized($0) }
         guard historyPresentationAllowed else { return }
         // A pending exclusion/retention write must not query the previous store scope.
         guard settings.retention == state.settings.retention,
@@ -600,9 +644,20 @@ final class AppModel {
             settings.launchAtLogin = enabled; await saveSettings()
         } catch { self.error = localized("Launch at login could not be changed. Review Login Items in System Settings.") }
     }
+    /// "Sustained CPU · Xcode": the rule plus the entity it is about, with the user's alias when there is one.
+    func alertHeadline(_ event: AlertEvent) -> String {
+        switch event.category {
+        case .appCPU, .appMemoryGrowth:
+            return event.title + " · " + displayName(event.entityID, fallback: event.entityName ?? event.entityID)
+        case .diskCapacity, .lowActivityServer:
+            return event.entityName.map { event.title + " · " + $0 } ?? event.title
+        case .memoryPressure, .swapGrowth:
+            return event.title
+        }
+    }
     private func deliver(_ event: AlertEvent) async {
         let content = UNMutableNotificationContent()
-        content.title = "Amid · " + event.title
+        content.title = "Amid · " + alertHeadline(event)
         content.body = event.detail
         do { try await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: event.id.uuidString, content: content, trigger: nil)) }
         catch { self.error = localized("Notification delivery failed. The event remains in Alerts.") }

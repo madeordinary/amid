@@ -14,6 +14,33 @@ final class CollectionTests: XCTestCase {
         let afterSample = await sampler.initializedCollectionResources
         XCTAssertTrue(afterSample)
     }
+    func testPressureLevelMapsOnlyDocumentedValues() {
+        XCTAssertEqual(Sampler.pressure(level: 1), .normal)
+        XCTAssertEqual(Sampler.pressure(level: 2), .warning)
+        XCTAssertEqual(Sampler.pressure(level: 4), .critical)
+        for level: Int32 in [0, 3, 5, -1, 8] { XCTAssertNil(Sampler.pressure(level: level)) }
+    }
+    /// The first sample reports the current pressure level and Activity Monitor-style memory used on this host.
+    func testFirstSampleReportsCurrentPressureAndMemoryUsed() async throws {
+        var level: Int32 = 0; var size = MemoryLayout<Int32>.size
+        guard sysctlbyname("kern.memorystatus_vm_pressure_level", &level, &size, nil, 0) == 0 else { throw XCTSkip("Pressure level unreadable on this host") }
+        let snapshot = await Sampler().sample()
+        XCTAssertNotEqual(snapshot.system.memory.pressure, .unknown, "The first sample must not wait for a pressure change event")
+        let memory = snapshot.system.memory
+        let used = try XCTUnwrap(memory.used)
+        let physical = try XCTUnwrap(memory.physical)
+        XCTAssertGreaterThan(used, 0); XCTAssertLessThanOrEqual(used, physical)
+        XCTAssertEqual(used, try XCTUnwrap(memory.appMemory) + XCTUnwrap(memory.wired) + XCTUnwrap(memory.compressed))
+        XCTAssertNotNil(memory.cachedFiles)
+    }
+    func testMemoryUsedRequiresEveryPart() {
+        var memory = MemorySnapshot(); memory.appMemory = 4; memory.wired = 2
+        XCTAssertNil(memory.used)
+        memory.compressed = 1
+        XCTAssertEqual(memory.used, 7)
+        memory.appMemory = .max
+        XCTAssertNil(memory.used, "Overflow is not a reading")
+    }
     func testIdentitySeparatesPIDReuseAndBoot() {
         let a = ProcessIdentity(bootID: "a", pid: 22, uid: 501, startSeconds: 10, startMicroseconds: 1)
         let b = ProcessIdentity(bootID: "a", pid: 22, uid: 501, startSeconds: 10, startMicroseconds: 2)

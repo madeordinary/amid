@@ -22,7 +22,7 @@ final class MenuObservationTests: XCTestCase {
         await model.saveSettings()
         await model.refreshHistoryPresentation()
         let unchanged = ChangeCount()
-        withObservationTracking { _ = model.error; _ = model.alertEvents; _ = model.storageBytes; _ = model.shortenedByCap } onChange: { unchanged.changed() }
+        withObservationTracking { _ = model.error; _ = model.storeError; _ = model.alertEvents; _ = model.storageBytes; _ = model.shortenedByCap } onChange: { unchanged.changed() }
         await model.refreshHistoryPresentation()
         XCTAssertEqual(unchanged.count, 0, "A sync with unchanged store state must not invalidate the main window every sample.")
         let before = model.storageBytes
@@ -85,11 +85,18 @@ final class MenuObservationTests: XCTestCase {
         XCTAssertNotEqual(model.menuTitle, oldTitle)
         XCTAssertEqual(changes.count, 1)
         model.settings.numericMenuMetric = "memory"
-        XCTAssertEqual(model.menuTitle, "Unavailable")
+        XCTAssertEqual(model.menuTitle, "—", "Unavailable data is a dash, never zero or a status word")
         model.snapshot.availability = .available
-        XCTAssertEqual(model.menuTitle, "Awaiting macOS")
+        XCTAssertEqual(model.menuTitle, "—")
+        model.snapshot.system.memory.appMemory = 4 * 1_073_741_824
+        model.snapshot.system.memory.wired = 2 * 1_073_741_824
+        model.snapshot.system.memory.compressed = 1_073_741_824
+        XCTAssertEqual(model.menuTitle, bytes(7 * 1_073_741_824))
         model.snapshot.system.memory.pressure = .warning
-        XCTAssertEqual(model.menuTitle, "Warning")
+        XCTAssertEqual(model.menuTitle, bytes(7 * 1_073_741_824), "Pressure is shown by the icon, not as menu text")
+        XCTAssertTrue(model.menuAccessibilityValue.contains("Warning"))
+        model.settings.numericMenuMetric = "both"
+        XCTAssertEqual(model.menuTitle, compactPercent(80) + " · " + bytes(7 * 1_073_741_824))
     }
 
     func testPressureDetailUsesOnlyMeasuredFigures() {

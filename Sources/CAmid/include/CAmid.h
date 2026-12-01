@@ -5,7 +5,10 @@
 typedef struct { int32_t pid,parent; uint32_t uid; uint64_t seconds,micros,cpu,memory; int cpu_known,memory_method,cwd_status; char executable[AMID_PATH],name[256],cwd[AMID_PATH]; } AmidProcess;
 typedef struct { uint16_t port; int family; char address[64]; } AmidPort;
 typedef struct { int32_t pid,parent; uint32_t uid; uint64_t seconds,micros,cpu,memory; int cpu_known,memory_method; char name[256]; } AmidCounters;
-typedef struct { uint64_t user,system,idle,nice,active,inactive,wired,compressed,free,swap; int cpu_known,memory_known,swap_known,pressure; } AmidSystem;
+// pressure: kern.memorystatus_vm_pressure_level (1 normal, 2 warning, 4 critical); 0 when unreadable.
+// internal_bytes/purgeable/external: anonymous, purgeable and file-backed pages, for Activity Monitor-style "memory used";
+// valid only when app_memory_known (the reply reached internal_page_count).
+typedef struct { uint64_t user,system,idle,nice,active,inactive,wired,compressed,free,swap,internal_bytes,purgeable,external; int cpu_known,memory_known,swap_known,pressure,app_memory_known; } AmidSystem;
 typedef struct { char name[64]; uint64_t received,sent; } AmidInterface;
 int amid_pids(int32_t *pids,int capacity);
 int amid_process(int32_t pid,AmidProcess *out);

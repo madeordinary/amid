@@ -8,7 +8,8 @@
 #include <assert.h>
 
 static kern_return_t cpu_result, vm_result, page_result;
-static int swap_result;
+static int swap_result, pressure_result, pressure_level;
+static size_t pressure_size;
 static mach_msg_type_number_t cpu_count, vm_count;
 static size_t swap_size;
 static int zero_values, failures, deallocations;
@@ -21,12 +22,16 @@ static kern_return_t owned_host_statistics(host_t host, host_flavor_t flavor, ho
 static kern_return_t owned_host_statistics64(host_t host, host_flavor_t flavor, host_info64_t info, mach_msg_type_number_t *count) {
  (void)host; assert(flavor == HOST_VM_INFO64);
  vm_statistics64_data_t value = {0};
- if(!zero_values) { value.active_count=2; value.inactive_count=3; value.wire_count=4; value.compressor_page_count=5; value.free_count=6; }
+ if(!zero_values) { value.active_count=2; value.inactive_count=3; value.wire_count=4; value.compressor_page_count=5; value.free_count=6; value.internal_page_count=7; value.purgeable_count=1; value.external_page_count=8; }
  memcpy(info,&value,sizeof(value)); *count=vm_count; return vm_result;
 }
 static kern_return_t owned_host_page_size(host_t host, vm_size_t *page) { (void)host; *page=4096; return page_result; }
 static int owned_sysctlbyname(const char *name, void *out, size_t *size, void *new_value, size_t new_size) {
- assert(strcmp(name,"vm.swapusage")==0); assert(new_value==NULL && new_size==0);
+ assert(new_value==NULL && new_size==0);
+ if(strcmp(name,"kern.memorystatus_vm_pressure_level")==0) {
+  int level=pressure_level; memcpy(out,&level,sizeof(level)); *size=pressure_size; if(pressure_result) errno=EIO; return pressure_result;
+ }
+ assert(strcmp(name,"vm.swapusage")==0);
  struct xsw_usage value = {0}; value.xsu_used=zero_values ? 0 : 123;
  memcpy(out,&value,sizeof(value)); *size=swap_size; if(swap_result) errno=EIO; return swap_result;
 }
@@ -50,6 +55,7 @@ static void defaults(void) {
  cpu_result=vm_result=page_result=KERN_SUCCESS; swap_result=0;
  cpu_count=HOST_CPU_LOAD_INFO_COUNT; vm_count=HOST_VM_INFO64_COUNT;
  swap_size=sizeof(struct xsw_usage); zero_values=0;
+ pressure_result=0; pressure_level=2; pressure_size=sizeof(int);
 }
 static void check(const char *name, int cpu, int memory, int swap) {
  AmidSystem value; amid_system(&value);
@@ -60,6 +66,12 @@ static void check(const char *name, int cpu, int memory, int swap) {
  if(cpu && value.user!=(zero_values ? 0 : 77)) failures++;
  if(memory && value.compressed!=(zero_values ? 0 : 5*4096)) failures++;
  if(swap && value.swap!=(zero_values ? 0 : 123)) failures++;
+}
+static void check_extra(const char *name, int pressure, int app_memory) {
+ AmidSystem value; amid_system(&value);
+ if(value.pressure!=pressure || value.app_memory_known!=app_memory ||
+    (app_memory && (value.internal_bytes!=7*4096 || value.purgeable!=1*4096 || value.external!=8*4096)) ||
+    (!app_memory && (value.internal_bytes || value.purgeable || value.external))) { fprintf(stderr,"FAIL %s pressure=%d app=%d\n",name,value.pressure,value.app_memory_known); failures++; }
 }
 int main(void) {
  const mach_msg_type_number_t needed_vm=(mach_msg_type_number_t)((offsetof(vm_statistics64_data_t,compressor_page_count)+sizeof(((vm_statistics64_data_t *)0)->compressor_page_count)+sizeof(integer_t)-1)/sizeof(integer_t));
@@ -73,7 +85,17 @@ int main(void) {
  defaults(); cpu_result=vm_result=KERN_FAILURE; swap_result=-1; check("failed APIs",0,0,0);
  defaults(); page_result=KERN_FAILURE; check("failed page size",1,0,1);
  defaults(); zero_values=1; check("legitimate zero",1,1,1);
- assert(deallocations==9);
+ const mach_msg_type_number_t needed_internal=(mach_msg_type_number_t)((offsetof(vm_statistics64_data_t,internal_page_count)+sizeof(((vm_statistics64_data_t *)0)->internal_page_count)+sizeof(integer_t)-1)/sizeof(integer_t));
+ defaults(); check_extra("pressure warning and app memory",2,1);
+ defaults(); pressure_level=1; check_extra("pressure normal",1,1);
+ defaults(); pressure_level=4; check_extra("pressure critical",4,1);
+ defaults(); pressure_level=3; check_extra("undocumented pressure value",0,1);
+ defaults(); pressure_size=sizeof(int)-1; check_extra("short pressure reply",0,1);
+ defaults(); pressure_result=-1; check_extra("failed pressure read",0,1);
+ defaults(); vm_count=needed_vm; check_extra("older VM reply lacks app memory",2,0);
+ defaults(); vm_count=needed_internal-1; check_extra("short app-memory reply",2,0);
+ defaults(); vm_count=needed_internal; check_extra("minimum app-memory reply",2,1);
+ assert(deallocations==18);
  if(failures) return 1;
- puts("PASS 9 injected system-reply cases; no host metadata collection"); return 0;
+ puts("PASS 18 injected system-reply cases; no host metadata collection"); return 0;
 }

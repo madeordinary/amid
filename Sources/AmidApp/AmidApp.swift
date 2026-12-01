@@ -5,13 +5,19 @@ import AmidCore
 @main
 struct AmidApplication: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    @State private var model = AppModel()
+    @State private var model: AppModel
+    init() {
+        let model = AppModel()
+        _model = State(initialValue: model)
+        // The delegate starts monitoring at launch and flushes history at quit, with or without a window or panel.
+        AppDelegate.launchModel = model
+    }
     var body: some Scene {
         WindowGroup("Amid", id: "main") {
             MainWindow(model: model)
                 .preferredColorScheme(model.verificationColorScheme)
                 .frame(minWidth: 960, minHeight: 640)
-                .task { delegate.model = model; await model.start() }
+                .task { await model.start() }
         }
         .defaultSize(width: 1180, height: 780)
         .commands {
@@ -31,9 +37,10 @@ struct AmidApplication: App {
         MenuBarExtra {
             MenuPanel(model: model).preferredColorScheme(model.verificationColorScheme).task { await model.start() }
         } label: {
-            Label(model.menuTitle, systemImage: model.pressureAttention ? "waveform.path.ecg.rectangle" : "circle.hexagongrid")
+            // Attention means macOS reports warning or critical memory pressure; the panel names the level.
+            Label(model.menuTitle, systemImage: model.pressureAttention ? "exclamationmark.triangle" : "circle.hexagongrid")
                 .accessibilityLabel("Amid")
-                .accessibilityValue(model.menuTitle)
+                .accessibilityValue(model.menuAccessibilityValue)
         }
         .menuBarExtraStyle(.window)
         Settings { SettingsScreen(model: model).preferredColorScheme(model.verificationColorScheme).frame(width: 740, height: 670) }
@@ -42,7 +49,13 @@ struct AmidApplication: App {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    weak var model: AppModel?
+    static var launchModel: AppModel?
+    var model: AppModel? { Self.launchModel }
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // start() is idempotent; views may also call it. Onboarding consent still gates every sample.
+        guard let model else { return }
+        Task { await model.start() }
+    }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         Task { await model?.prepareToQuit(); sender.reply(toApplicationShouldTerminate: true) }
         return .terminateLater

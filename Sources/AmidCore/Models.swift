@@ -79,7 +79,19 @@ public struct MemorySnapshot: Codable, Sendable {
     public var compressed: UInt64? = nil
     public var free: UInt64? = nil
     public var swapUsed: UInt64? = nil
+    /// Anonymous pages minus purgeable pages, as Activity Monitor's "App Memory".
+    public var appMemory: UInt64? = nil
+    /// File-backed plus purgeable pages, as Activity Monitor's "Cached Files". The system can reclaim these.
+    public var cachedFiles: UInt64? = nil
     public var pressure: Pressure = .unknown
+    /// Activity Monitor's "Memory Used": app memory + wired + compressed. Nil unless every part was read.
+    public var used: UInt64? {
+        guard let appMemory, let wired, let compressed else { return nil }
+        let (sum, overflow) = appMemory.addingReportingOverflow(wired)
+        guard !overflow else { return nil }
+        let (total, overflow2) = sum.addingReportingOverflow(compressed)
+        return overflow2 ? nil : total
+    }
     public init() {}
 }
 
@@ -197,4 +209,42 @@ public struct ResourceGroup: Identifiable, Sendable {
         var ids = Set<ProcessIdentity>()
         return processes.filter { ids.insert($0.identity).inserted }
     }
+}
+
+/// What kind of software a group is, from its grouping evidence only (bundle or executable path, recognized runtime).
+/// Display-only: it never changes grouping, totals, history or Stop eligibility.
+public enum GroupKind: String, Sendable, CaseIterable, Identifiable {
+    case app, developer, system, background
+    public var id: String { rawValue }
+    public var title: String {
+        switch self {
+        case .app: localized("App")
+        case .developer: localized("Developer tool")
+        case .system: localized("macOS")
+        case .background: localized("Background")
+        }
+    }
+    private static let systemPrefixes = ["/System/", "/usr/libexec/", "/usr/sbin/", "/usr/bin/", "/usr/lib/", "/sbin/", "/bin/", "/Library/Apple/", "/private/var/db/"]
+    private static let developerPrefixes = ["/opt/homebrew/", "/usr/local/", "/opt/local/", "/nix/"]
+    public static func of(applicationID id: String, runtime: String?) -> GroupKind {
+        if id.hasPrefix("bundle:") {
+            // Built-in apps live in /System/Applications or a Cryptex (Safari); system services in /System/Library.
+            let path = id.dropFirst(7)
+            if path.hasSuffix(".simruntime") { return .developer }
+            return path.hasPrefix("/System/Library/") || path.hasPrefix("/Library/Apple/") ? .system : .app
+        }
+        guard id.hasPrefix("executable:") else { return .background }
+        if runtime != nil { return .developer }
+        let path = id.dropFirst(11)
+        if systemPrefixes.contains(where: { path.hasPrefix($0) }) { return .system }
+        if developerPrefixes.contains(where: { path.hasPrefix($0) }) { return .developer }
+        // Home-directory tools (~/.local/bin, ~/.cargo/bin…) are developer tools; app support helpers are background.
+        if path.hasPrefix("/Users/") && !path.contains("/Library/") { return .developer }
+        return .background
+    }
+}
+
+extension ResourceGroup {
+    /// Kind of an application group; the first recognized runtime among its processes wins.
+    public var kind: GroupKind { GroupKind.of(applicationID: id, runtime: processes.lazy.compactMap(\.runtime).first) }
 }

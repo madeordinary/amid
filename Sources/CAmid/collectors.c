@@ -88,9 +88,14 @@ void amid_system(AmidSystem *out) {
  mach_port_t host=mach_host_self();
  if(host_statistics(host,HOST_CPU_LOAD_INFO,(host_info_t)&c,&n)==KERN_SUCCESS&&n>=HOST_CPU_LOAD_INFO_COUNT) { out->cpu_known=1; out->user=c.cpu_ticks[CPU_STATE_USER]; out->system=c.cpu_ticks[CPU_STATE_SYSTEM]; out->idle=c.cpu_ticks[CPU_STATE_IDLE]; out->nice=c.cpu_ticks[CPU_STATE_NICE]; }
  vm_statistics64_data_t m={0}; n=HOST_VM_INFO64_COUNT; vm_size_t page=0;
- if(host_page_size(host,&page)==KERN_SUCCESS&&host_statistics64(host,HOST_VM_INFO64,(host_info64_t)&m,&n)==KERN_SUCCESS&&(size_t)n*sizeof(integer_t)>=offsetof(vm_statistics64_data_t,compressor_page_count)+sizeof(m.compressor_page_count)) { out->memory_known=1; out->active=(uint64_t)m.active_count*page; out->inactive=(uint64_t)m.inactive_count*page; out->wired=(uint64_t)m.wire_count*page; out->compressed=(uint64_t)m.compressor_page_count*page; out->free=(uint64_t)m.free_count*page; }
+ if(host_page_size(host,&page)==KERN_SUCCESS&&host_statistics64(host,HOST_VM_INFO64,(host_info64_t)&m,&n)==KERN_SUCCESS&&(size_t)n*sizeof(integer_t)>=offsetof(vm_statistics64_data_t,compressor_page_count)+sizeof(m.compressor_page_count)) { out->memory_known=1; out->active=(uint64_t)m.active_count*page; out->inactive=(uint64_t)m.inactive_count*page; out->wired=(uint64_t)m.wire_count*page; out->compressed=(uint64_t)m.compressor_page_count*page; out->free=(uint64_t)m.free_count*page;
+  // internal/external follow compressor_page_count; an older or short reply leaves them unknown.
+  if((size_t)n*sizeof(integer_t)>=offsetof(vm_statistics64_data_t,internal_page_count)+sizeof(m.internal_page_count)) { out->app_memory_known=1; out->internal_bytes=(uint64_t)m.internal_page_count*page; out->purgeable=(uint64_t)m.purgeable_count*page; out->external=(uint64_t)m.external_page_count*page; } }
  mach_port_deallocate(mach_task_self(),host);
  struct xsw_usage swap={0}; size_t size=sizeof(swap); if(sysctlbyname("vm.swapusage",&swap,&size,NULL,0)==0&&size>=offsetof(struct xsw_usage,xsu_used)+sizeof(swap.xsu_used)) { out->swap_known=1; out->swap=swap.xsu_used; }
+ // Current level, so the first sample need not wait for a pressure change event. Unknown values stay unknown.
+ int level=0; size_t level_size=sizeof(level);
+ if(sysctlbyname("kern.memorystatus_vm_pressure_level",&level,&level_size,NULL,0)==0&&level_size==sizeof(level)&&(level==1||level==2||level==4)) out->pressure=level;
 
 }
 int amid_interfaces(AmidInterface *out,int capacity) {

@@ -57,7 +57,7 @@ struct SettingsScreen: View {
             }
             Section("Appearance & startup") {
                 Picker("Menu bar metric", selection: $model.settings.numericMenuMetric) {
-                    Text("Icon only").tag("none"); Text("System CPU").tag("cpu"); Text("Memory pressure").tag("memory")
+                    Text("Icon only").tag("none"); Text("CPU").tag("cpu"); Text("Memory used").tag("memory"); Text("CPU and memory used").tag("both")
                 }.onChange(of: model.settings.numericMenuMetric) { _, _ in save() }
                 Toggle("Launch at login", isOn: Binding(get: { model.settings.launchAtLogin }, set: { enabled in Task { await model.launchAtLogin(enabled) } }))
                 Toggle("Deliver macOS notifications", isOn: Binding(get: { model.settings.notificationsEnabled }, set: { enabled in Task { await model.notifications(enabled) } }))

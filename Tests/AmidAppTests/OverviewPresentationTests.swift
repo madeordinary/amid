@@ -118,4 +118,35 @@ final class OverviewPresentationTests: XCTestCase {
         XCTAssertEqual(value.projects.first?.ports, "1000, 9000")
         XCTAssertNil(value.system.memory.active)
     }
+    /// B8: dual-stack listeners on one port count once and ports sort numerically, not as text.
+    func testProjectPortsAreDistinctAndNumericallySorted() {
+        func process(_ pid: Int32, _ endpoints: [Endpoint], cpu: Double) -> ProcessSample {
+            ProcessSample(identity: .init(bootID: "b", pid: pid, uid: 501, startSeconds: 1, startMicroseconds: 0), executable: "/node", name: "node",
+                          cpuPercent: cpu, memoryBytes: 10, memoryMethod: .footprint, projectPath: "/work/site", applicationID: "executable:/node",
+                          applicationName: "node", groupingReason: "test", endpoints: endpoints, portAvailability: .available)
+        }
+        let snapshot = Snapshot(timestamp: Date(), processes: [
+            process(1, [.init(address: "127.0.0.1", port: 10000, family: "IPv4", scope: "Loopback")], cpu: 5),
+            process(2, [.init(address: "127.0.0.1", port: 3000, family: "IPv4", scope: "Loopback"),
+                        .init(address: "::1", port: 3000, family: "IPv6", scope: "Loopback")], cpu: 50)
+        ], availability: .available)
+        let presentation = OverviewPresentation(snapshot: snapshot, applications: ResourceGroup.applications(snapshot), projects: ResourceGroup.projects(snapshot))
+        XCTAssertEqual(presentation.projects.first?.ports, "3000, 10000")
+        XCTAssertEqual(presentation.listenerCount, 3)
+    }
+    /// The busiest list ranks every group by CPU, independent of the memory ordering.
+    func testBusiestRanksAllGroupsByCPU() {
+        func process(_ pid: Int32, app: String, cpu: Double?, memory: UInt64) -> ProcessSample {
+            ProcessSample(identity: .init(bootID: "b", pid: pid, uid: 501, startSeconds: 1, startMicroseconds: 0), executable: "/\(app)", name: app,
+                          cpuPercent: cpu, memoryBytes: memory, memoryMethod: .footprint, applicationID: app, applicationName: app, groupingReason: "test")
+        }
+        var processes = (0..<10).map { process(Int32($0 + 10), app: "big\($0)", cpu: 1, memory: 1_000_000_000) }
+        processes.append(process(2, app: "busy", cpu: 400, memory: 1_000))
+        processes.append(process(3, app: "unknown", cpu: nil, memory: 2_000_000_000))
+        let snapshot = Snapshot(timestamp: Date(), processes: processes, availability: .available)
+        let presentation = OverviewPresentation(snapshot: snapshot, applications: ResourceGroup.applications(snapshot), projects: [])
+        XCTAssertEqual(presentation.busiest.first?.id, "busy")
+        XCTAssertFalse(presentation.busiest.contains { $0.id == "unknown" }, "No CPU reading is not zero CPU")
+        XCTAssertFalse(presentation.applications.contains { $0.id == "busy" }, "Largest is by memory")
+    }
 }

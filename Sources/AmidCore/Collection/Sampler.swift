@@ -57,6 +57,8 @@ private final class MemoryPressureObserver: @unchecked Sendable {
     }
     deinit { source.cancel() }
     func current() -> Pressure { lock.lock(); defer { lock.unlock() }; return value }
+    /// After sleep the last event may be stale; the level sysctl remains the primary reading.
+    func reset() { lock.lock(); value = .unknown; lock.unlock() }
 }
 
 public actor Sampler {
@@ -95,7 +97,7 @@ public actor Sampler {
         bootID = result == 0 ? String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self) : "unavailable-\(UUID().uuidString)"
         pressureObserver = MemoryPressureObserver()
     }
-    public func resetBaselines() { stringStorage.reset(); processCounters.removeAll(); firstSeen.removeAll(); interfaceCounters.removeAll(); systemCounter = nil; powerSampleTime = nil; metadata.removeAll(); projectCache = nil }
+    public func resetBaselines() { pressureObserver?.reset(); stringStorage.reset(); processCounters.removeAll(); firstSeen.removeAll(); interfaceCounters.removeAll(); systemCounter = nil; powerSampleTime = nil; metadata.removeAll(); projectCache = nil }
     /// Verification-only synchronous own-current-thread attribution; sampling behavior is unchanged.
     public func profiledSample(cadence: Double = 5, projectBoundaries: [String] = []) -> (snapshot: Snapshot, measurement: OwnCurrentThreadMeasurement.Report, breakdown: SamplerProfile.Report) {
         let measurement = OwnCurrentThreadMeasurement()
@@ -231,16 +233,36 @@ public actor Sampler {
     }
     public static func application(executable: String, identity: ProcessIdentity, name: String) -> (String, String, String) {
         let components = executable.split(separator: "/")
+        // An iOS Simulator runtime is one outer bundle: its apps and daemons group together, not as Mac apps.
+        if let index = components.firstIndex(where: { $0.hasSuffix(".simruntime") }) {
+            let path = "/" + components.prefix(through: index).joined(separator: "/")
+            return ("bundle:\(path)", String(components[index].dropLast(11)) + " Simulator", "Executable inside an outer Simulator runtime bundle")
+        }
         if let index = components.firstIndex(where: { $0.hasSuffix(".app") }) {
             let path = "/" + components.prefix(through: index).joined(separator: "/")
             return ("bundle:\(path)", String(components[index].dropLast(4)), "Executable inside outer application bundle")
         }
-        if !executable.isEmpty { return ("executable:\(executable)", String(components.last ?? ""), "Exact executable path; no parent inference") }
+        if !executable.isEmpty { return ("executable:\(executable)", executableDisplayName(components), "Exact executable path; no parent inference") }
         return ("process:\(identity.id)", name, "Executable unavailable; individual process identity")
+    }
+    /// A version-numbered executable (…/claude/versions/2.1.332) is named after its tool: "claude 2.1.332".
+    static func executableDisplayName(_ components: [Substring]) -> String {
+        guard let last = components.last else { return "" }
+        let isVersion = last.first?.isNumber == true && last.allSatisfy { $0.isNumber || $0 == "." } && last.contains(".")
+        guard isVersion, components.count >= 2 else { return String(last) }
+        let parent = components[components.count - 2]
+        let tool = parent == "versions" && components.count >= 3 ? components[components.count - 3] : parent
+        return tool + " " + last
+    }
+    /// kern.memorystatus_vm_pressure_level values; anything else is not a reading.
+    static func pressure(level: Int32) -> Pressure? {
+        switch level { case 1: .normal; case 2: .warning; case 4: .critical; default: nil }
     }
     public static func runtime(_ executable: String) -> String? {
         let name = executable.split(separator: "/").last.map { String($0).lowercased() } ?? ""
         if name == "node" { return "Node.js" }
+        // Claude Code's native installer keeps each release as …/claude/versions/<version>.
+        if executable.contains("/claude/versions/") { return "Claude Code CLI" }
         if name == "codex" { return "Codex CLI" }
         if name == "claude" { return "Claude Code CLI" }
         if name == "gemini" { return "Gemini CLI" }
@@ -308,9 +330,16 @@ public actor Sampler {
         systemCounter = raw.cpu_known == 1 ? raw : nil
         var load = [Double](repeating: 0, count: 3); let n = getloadavg(&load, 3); result.loadAverage = n > 0 ? Array(load.prefix(Int(n))) : []
         result.memory.physical = ProcessInfo.processInfo.physicalMemory
-        if raw.memory_known == 1 { result.memory.active = raw.active; result.memory.inactive = raw.inactive; result.memory.wired = raw.wired; result.memory.compressed = raw.compressed; result.memory.free = raw.free }
+        if raw.memory_known == 1 {
+            result.memory.active = raw.active; result.memory.inactive = raw.inactive; result.memory.wired = raw.wired; result.memory.compressed = raw.compressed; result.memory.free = raw.free
+            if raw.app_memory_known == 1 {
+                // VM counters are not read atomically; purgeable can briefly exceed anonymous pages.
+                result.memory.appMemory = raw.internal_bytes - min(raw.purgeable, raw.internal_bytes)
+                result.memory.cachedFiles = raw.external.addingReportingOverflow(raw.purgeable).overflow ? nil : raw.external + raw.purgeable
+            }
+        }
         result.memory.swapUsed = raw.swap_known == 1 ? raw.swap : nil
-        result.memory.pressure = pressureObserver?.current() ?? .unknown
+        result.memory.pressure = Self.pressure(level: raw.pressure) ?? pressureObserver?.current() ?? .unknown
         profile?.end(.systemCounters)
         profile?.begin(.volumes)
         let keys: Set<URLResourceKey> = [.volumeIsLocalKey, .volumeNameKey, .volumeTotalCapacityKey, .volumeAvailableCapacityKey]

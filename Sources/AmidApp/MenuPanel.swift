@@ -6,8 +6,14 @@ struct MenuPanel: View {
     @Bindable var model: AppModel
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismiss) private var dismiss
+    private func open(_ destination: Destination) {
+        model.destination = destination
+        openWindow(id: "main")
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        dismiss()
+    }
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Label("Amid", systemImage: "circle.hexagongrid.fill").font(.headline).foregroundStyle(.teal)
                 Spacer()
@@ -15,46 +21,83 @@ struct MenuPanel: View {
             }
             if model.settings.retention == nil {
                 Text("Choose your local history preference to begin.").font(.callout)
+                Button("Choose…") { open(.overview) }
             } else {
-                KeyValue(name: localized("System CPU"), value: percent(model.snapshot.system.cpuPercent))
-                KeyValue(name: localized("Memory pressure"), value: memoryPressureLabel(model.snapshot.system.memory.pressure, availability: model.snapshot.availability))
-                    .help(localized("macOS reports memory pressure when the level changes."))
-                if model.snapshot.availability == .available, model.snapshot.system.memory.pressure == .unknown, let compressed = model.snapshot.system.memory.compressed {
-                    KeyValue(name: localized("Compressed memory"), value: bytes(compressed))
+                let system = model.snapshot.system
+                let cores = system.logicalCPUCount
+                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 10) {
+                    GridRow {
+                        tile(title: localized("CPU"), value: percent(system.cpuPercent), detail: localizedFormat("of %ld cores", cores))
+                        tile(title: localized("Memory used"), value: bytes(system.memory.used), detail: localizedFormat("of %@", bytes(system.memory.physical)))
+                    }
+                    GridRow {
+                        tile(title: localized("Swap"), value: bytes(system.memory.swapUsed), detail: localized("moved to disk"))
+                        tile(title: localized("Startup disk"), value: bytes(system.volumes.first(where: \.isStartup)?.available), detail: localized("free"))
+                    }
                 }
-                KeyValue(name: localized("Swap"), value: bytes(model.snapshot.system.memory.swapUsed))
-                KeyValue(name: localized("Startup available"), value: bytes(model.snapshot.system.volumes.first(where: \.isStartup)?.available))
+                StatusBadge.pressure(system.memory.pressure, availability: model.snapshot.availability)
                 Divider()
-                Text("TOP OBSERVED MEMORY").font(.system(size: 9, weight: .semibold)).tracking(1).foregroundStyle(.secondary)
-                ForEach(model.applications.prefix(3)) { group in
-                    Button {
-                        model.openGroup(group.id, projects: false)
-                        openWindow(id: "main")
-                        NSApplication.shared.activate(ignoringOtherApps: true)
-                        dismiss()
-                    } label: {
-                        HStack {
-                            Text(verbatim: model.alias(group.id, fallback: group.name)).lineLimit(1)
-                            Spacer()
-                            Text(verbatim: bytes(group.memoryBytes)).monospacedDigit()
-                            Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary).accessibilityHidden(true)
-                        }.font(.callout).padding(.vertical, 4).contentShape(Rectangle())
-                    }.buttonStyle(.plain).help("Open application details")
-                        .accessibilityHint("Open application details")
+                let busiest = Self.busiest(model.applications, count: 3)
+                list(title: localized("BUSIEST NOW"), groups: busiest) { macShare($0.cpuPercent, cores: cores) }
+                list(title: localized("LARGEST NOW"), groups: Array(model.applications.prefix(3))) { bytes($0.memoryBytes) }
+                Divider()
+                HStack(spacing: 8) {
+                    chip(localizedFormat("%ld projects", model.projects.count), symbol: "folder") { open(.projects) }
+                    chip(localizedFormat("%ld listeners", model.snapshot.processes.reduce(0) { $0 + $1.endpoints.count }), symbol: "network") { open(.ports) }
+                    chip(localizedFormat("%ld alerts", model.alertEvents.filter { $0.recoveredAt == nil }.count), symbol: "bell") { open(.alerts) }
                 }
-                Divider()
-                Text(verbatim: localizedFormat("%@ · %@ · %@",
-                    localizedFormat("%ld projects", model.projects.count),
-                    localizedFormat("%ld listening endpoints", model.snapshot.processes.reduce(0) { $0 + $1.endpoints.count }),
-                    localizedFormat("%ld active alerts", model.alertEvents.filter { $0.recoveredAt == nil }.count)))
-                    .font(.caption).foregroundStyle(.secondary)
             }
             HStack {
-                Button("Open Amid") { openWindow(id: "main"); NSApplication.shared.activate(ignoringOtherApps: true) }.buttonStyle(.borderedProminent).keyboardShortcut("o")
+                Button("Open Amid") { open(model.destination) }.buttonStyle(.borderedProminent).keyboardShortcut("o")
                 Spacer()
                 Button(model.paused ? localized("Resume") : localized("Pause")) { model.togglePause() }.disabled(model.settings.retention == nil || model.settingsLoading)
                 Button("Quit") { NSApplication.shared.terminate(nil) }.keyboardShortcut("q")
             }
-        }.padding(20).frame(width: 360)
+        }.padding(18).frame(width: 380)
+    }
+    /// Top groups by CPU across every application group; groups without a CPU reading are not ranked.
+    static func busiest(_ groups: [ResourceGroup], count: Int) -> [ResourceGroup] {
+        var measured: [(group: ResourceGroup, cpu: Double)] = []
+        for group in groups { if let cpu = group.cpuPercent { measured.append((group, cpu)) } }
+        measured.sort { (lhs, rhs) -> Bool in lhs.cpu == rhs.cpu ? lhs.group.id < rhs.group.id : lhs.cpu > rhs.cpu }
+        return measured.prefix(count).map(\.group)
+    }
+    private func tile(title: String, value: String, detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(verbatim: title).font(.caption).foregroundStyle(.secondary)
+            Text(verbatim: value).font(.title3.weight(.medium)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+            Text(verbatim: detail).font(.caption2).foregroundStyle(.secondary)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+    }
+    @ViewBuilder
+    private func list(title: String, groups: [ResourceGroup], value: @escaping (ResourceGroup) -> String) -> some View {
+        Text(verbatim: title).font(.system(size: 9, weight: .semibold)).tracking(1).foregroundStyle(.secondary)
+        ForEach(groups) { group in
+            Button {
+                model.openGroup(group.id, projects: false)
+                openWindow(id: "main")
+                NSApplication.shared.activate(ignoringOtherApps: true)
+                dismiss()
+            } label: {
+                HStack(spacing: 6) {
+                    Text(verbatim: model.displayName(group.id, fallback: group.name)).lineLimit(1).truncationMode(.middle)
+                    KindBadge(kind: group.kind)
+                    Spacer()
+                    Text(verbatim: value(group)).monospacedDigit()
+                    Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary).accessibilityHidden(true)
+                }.font(.callout).padding(.vertical, 2).contentShape(Rectangle())
+            }.buttonStyle(.plain).help(localized("Open application details"))
+                .accessibilityHint(localized("Open application details"))
+        }
+        if groups.isEmpty { Text("Waiting for the first sample.").font(.caption).foregroundStyle(.secondary) }
+    }
+    private func chip(_ text: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label { Text(verbatim: text) } icon: { Image(systemName: symbol) }
+                .font(.caption).lineLimit(1)
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .background(.quaternary.opacity(0.6), in: Capsule())
+        }.buttonStyle(.plain)
     }
 }

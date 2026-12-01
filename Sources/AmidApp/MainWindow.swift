@@ -44,10 +44,16 @@ struct MainWindow: View {
                         .help("Refresh now").accessibilityLabel("Refresh now")
                 }.padding(26)
                 Divider()
+                if let storeError = model.storeError {
+                    HStack {
+                        Notice(title: localized("Saved history is unavailable"), detail: storeError, symbol: "exclamationmark.triangle")
+                        Button("Retry history access") { Task { await model.retryStore() } }
+                    }.padding([.horizontal, .top], 20)
+                }
                 if let error = model.error {
                     HStack {
-                        Notice(title: localized("Some data is unavailable"), detail: error, symbol: "exclamationmark.triangle")
-                        Button("Retry history access") { Task { await model.retryStore() } }
+                        Notice(title: localized("Something needs attention"), detail: error, symbol: "exclamationmark.circle")
+                        Button("Dismiss") { model.dismissError() }
                     }.padding([.horizontal, .top], 20)
                 }
                 GeometryReader { geometry in
@@ -87,89 +93,103 @@ struct MainWindow: View {
 struct OverviewScreen: View {
     @Bindable var model: AppModel
     @State private var showSystemDetails = false
+    @State private var showGlossary = false
     var body: some View {
+        let presentation = model.overviewPresentation
+        let system = presentation.system
+        let cores = system.logicalCPUCount
+        let startup = system.volumes.first(where: \.isStartup)
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                HStack(spacing: 12) {
-                    MetricCard(title: localized("System CPU"), value: percent(model.overviewPresentation.system.cpuPercent), detail: "Share of \(model.overviewPresentation.system.logicalCPUCount) logical cores", symbol: "cpu")
-                    MetricCard(title: localized("Memory pressure"),
-                               value: memoryPressureLabel(model.overviewPresentation.system.memory.pressure, availability: model.overviewPresentation.availability),
-                               detail: memoryPressureDetail(model.overviewPresentation.system.memory), symbol: "memorychip")
-                        .help(localized("macOS reports memory pressure when the level changes."))
-                    MetricCard(title: localized("Startup disk available"), value: bytes(model.overviewPresentation.system.volumes.first(where: \.isStartup)?.available), detail: localized("OS-reported available capacity"), symbol: "internaldrive")
+                HStack(alignment: .top, spacing: 12) {
+                    MetricCard(title: localized("CPU"), value: percent(system.cpuPercent),
+                               detail: localizedFormat("of all %ld cores · load %@", cores, system.loadAverage.first.map { $0.formatted(.number.precision(.fractionLength(1))) } ?? "—"),
+                               symbol: "cpu",
+                               footnote: presentation.unattributedCPU.map { localizedFormat("About %@ not attributed", percent($0)) })
+                    MetricCard(title: localized("Memory used"), value: bytes(system.memory.used),
+                               detail: localizedFormat("of %@ · swap %@", bytes(system.memory.physical), bytes(system.memory.swapUsed)),
+                               symbol: "memorychip",
+                               badge: .pressure(system.memory.pressure, availability: presentation.availability))
+                    MetricCard(title: localized("Startup disk"), value: localizedFormat("%@ free", bytes(startup?.available)),
+                               detail: localizedFormat("of %@", bytes(startup?.capacity)), symbol: "internaldrive")
+                    MetricCard(title: localized("Power & heat"), value: system.battery.map { percent($0.percent) } ?? localized("Power adapter"),
+                               detail: localizedFormat("Thermal state: %@", localized(system.thermalState)),
+                               symbol: system.battery == nil ? "powerplug" : "battery.75percent",
+                               footnote: system.battery.map(batteryPowerDescription))
                 }
-                if model.overviewPresentation.availability != .available {
+                if presentation.availability != .available {
                     Notice(title: model.overviewStatusTitle, detail: localized("Measurements resume when monitoring is available. Missing readings are never shown as zero."))
                 }
-                HStack(alignment: .top, spacing: 24) {
-                    VStack(alignment: .leading, spacing: 14) {
-                        SectionHeading(title: localized("Largest observed applications"), subtitle: localized("Memory accounting may differ between processes."))
-                        ForEach(model.overviewPresentation.applications) { group in
-                            Button {
-                                model.openGroup(group.id, projects: false)
-                            } label: {
-                                HStack(spacing: 12) {
-                                    Image(systemName: "app.fill").font(.title3).foregroundStyle(.teal)
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(model.alias(group.id, fallback: group.name)).font(.callout.weight(.medium))
-                                        Text("\(group.processCount) processes · \(group.memoryMethod.rawValue)").font(.caption).foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    VStack(alignment: .trailing, spacing: 4) {
-                                        Text(bytes(group.memoryBytes)).font(.callout.monospacedDigit())
-                                        Text("\(percent(group.cpuPercent)) CPU").font(.caption).foregroundStyle(.secondary)
-                                    }
-                                }.padding(.vertical, 9).contentShape(Rectangle())
-                            }.buttonStyle(.plain)
-                            Divider()
-                        }
-                        if model.overviewPresentation.applications.isEmpty { EmptyState(title: localized("Awaiting applications"), detail: localized("Accessible processes will appear after sampling."), symbol: "app.dashed") }
-                    }.frame(maxWidth: .infinity)
-                    VStack(alignment: .leading, spacing: 14) {
-                        SectionHeading(title: localized("Projects & ports"), subtitle: localized("Connections made from observed metadata."))
-                        ForEach(model.overviewPresentation.projects) { project in
-                            Button {
-                                model.openGroup(project.id, projects: true)
-                            } label: {
-                                HStack {
-                                    Image(systemName: "folder").foregroundStyle(.teal)
-                                    VStack(alignment: .leading, spacing: 5) {
-                                        Text(model.alias(project.id, fallback: project.name)).font(.callout.weight(.medium))
-                                        Text(project.ports.isEmpty ? "No observed listeners" : "TCP " + project.ports)
-                                            .font(.caption).foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    Text(bytes(project.memoryBytes)).font(.caption.monospacedDigit())
-                                }.padding(13).background(.background, in: RoundedRectangle(cornerRadius: 9))
-                            }.buttonStyle(.plain)
-                        }
-                        if model.overviewPresentation.projects.isEmpty { Text("No project roots observed. Hidden or inaccessible working directories remain unattributed.").foregroundStyle(.secondary).font(.callout) }
-                    }.frame(maxWidth: .infinity)
+                if let gap = presentation.unattributedCPU {
+                    Label {
+                        Text(verbatim: localizedFormat("About %@ of CPU isn't attributed to a process Amid can read: the kernel, %ld processes macOS keeps private, and processes that started and ended between samples (such as build steps).", percent(gap), presentation.inaccessibleCount))
+                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    } icon: { Image(systemName: "eye.slash").foregroundStyle(.secondary) }
                 }
-                DisclosureGroup("System details", isExpanded: $showSystemDetails) {
+                HStack(alignment: .top, spacing: 24) {
+                    rankedList(title: localized("Busiest now"), subtitle: localized("By CPU, as a share of this Mac"), rows: presentation.busiest, cpuFirst: true, cores: cores)
+                    rankedList(title: localized("Largest now"), subtitle: localized("By memory"), rows: presentation.applications, cpuFirst: false, cores: cores)
+                }
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(alignment: .firstTextBaseline) {
+                        SectionHeading(title: localized("Projects & ports"), subtitle: localized("Development work, found from the folder each process runs in."))
+                        Spacer()
+                        Button(localizedFormat("All %ld projects", presentation.projectCount)) { model.destination = .projects }.buttonStyle(.link)
+                        Button(localizedFormat("%ld listening ports", presentation.listenerCount)) { model.destination = .ports }.buttonStyle(.link)
+                    }
+                    if presentation.projects.isEmpty {
+                        Text("No project folders observed. Processes in hidden or protected folders stay unattributed.").foregroundStyle(.secondary).font(.callout)
+                    } else {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 12)], spacing: 12) {
+                            ForEach(presentation.projects) { project in
+                                Button { model.openGroup(project.id, projects: true) } label: {
+                                    HStack(alignment: .top) {
+                                        Image(systemName: "folder").foregroundStyle(.teal).accessibilityHidden(true)
+                                        VStack(alignment: .leading, spacing: 5) {
+                                            Text(verbatim: model.alias(project.id, fallback: project.name)).font(.callout.weight(.medium)).lineLimit(1)
+                                            Text(verbatim: project.portNumbers.isEmpty ? localized("No listening ports observed") : "TCP " + project.ports)
+                                                .font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+                                        }
+                                        Spacer()
+                                        VStack(alignment: .trailing, spacing: 4) {
+                                            Text(verbatim: bytes(project.memoryBytes)).font(.caption.monospacedDigit())
+                                            Text(verbatim: macShare(project.cpuPercent, cores: cores)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                        }
+                                    }.padding(12).background(.background, in: RoundedRectangle(cornerRadius: 9)).contentShape(Rectangle())
+                                }.buttonStyle(.plain).accessibilityHint(localized("Open project details"))
+                            }
+                        }
+                    }
+                }
+                DisclosureGroup(localized("System details"), isExpanded: $showSystemDetails) {
                     VStack(alignment: .leading, spacing: 18) {
-                        KeyValue(name: localized("Physical memory"), value: bytes(model.overviewPresentation.system.memory.physical))
-                        KeyValue(name: localized("Compressed memory"), value: bytes(model.overviewPresentation.system.memory.compressed))
-                        KeyValue(name: localized("Thermal state"), value: model.overviewPresentation.system.thermalState)
-                        KeyValue(name: localized("Load · 1 / 5 / 15 min"), value: model.overviewPresentation.system.loadAverage.map { $0.formatted(.number.precision(.fractionLength(2))) }.joined(separator: " / "))
-                        if let battery = model.overviewPresentation.system.battery {
+                        SectionHeading(title: localized("Memory"), subtitle: localized("macOS page categories. App totals use different accounting and need not add up to these."))
+                        Grid(alignment: .leading, horizontalSpacing: 28, verticalSpacing: 10) {
+                            GridRow {
+                                KeyValue(name: localized("App memory"), value: bytes(system.memory.appMemory))
+                                KeyValue(name: localized("Wired"), value: bytes(system.memory.wired))
+                            }
+                            GridRow {
+                                KeyValue(name: localized("Compressed"), value: bytes(system.memory.compressed))
+                                KeyValue(name: localized("Cached files"), value: bytes(system.memory.cachedFiles))
+                            }
+                            GridRow {
+                                KeyValue(name: localized("Swap used"), value: bytes(system.memory.swapUsed))
+                                KeyValue(name: localized("Free"), value: bytes(system.memory.free))
+                            }
+                            GridRow {
+                                KeyValue(name: localized("Physical memory"), value: bytes(system.memory.physical))
+                                KeyValue(name: localized("Memory pressure"), value: memoryPressureLabel(system.memory.pressure, availability: presentation.availability))
+                            }
+                        }
+                        KeyValue(name: localized("Load · 1 / 5 / 15 min"), value: system.loadAverage.map { $0.formatted(.number.precision(.fractionLength(2))) }.joined(separator: " / "))
+                        if let battery = system.battery {
                             KeyValue(name: localized("Battery"), value: "\(percent(battery.percent)) · \(batteryPowerDescription(battery))")
                             KeyValue(name: localized("Battery health"), value: battery.condition)
                         }
-                        SectionHeading(title: localized("Physical memory categories"), subtitle: localized("OS page categories can overlap with process accounting; these are not per-app totals."))
-                        HStack(spacing: 22) {
-                            VStack(spacing: 10) {
-                                KeyValue(name: localized("Active"), value: bytes(model.overviewPresentation.system.memory.active))
-                                KeyValue(name: localized("Inactive"), value: bytes(model.overviewPresentation.system.memory.inactive))
-                            }
-                            VStack(spacing: 10) {
-                                KeyValue(name: localized("Wired"), value: bytes(model.overviewPresentation.system.memory.wired))
-                                KeyValue(name: localized("Free"), value: bytes(model.overviewPresentation.system.memory.free))
-                            }
-                        }
                         SectionHeading(title: localized("Local volumes"), subtitle: localized("APFS volumes may share container capacity. These capacities are never summed."))
-                        if let message = collectionStatusMessage(model.overviewPresentation.system.volumeCollectionStatus, empty: model.overviewPresentation.system.volumes.isEmpty, volumes: true) { Text(message).foregroundStyle(.secondary) }
-                        ForEach(model.overviewPresentation.system.volumes) { volume in
+                        if let message = collectionStatusMessage(system.volumeCollectionStatus, empty: system.volumes.isEmpty, volumes: true) { Text(message).foregroundStyle(.secondary) }
+                        ForEach(system.volumes) { volume in
                             HStack {
                                 Label(volume.name, systemImage: "internaldrive")
                                 Spacer()
@@ -177,8 +197,8 @@ struct OverviewScreen: View {
                             }.font(.callout).accessibilityElement(children: .combine)
                         }
                         SectionHeading(title: localized("Network interfaces"), subtitle: localized("Interface byte deltas only. Virtual interfaces may overlap; these rates are not added together."))
-                        if let message = collectionStatusMessage(model.overviewPresentation.system.interfaceCollectionStatus, empty: model.overviewPresentation.system.interfaces.isEmpty, volumes: false) { Text(message).foregroundStyle(.secondary) }
-                        ForEach(model.overviewPresentation.system.interfaces, id: \.id) { interface in
+                        if let message = collectionStatusMessage(system.interfaceCollectionStatus, empty: system.interfaces.isEmpty, volumes: false) { Text(message).foregroundStyle(.secondary) }
+                        ForEach(system.interfaces, id: \.id) { interface in
                             HStack {
                                 Text(interface.id).font(.callout.monospaced())
                                 if interface.isVirtual { Text("Virtual / may overlap").font(.caption).foregroundStyle(.secondary) }
@@ -188,8 +208,33 @@ struct OverviewScreen: View {
                         }
                     }.padding(.top, 12)
                 }.font(.callout)
-                Notice(title: localized("Coverage has a boundary"), detail: localized("Application and project totals are alternate views of the same observed processes. Shared memory and inaccessible processes mean their totals need not equal system memory. CPU is 100% per logical core; load is a separate count of runnable work."))
+                HStack {
+                    Button { showGlossary = true } label: { Label(localized("About these numbers"), systemImage: "info.circle") }.buttonStyle(.link)
+                    Spacer()
+                    Text(localizedFormat("%ld groups observed", presentation.groupCount)).font(.caption).foregroundStyle(.secondary)
+                }
             }.padding(26)
         }
+        .sheet(isPresented: $showGlossary) { GlossarySheet(cores: cores) }
+    }
+    @ViewBuilder
+    private func rankedList(title: String, subtitle: String, rows: [OverviewPresentation.ApplicationRow], cpuFirst: Bool, cores: Int) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                SectionHeading(title: title, subtitle: subtitle)
+                Spacer()
+                Button(localized("All applications")) { model.destination = .applications }.buttonStyle(.link)
+            }
+            ForEach(rows) { group in
+                Button { model.openGroup(group.id, projects: false) } label: {
+                    RankedRow(name: model.displayName(group.id, fallback: group.name), kind: group.kind,
+                              caption: localizedFormat("%ld processes", group.processCount) + (group.memoryMethod == .rss || group.memoryMethod == .mixed ? " · " + localized(group.memoryMethod.rawValue) : ""),
+                              primary: cpuFirst ? macShare(group.cpuPercent, cores: cores) : bytes(group.memoryBytes),
+                              secondary: cpuFirst ? coresText(group.cpuPercent) : localizedFormat("%@ CPU", macShare(group.cpuPercent, cores: cores)))
+                }.buttonStyle(.plain).accessibilityHint(localized("Open application details"))
+                Divider()
+            }
+            if rows.isEmpty { EmptyState(title: localized("Waiting for the first sample"), detail: localized("Accessible processes appear after sampling."), symbol: "app.dashed") }
+        }.frame(maxWidth: .infinity, alignment: .topLeading)
     }
 }

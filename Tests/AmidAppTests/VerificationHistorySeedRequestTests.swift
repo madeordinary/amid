@@ -27,7 +27,7 @@ final class VerificationHistorySeedRequestTests: XCTestCase {
                      ["app", "--verification", "--verification-history-seed", source, "--verification-history-sha256", manifestHash]] {
             let model = AppModel(arguments: args)
             await model.start()
-            XCTAssertNotNil(model.error)
+            XCTAssertNotNil(model.storeError)
             XCTAssertFalse(model.showOnboarding)
             model.settings.retention = .off
             await model.refresh()

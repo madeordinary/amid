@@ -6,6 +6,7 @@ struct OverviewPresentation {
     struct ApplicationRow: Identifiable {
         var id: String
         var name: String
+        var kind: GroupKind
         var processCount: Int
         var memoryMethod: MemoryMethod
         var memoryBytes: UInt64?
@@ -15,24 +16,62 @@ struct OverviewPresentation {
         var id: String
         var name: String
         var memoryBytes: UInt64?
-        var ports: String
+        var cpuPercent: Double?
+        /// Distinct listening ports, numerically ascending (IPv4 and IPv6 listeners on one port count once).
+        var portNumbers: [UInt16]
+        var ports: String { portNumbers.map(String.init).joined(separator: ", ") }
     }
     var system = SystemSnapshot()
     var availability: Availability = .unavailable
     var timestamp: Date?
+    /// Largest by memory (the incoming application order).
     var applications: [ApplicationRow] = []
+    /// Busiest by CPU across every group, so no filter or memory ordering can hide the top consumer.
+    var busiest: [ApplicationRow] = []
     var projects: [ProjectRow] = []
+    var groupCount = 0
+    var projectCount = 0
+    var listenerCount = 0
+    var inaccessibleCount = 0
+    /// Sum of every readable process's CPU, as a share of the Mac. Nil without any reading.
+    var attributedCPU: Double?
+    /// System CPU that no readable process accounts for: the kernel, processes macOS keeps private, and processes that
+    /// started and ended between samples. Host ticks and per-process counters are read at slightly different moments,
+    /// so this is an estimate, clamped at zero, and shown only when it is material.
+    var unattributedCPU: Double? {
+        guard let total = system.cpuPercent, let attributedCPU, total.isFinite else { return nil }
+        let gap = total - attributedCPU
+        return gap >= 5 ? gap : nil
+    }
 
     init() {}
     init(snapshot: Snapshot, applications: [ResourceGroup], projects: [ResourceGroup]) {
         system = snapshot.system; availability = snapshot.availability; timestamp = snapshot.timestamp
-        self.applications = applications.prefix(6).map {
-            ApplicationRow(id: $0.id, name: $0.name, processCount: $0.processes.count,
-                memoryMethod: $0.memoryMethod, memoryBytes: $0.memoryBytes, cpuPercent: $0.cpuPercent)
+        func row(_ group: ResourceGroup) -> ApplicationRow {
+            ApplicationRow(id: group.id, name: group.name, kind: group.kind, processCount: group.processes.count,
+                           memoryMethod: group.memoryMethod, memoryBytes: group.memoryBytes, cpuPercent: group.cpuPercent)
         }
+        self.applications = applications.prefix(6).map(row)
+        // Compute each total once, then rank; only groups with a CPU reading can be "busiest".
+        var measured: [(group: ResourceGroup, cpu: Double)] = []
+        measured.reserveCapacity(applications.count)
+        for group in applications { if let cpu = group.cpuPercent { measured.append((group, cpu)) } }
+        measured.sort { (lhs, rhs) -> Bool in lhs.cpu == rhs.cpu ? lhs.group.id < rhs.group.id : lhs.cpu > rhs.cpu }
+        busiest = measured.prefix(6).map { row($0.group) }
         self.projects = projects.prefix(4).map {
-            ProjectRow(id: $0.id, name: $0.name, memoryBytes: $0.memoryBytes,
-                ports: $0.processes.flatMap(\.endpoints).map { String($0.port) }.sorted().joined(separator: ", "))
+            ProjectRow(id: $0.id, name: $0.name, memoryBytes: $0.memoryBytes, cpuPercent: $0.cpuPercent,
+                       portNumbers: Self.distinctPorts($0.processes))
         }
+        let cores = Double(max(1, snapshot.system.logicalCPUCount))
+        var raw = 0.0, known = false
+        for group in applications { if let cpu = group.cpuPercent { raw += cpu; known = true } }
+        attributedCPU = known ? raw / cores : nil
+        inaccessibleCount = snapshot.inaccessibleCount
+        groupCount = applications.count
+        projectCount = projects.count
+        listenerCount = snapshot.processes.reduce(0) { $0 + $1.endpoints.count }
+    }
+    static func distinctPorts(_ processes: [ProcessSample]) -> [UInt16] {
+        Array(Set(processes.flatMap { $0.endpoints.map(\.port) })).sorted()
     }
 }

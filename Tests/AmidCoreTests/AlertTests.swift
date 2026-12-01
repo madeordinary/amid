@@ -65,6 +65,38 @@ final class AlertTests: XCTestCase, @unchecked Sendable {
         _ = await engine.evaluate(groupSnapshot(305, includeA: false))
         events = await engine.events(); XCTAssertEqual(events.first { $0.entityID == "a" }?.observationSuspended, true)
     }
+    /// CPU sampled at time t measures the interval that ends at t, so each point is weighted by the gap before it.
+    /// Hand calculation (8 cores, threshold 200): t=0 value 0 (opens the window), t=25 value 600, then 180 every 5 s to t=300.
+    /// Correct: (600·25 + 180·275) / 300 = 215.0 → fires. Weighting the previous point gives 172.0 and would not fire.
+    func testCPUAverageWeightsEachPointOverItsPrecedingInterval() async {
+        let engine = AlertEngine(settings:.init(enabledRules:[.appCPU])); var result: [AlertEvent] = []
+        result = await engine.evaluate(snapshot(0,cpu:0))
+        result = await engine.evaluate(snapshot(25,cpu:600))
+        for t in stride(from:30.0,through:300,by:5) { result = await engine.evaluate(snapshot(t,cpu:180)) }
+        XCTAssertEqual(result.first?.category,.appCPU)
+        XCTAssertTrue(result.first?.detail.contains("215.0%") == true, result.first?.detail ?? "no event")
+        XCTAssertTrue(result.first?.detail.contains("Test") == true, "The detail names the application")
+        XCTAssertEqual(result.first?.entityName,"Test")
+        // The newest point counts: a spike that ends the window raises the average immediately.
+        let spike = AlertEngine(settings:.init(enabledRules:[.appCPU]))
+        for t in stride(from:0.0,through:295,by:5) { result = await spike.evaluate(snapshot(t,cpu:195)) }
+        XCTAssertTrue(result.isEmpty)
+        result = await spike.evaluate(snapshot(300,cpu:600))
+        // (195·295 + 600·5) / 300 = 201.75 ≥ 200.
+        XCTAssertEqual(result.first?.category,.appCPU, "The latest sample must carry weight")
+    }
+    func testDiskAndLowActivityDetailsAreReadable() async {
+        let disk = AlertEngine(settings:.init(enabledRules:[.diskCapacity]))
+        var result: [AlertEvent] = []
+        for t in stride(from:0.0,through:300,by:5) { result = await disk.evaluate(snapshot(t,capacity:1073741824)) }
+        XCTAssertEqual(result.first?.category,.diskCapacity)
+        XCTAssertFalse(result.first?.detail.contains("bytes") == true, result.first?.detail ?? "")
+        XCTAssertTrue(result.first?.detail.contains("GB") == true, result.first?.detail ?? "")
+        let server = AlertEngine(settings:.init(enabledRules:[.lowActivityServer]))
+        for t in stride(from:0.0,through:7200,by:5) { result = await server.evaluate(snapshot(t,cpu:0.1,server:true)) }
+        XCTAssertEqual(result.first?.category,.lowActivityServer)
+        XCTAssertTrue(result.first?.detail.contains("project") == true && result.first?.detail.contains("1234") == true, result.first?.detail ?? "")
+    }
     func testCPUTriggerRecoveryMissingDisableAndExclusion() async {
         let engine = AlertEngine(settings:.init(enabledRules:[.appCPU])); var result: [AlertEvent] = []
         for t in stride(from:0.0,through:300,by:5) { result = await engine.evaluate(snapshot(t)) }
