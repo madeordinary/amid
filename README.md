@@ -1,8 +1,8 @@
 # Amid by Made Ordinary
 
-Amid is a native, offline Mac activity monitor for applications, development projects and listening TCP ports. It requires Apple silicon and targets macOS 15 or later. Local development builds have run on macOS 27.0.1. Owned native checks cover history clearing/recovery and confirmed supported-server stopping. An uninterrupted 30-minute full-GUI run completed but exceeded both CPU and memory budgets. Further native checks and diagnostic comparisons need the Mac awake and unlocked; minimum-OS compatibility and public-release gates remain unverified.
+Amid is a native, offline Mac activity monitor for applications, development projects and listening TCP ports. It requires Apple silicon and targets macOS 15 or later. Local verification covers macOS 27.0.1 and 27.2.1. Minimum-OS compatibility remains open.
 
-Current battery-state candidate preserves unknown power/charging fields; 196 release tests passed with 10 opt-in skips and 27 C cases, followed by strict ad-hoc packaging. [Evidence and source identity](docs/evidence/battery-state-candidate.md) identify source `d9a6e81`. Native verification remains unobserved after an automation timeout; previous [native subset](docs/evidence/collection-status-native.md) and [sustained budget failure](docs/evidence/collection-status-background.md) retain their earlier executable scope. Performance, remaining native, hardware, beta and signing gates remain open.
+The Developer ID build from `2fcd50e` passed Apple notarization, stapling and Gatekeeper assessment on the build Mac. Two 30-minute runs on the 16 GB M1 Mac mini exceeded the CPU target and stayed under the memory limit. The newer memory-pressure preview from `2aa9129` has automated coverage and awaits a visual check. [Build, measurements and next experiment](docs/evidence/m1-mini-signed-performance.md).
 
 For the current candidate and a short list of remaining work, see [What remains](docs/handoff.md#what-remains).
 
@@ -32,7 +32,7 @@ bash scripts/package.sh
 open build/Amid.app
 ```
 
-The package is locally ad-hoc signed. It is not Developer ID signed or notarized. Do not distribute it as a public release. The native SwiftPM build engine is selected because the default engine's dSYM step failed in the agent's tool sandbox; the native-engine option is deprecated in this Swift toolchain.
+This command builds an ad-hoc signed development package. The separately notarized build remains local. The native SwiftPM build engine is selected because the default engine's dSYM step failed in the agent's tool sandbox; the native-engine option is deprecated in this Swift toolchain.
 
 Choose Off, 24 hours, 7 days or 30 days at onboarding. No sampling starts before that choice. Off keeps a 15-minute RAM ring; lock and quit clear it. Notifications and launch at login start off and require your choice. This build has no updater and makes no update requests.
 
@@ -100,7 +100,7 @@ A successful build does not establish all PRD gates. The first CPU benchmark use
 
 The [completed uninterrupted full-GUI run](docs/evidence/gui-benchmark-checkpoint-completed.json) measured 1.559615% of one core and peak RSS 160.265625 MiB over 1,803.225 seconds, exceeding both budgets. A [later short candidate](docs/evidence/gui-profile-candidate-180.json) measured 1.193647% and 129.3125 MiB over 184.331 seconds. Different workloads and duration prevent treating it as a sustained pass or attributing the change to one optimization. Its [numeric phase report](docs/evidence/gui-profile-candidate-phases.json) separates current-thread ingestion work from concurrent whole-process cost.
 
-A separate [21-entity, seven-day retained-history loader](docs/evidence/retained-history-memory-21-week-load.json) reached about 207.89 MiB RSS without the GUI or raw ring. That historical all-row loader has been replaced by authenticated bucket paging; [76/350-entity core results](docs/evidence/paged-history-candidate.md) are separate from full-GUI acceptance. No passing sustained full-GUI result or matched reference-hardware baseline exists. The [handoff](docs/handoff.md) and [current battery-state manifest](docs/evidence/battery-state-candidate-source.json) distinguish current source from preserved failed runs.
+A separate [21-entity, seven-day retained-history loader](docs/evidence/retained-history-memory-21-week-load.json) reached about 207.89 MiB RSS without the GUI or raw ring. That historical all-row loader has been replaced by authenticated bucket paging; [76/350-entity core results](docs/evidence/paged-history-candidate.md) are separate from full-GUI acceptance. No passing sustained full-GUI result or matched reference-hardware baseline exists. The [handoff](docs/handoff.md) and [historical battery-state manifest](docs/evidence/battery-state-candidate-source.json) distinguish current source from preserved failed runs.
 
 - [Short profiling candidate source and executable hashes](docs/evidence/gui-profile-candidate-source.json)
 - [Native acceptance observations](docs/evidence/acceptance-ui-observations.md)

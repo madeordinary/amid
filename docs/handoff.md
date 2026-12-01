@@ -1,22 +1,16 @@
 # Amid by Made Ordinary — local handoff
 
-Public source update (2026-10-02): [madeordinary/amid](https://github.com/madeordinary/amid) is public. This publishes a development source preview; application binaries, signing/notarization and the remaining acceptance gates are unchanged. See [repository hygiene](repository-hygiene.md) for the private-history boundary.
-
-Current battery-state candidate preserves unknown power/charging fields; 196 release tests passed with 10 opt-in skips and 27 C cases, followed by strict ad-hoc packaging. [Evidence and source identity](evidence/battery-state-candidate.md) identify source `d9a6e81`. Native verification remains unobserved after an automation timeout; previous [native subset](evidence/collection-status-native.md) and [sustained budget failure](evidence/collection-status-background.md) retain their earlier executable scope. Performance, remaining native, hardware, beta and signing gates remain open.
+The public repository contains the development source. The frozen signed build and the newer display preview have different source revisions. [Build and measurement record](evidence/m1-mini-signed-performance.md).
 
 ## What remains
 
-The app is implemented and locally packaged. The local implementation goal is incomplete because required native checks and performance acceptance remain open. Complete verification and fix demonstrated failures. Additional Vitals-inspired features remain proposals.
-
-| Work | Evidence now | What closes it |
+| Work | Verified | Next check |
 | --- | --- | --- |
-| Current candidate | Source `d9a6e81`; `build/AmidPowerState.app`; 196 passed release tests, 10 profiling skips, zero failures, plus 27 C cases; strict ad-hoc packaging passed. | Complete the remaining native checks on this identified candidate. [Exact scope](evidence/battery-state-candidate.md). |
-| Native behavior | Earlier bundles have scoped observations for navigation, history, diagnostics, data controls and supported stops. Latest battery-state UI is unobserved after the automation timeout. | Observe the latest battery display, menu navigation, History loading/responsiveness, complete offline workflows and sleep/lock/relaunch. Complete keyboard and VoiceOver paths with any required consent. |
-| Background performance | The prior CollectionStatus run measured 0.7980% of one core and 155.421875 MiB lifetime RSS over 1810.59 seconds. Both 0.5% / 150 MiB targets failed. | A passing protocol on the specified workload or an explicitly approved acceptance change. This mixed five/ten-second run is not default-five-second or reference-M1 acceptance. [Report and limits](evidence/collection-status-background.md). |
-| Responsiveness and measurement | Heavier History selections have rendered; pending-query responsiveness and menu-opening p95 remain unverified. Current-host collector comparisons are scoped API-path checks. | Observe pending-query interactions, measure menu p95 against 150 ms, and complete the declared grouping/measurement reference coverage. Unit tests and automation round-trip times do not prove these. |
-| External release gates | Minimum macOS15, reference M1 Air8GB, external display, actual notification delivery, voluntary usability feedback, real fourteen-day beta and signing/notarization remain open. | Required hardware, user consent, elapsed real use and separately authorized signing/upload/distribution. [Release ledger](release-gates.md), [beta plan](beta-plan.md). |
-
-No performance requirement has been relaxed. There is no new performance result for the battery-state correction. [Requirements](requirements.md) remains the detailed requirement-to-evidence matrix.
+| Signed build | Apple accepted 0.1.0 build 1 from `2fcd50e`. Staple validation and Gatekeeper passed on the build Mac. | Verify the first launch on a clean Mac before binary distribution. |
+| Memory pressure | The preview from `2aa9129` explains the wait for macOS and shows measured compressed memory and swap. The release suite recorded 213 passes and 24 skips. | Open the preview on the unlocked mini and check the menu and Overview through first sample and a naturally reported pressure change. |
+| CPU and memory | Two signed 30-minute mini runs measured 1.1940% and 1.7466% CPU, with 123.11 and 110.09 MiB peak RSS. The CPU target is 0.50% of one core. | Isolate the cost of one scan on the same mini. Repeat the long benchmark when a candidate shows a repeatable improvement. |
+| Native behavior | Earlier packages cover subsets of navigation, History, diagnostics, data controls and supported stops. | Verify declared-server stop UI, menu-open p95, History responsiveness, offline operation, lock/relaunch, keyboard and VoiceOver. |
+| Release acceptance | Local signed tests and two mini runs are recorded. | Minimum macOS 15, reference M1 Air 8 GB, external display, actual notification delivery, clean-Mac launch and the real 14-day beta remain open. See the [release ledger](release-gates.md). |
 
 <details>
 <summary>Earlier checkpoints and observations — each retains its original source scope</summary>
@@ -71,8 +65,8 @@ Historical verification-only sampler breakdown passed 36 focused tests with 1 op
 
 ## Exact next actions
 
-1. Preserve the identified PowerState candidate and its passing automated evidence. Check actual owned-run status before any native work. Do not use an unknown existing instance as a disposable verification session. Public contributors need no private memory bank.
-2. Resume native verification when the UI tool is responsive. Its latest short request outlived the owned launcher's deadline, so an unlocked Mac alone does not resolve the blocker. Start with the battery display and ordinary navigation, then History loading, offline and lifecycle checks. Preserve each observation's source scope.
+1. Use the unlocked M1 Mac mini to visually verify the ad-hoc pressure preview in a disposable session. Record what appears in the menu and Overview before and after the first reported pressure event.
+2. On that same mini, measure per-scan CPU costs in the release sampler and isolate one candidate improvement. Keep the signed build and prior results as the baseline. [Method and previous trials](evidence/m1-mini-signed-performance.md).
 3. Complete menu p95 and keyboard/VoiceOver checks using an exposed native panel and a defined input-to-visible timing protocol. Obtain consent before changing Mac keyboard-navigation, VoiceOver or caption preferences. Test notification delivery and normal Keychain lifecycle only within their consent and data boundaries.
 4. Keep the failed performance report. Repeat a long benchmark only after an evidenced change or for a distinct unanswered protocol question; preserve retention, requested cadence, workload and source identity. AC shown by pmset alone does not prove five-second sampling readiness. A proposed local-alpha performance exception is not approved unless the owner explicitly accepts it.
 5. Follow the real beta and release plans after their entry conditions are met. Minimum-OS/reference hardware, matched baseline, beta duration and binary distribution remain open. Do not infer completion from earlier scoped observations.

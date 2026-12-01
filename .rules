@@ -10,6 +10,7 @@
 
 ## Gotchas
 - A GUI app launched from the sandboxed agent shell gets no window server connection (zero windows; start() never runs). Launch owned verification instances with open -n and track the exact executable PID.
+- A display wake assertion (caffeinate -d) still permits screen locking. Keep interrupted GUI benchmarks separate and check the completed monitoring interval before using totals.
 - @Observable skips notifications only when an Equatable property is set to an equal value; a non-Equatable stored type, such as an array of non-Equatable structs, invalidates every observer on each assignment.
 - swift build -c release --build-tests lacks testability. Build release tests with swift test -c release --filter <Test>, then run xctest directly.
 - Profiled sampling (profiledSample or --profile-pipeline-output) adds roughly 10 ms per sample; compare collection cost from unprofiled runs.
