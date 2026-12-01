@@ -1,5 +1,6 @@
 import Foundation
 import AmidCore
+import Synchronization
 
 /// Verification-only evidence. Contains counts and timing, never process metadata.
 struct GUIBenchmarkEvidence: Encodable {
@@ -89,6 +90,11 @@ final class GUIBenchmarkSession {
     private(set) var evidence: GUIBenchmarkEvidence
     private let output: URL
     private var measurement: PerformanceMeasurement?
+    /// Captured on the main thread when the session is created, at benchmark startup.
+    private let mainThreadID = ThreadCPUSnapshot.currentMainThreadID()
+    private var threadProfile: ThreadCPUProfile?
+    /// Thread ids and queue labels self-reported by probe jobs, drained on the main actor.
+    nonisolated private let queueProbes = Mutex<[(id: UInt64, label: String)]>([])
     private var started: ContinuousClock.Instant?
     private var lastStatusElapsed = 0.0
     private(set) var writeFailed = false
@@ -106,12 +112,22 @@ final class GUIBenchmarkSession {
         evidence.begin(active: active)
         if evidence.phase == .measuring {
             started = .now; measurement = PerformanceMeasurement()
+            threadProfile = ThreadCPUSnapshot.capture().map { ThreadCPUProfile(mainThreadID: mainThreadID, begin: $0) }
         }
         writeStatus()
     }
     func observe(available: Bool, cadence: Double, processCount: Int) {
         let before = evidence.phase
         evidence.observe(available: available, elapsed: elapsed, cadence: cadence, processCount: processCount)
+        if evidence.phase == .measuring, threadProfile != nil {
+            drainQueueProbes()
+            if let snapshot = ThreadCPUSnapshot.capture() { threadProfile?.observe(snapshot) }
+            // Pool threads are idle at snapshot instants; one tiny job per sample reports which thread serves the cooperative pool.
+            Task.detached(priority: .utility) { [weak self] in
+                guard let probe = ThreadCPUSnapshot.currentThreadQueue() else { return }
+                self?.queueProbes.withLock { $0.append(probe) }
+            }
+        }
         // A bounded heartbeat proves accepted sampling without per-sample disk writes.
         if evidence.phase != before || elapsed - lastStatusElapsed >= 60 {
             lastStatusElapsed = elapsed; writeStatus()
@@ -126,13 +142,16 @@ final class GUIBenchmarkSession {
         struct Artifact: Encodable {
             var monitoring: GUIBenchmarkEvidence
             var measurement: PerformanceMeasurement.Report?
+            var threadCPU: ThreadCPUProfile.Report?
             var notes: [String]
         }
         let report = measurement?.report(notes: ["Full GUI with accessible process metadata; 30-second warmup. Temporary encrypted storage obeys monitoring.retention."])
+        drainQueueProbes()
+        let threadCPU = ThreadCPUSnapshot.capture().flatMap { finish in threadProfile?.report(finish: finish, samples: evidence.acceptedSamples) }
         if report?.meanCPUPercentOneCore == nil { evidence.invalidate("Own-process CPU counters were unavailable.") }
         evidence.finish(elapsed: report?.elapsedSeconds ?? elapsed, active: active)
         writeStatus()
-        let artifact = Artifact(monitoring: evidence, measurement: report, notes: [
+        let artifact = Artifact(monitoring: evidence, measurement: report, threadCPU: threadCPU, notes: [
             "Only monitoring.phase=completed describes a continuous sampling run; this is not a reference-hardware or baseline pass.",
             "Peak RSS includes startup and warmup. Wakeup counters are separate public own-process counters.",
             "Status heartbeat writes occur at most once per minute and are included in measured cost."
@@ -140,6 +159,10 @@ final class GUIBenchmarkSession {
         write(artifact, to: output)
         if writeFailed { writeStatus() }
         finalized = true
+    }
+    private func drainQueueProbes() {
+        let probes = queueProbes.withLock { probes in defer { probes.removeAll() }; return probes }
+        for probe in probes { threadProfile?.recordQueueProbe(threadID: probe.id, label: probe.label) }
     }
     private var elapsed: Double {
         guard let started else { return 0 }
