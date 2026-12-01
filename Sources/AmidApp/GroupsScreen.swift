@@ -6,8 +6,13 @@ struct GroupRow: Identifiable {
     let group: ResourceGroup
     let name: String
     let kind: GroupKind
-    let cpuSort: Double
-    let memorySort: UInt64
+    let cpu: Double?
+    let memory: UInt64?
+    let memoryMethod: MemoryMethod
+    let partial: Bool
+    /// Unknown sorts below every reading (−1), never as zero.
+    var cpuSort: Double { cpu ?? -1 }
+    var memorySort: Int64 { memory.map { Int64(clamping: $0) } ?? -1 }
     let processCount: Int
     var id: String { group.id }
 }
@@ -31,10 +36,17 @@ struct GroupsScreen: View {
                     group.processes.contains { $0.name.localizedCaseInsensitiveContains(search) || $0.endpoints.contains { String($0.port).contains(search) } }
                 if !matches { continue }
             }
-            result.append(GroupRow(group: group, name: name, kind: kind, cpuSort: group.cpuPercent ?? -1,
-                                   memorySort: group.memoryBytes ?? 0, processCount: group.processes.count))
+            result.append(GroupRow(group: group, name: name, kind: kind, cpu: group.cpuPercent, memory: group.memoryBytes,
+                                   memoryMethod: group.memoryMethod, partial: group.partial, processCount: group.processes.count))
         }
-        return result.sorted(using: sortOrder)
+        // Ties break on the stable ID, so equal rows don't swap places every sample.
+        return result.sorted { lhs, rhs in
+            for comparator in sortOrder {
+                let order = comparator.compare(lhs, rhs)
+                if order != .orderedSame { return order == .orderedAscending }
+            }
+            return lhs.id < rhs.id
+        }
     }
     var body: some View {
         let rows = rows
@@ -46,8 +58,8 @@ struct GroupsScreen: View {
                 if !projects {
                     Picker("Kind", selection: $kindFilter) {
                         Text("All").tag(GroupKind?.none)
-                        ForEach(GroupKind.allCases) { kind in Text(verbatim: kind.title).tag(GroupKind?.some(kind)) }
-                    }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 380).accessibilityLabel("Kind filter")
+                        ForEach(GroupKind.allCases) { kind in Text(verbatim: kind.filterTitle).tag(GroupKind?.some(kind)) }
+                    }.pickerStyle(.segmented).labelsHidden().fixedSize().accessibilityLabel("Kind filter")
                 }
                 Text(localizedFormat("%ld shown", rows.count)).font(.caption).foregroundStyle(.secondary).monospacedDigit()
             }
@@ -76,14 +88,14 @@ struct GroupsScreen: View {
                             }
                         }
                     }.width(min: 170, ideal: 260)
-                    TableColumn("CPU (% of Mac)", value: \.cpuSort) { row in Text(macShare(row.group.cpuPercent, cores: cores)).monospacedDigit() }.width(min: 100, ideal: 110)
-                    TableColumn("Cores", value: \.cpuSort) { row in Text(coresText(row.group.cpuPercent)).monospacedDigit().foregroundStyle(.secondary) }.width(min: 80, ideal: 90)
+                    TableColumn("CPU (% of Mac)", value: \.cpuSort) { row in Text(macShare(row.cpu, cores: cores)).monospacedDigit() }.width(min: 100, ideal: 110)
+                    TableColumn("Cores") { row in Text(coresText(row.cpu)).monospacedDigit().foregroundStyle(.secondary) }.width(min: 80, ideal: 90)
                     TableColumn("Memory", value: \.memorySort) { row in
-                        Text(bytes(row.group.memoryBytes) + (row.group.memoryMethod == .rss ? " RSS" : row.group.memoryMethod == .mixed ? " mixed" : "")).monospacedDigit()
-                            .help(localized(row.group.memoryMethod.rawValue))
+                        Text(bytes(row.memory) + (row.memoryMethod == .rss ? " RSS" : row.memoryMethod == .mixed ? " mixed" : "")).monospacedDigit()
+                            .help(localized(row.memoryMethod.rawValue))
                     }.width(min: 90, ideal: 120)
                     TableColumn("Processes", value: \.processCount) { row in Text(String(row.processCount)).monospacedDigit() }.width(75)
-                    TableColumn("Coverage") { row in Text(row.group.partial ? "Partial" : "Complete").foregroundStyle(.secondary) }.width(80)
+                    TableColumn("Coverage") { row in Text(row.partial ? "Partial" : "Complete").foregroundStyle(.secondary) }.width(80)
                 }.frame(minHeight: 180)
                 if let row = rows.first(where: { $0.id == model.selectedGroupID }) {
                     GroupInspector(model: model, group: row.group, projects: projects).frame(maxHeight: 340)
@@ -166,8 +178,8 @@ struct GroupHistorySummary: View {
             if points.isEmpty && model.inspectorHistoryPending { ProgressView("Loading history…").font(.caption) }
             else if let queryError = model.inspectorHistoryError { Text(verbatim: queryError).foregroundStyle(.secondary) }
             else if points.isEmpty {
-                Text("No measurements in this interval. Processes below are current observations.")
-                    .font(.caption).foregroundStyle(.secondary)
+                Text(model.settings.retention == .off ? "No measurements in this interval. Processes below are current observations." : "No saved measurements in this interval. A quiet background service is saved within Other quiet processes until it uses at least 1% of one core or 100 MB. Processes below are current observations.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
                 let cpu = points.compactMap(\.cpu.maximum).max()
                 let memory = points.compactMap(\.memory.maximum).max()
@@ -190,7 +202,7 @@ struct PortRow: Identifiable {
     var id: String { process.id + ":" + String(port) }
     var portSort: Int { Int(port) }
     var cpuSort: Double { process.cpuPercent ?? -1 }
-    var memorySort: UInt64 { process.memoryBytes ?? 0 }
+    var memorySort: Int64 { process.memoryBytes.map { Int64(clamping: $0) } ?? -1 }
     var listener: String { process.name }
 }
 struct PortsScreen: View {
@@ -235,7 +247,7 @@ struct PortsScreen: View {
                         }
                     }.width(min: 170, ideal: 230)
                     TableColumn("CPU (% of Mac)", value: \.cpuSort) { row in Text(macShare(row.process.cpuPercent, cores: cores)).monospacedDigit() }.width(min: 90, ideal: 100)
-                    TableColumn("Memory", value: \.memorySort) { row in Text(bytes(row.process.memoryBytes)).monospacedDigit() }.width(min: 80, ideal: 90)
+                    TableColumn("Memory", value: \.memorySort) { row in Text(bytes(row.process.memoryBytes) + (row.process.memoryMethod == .rss ? " RSS" : "")).monospacedDigit() }.width(min: 80, ideal: 90)
                     TableColumn("Owner") { row in Text("UID \(row.process.identity.uid) · PID \(row.process.identity.pid)").font(.caption.monospaced()) }.width(min: 110, ideal: 130)
                 }.frame(minHeight: 180, maxHeight: .infinity)
                 if let row = rows.first(where: { $0.id == selected }) {

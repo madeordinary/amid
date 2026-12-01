@@ -44,7 +44,8 @@ public enum ProjectAttribution {
 private final class MemoryPressureObserver: @unchecked Sendable {
     private let lock = NSLock()
     private var value: Pressure = .unknown
-    private let source = DispatchSource.makeMemoryPressureSource(eventMask: [.normal, .warning, .critical], queue: DispatchQueue(label: "Amid.memory-pressure"))
+    private let queue = DispatchQueue(label: "Amid.memory-pressure")
+    private lazy var source = DispatchSource.makeMemoryPressureSource(eventMask: [.normal, .warning, .critical], queue: queue)
     init() {
         source.setEventHandler { [weak self] in
             guard let self else { return }
@@ -57,8 +58,9 @@ private final class MemoryPressureObserver: @unchecked Sendable {
     }
     deinit { source.cancel() }
     func current() -> Pressure { lock.lock(); defer { lock.unlock() }; return value }
-    /// After sleep the last event may be stale; the level sysctl remains the primary reading.
-    func reset() { lock.lock(); value = .unknown; lock.unlock() }
+    /// After sleep the last event may be stale; the level sysctl remains the primary reading. Running the reset on the
+    /// handler's serial queue orders it after any handler already in progress, so a stale level can't overwrite it.
+    func reset() { queue.sync { lock.lock(); value = .unknown; lock.unlock() } }
 }
 
 public actor Sampler {
@@ -233,10 +235,10 @@ public actor Sampler {
     }
     public static func application(executable: String, identity: ProcessIdentity, name: String) -> (String, String, String) {
         let components = executable.split(separator: "/")
-        // An iOS Simulator runtime is one outer bundle: its apps and daemons group together, not as Mac apps.
+        // A Simulator runtime is one outer bundle: its apps and daemons group together, not as Mac apps. The runtime is
+        // mounted at a per-boot random path, so the group is keyed by the runtime bundle's name to stay stable.
         if let index = components.firstIndex(where: { $0.hasSuffix(".simruntime") }) {
-            let path = "/" + components.prefix(through: index).joined(separator: "/")
-            return ("bundle:\(path)", String(components[index].dropLast(11)) + " Simulator", "Executable inside an outer Simulator runtime bundle")
+            return ("simruntime:\(components[index])", String(components[index].dropLast(11)) + " Simulator", "Executable inside a Simulator runtime bundle (\(components[index])); its mount path varies by boot")
         }
         if let index = components.firstIndex(where: { $0.hasSuffix(".app") }) {
             let path = "/" + components.prefix(through: index).joined(separator: "/")
@@ -261,8 +263,11 @@ public actor Sampler {
     public static func runtime(_ executable: String) -> String? {
         let name = executable.split(separator: "/").last.map { String($0).lowercased() } ?? ""
         if name == "node" { return "Node.js" }
-        // Claude Code's native installer keeps each release as …/claude/versions/<version>.
-        if executable.contains("/claude/versions/") { return "Claude Code CLI" }
+        // Claude Code's native installer keeps each release as …/claude/versions/<numeric version>, exactly.
+        let parts = executable.split(separator: "/")
+        if parts.count >= 3, parts[parts.count - 2] == "versions", parts[parts.count - 3] == "claude",
+           let version = parts.last, version.first?.isNumber == true, version.contains("."),
+           version.allSatisfy({ $0.isNumber || $0 == "." }) { return "Claude Code CLI" }
         if name == "codex" { return "Codex CLI" }
         if name == "claude" { return "Claude Code CLI" }
         if name == "gemini" { return "Gemini CLI" }

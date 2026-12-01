@@ -43,7 +43,7 @@ struct MenuPanel: View {
                 Divider()
                 HStack(spacing: 8) {
                     chip(localizedFormat("%ld projects", model.projects.count), symbol: "folder") { open(.projects) }
-                    chip(localizedFormat("%ld listeners", model.snapshot.processes.reduce(0) { $0 + $1.endpoints.count }), symbol: "network") { open(.ports) }
+                    chip(localizedFormat("%ld listeners", OverviewPresentation.listenerCount(model.snapshot.processes)), symbol: "network") { open(.ports) }
                     chip(localizedFormat("%ld alerts", model.alertEvents.filter { $0.recoveredAt == nil }.count), symbol: "bell") { open(.alerts) }
                 }
             }

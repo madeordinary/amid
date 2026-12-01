@@ -85,6 +85,41 @@ final class AlertTests: XCTestCase, @unchecked Sendable {
         // (195·295 + 600·5) / 300 = 201.75 ≥ 200.
         XCTAssertEqual(result.first?.category,.appCPU, "The latest sample must carry weight")
     }
+    /// Irregular cadence: the first retained interval straddles the window start and must be clipped to it.
+    /// t=0 opens, t=25 reads 100 (covering 0–25), then 202 every 5 s. At t=320 the window starts at t=20, so only 5 s
+    /// of the 100 count: (100·5 + 202·295) / 300 = 200.3 → fires. Unclipped, (100·25 + 202·295) / 320 = 194.0 would not.
+    func testCPUAverageClipsTheLeadingIntervalToTheWindow() async {
+        let engine = AlertEngine(settings:.init(enabledRules:[.appCPU])); var result: [AlertEvent] = []
+        result = await engine.evaluate(snapshot(0,cpu:0))
+        result = await engine.evaluate(snapshot(25,cpu:100))
+        for t in stride(from:30.0,through:315,by:5) { result = await engine.evaluate(snapshot(t,cpu:202)); XCTAssertTrue(result.isEmpty, "t=\(t)") }
+        result = await engine.evaluate(snapshot(320,cpu:202))
+        XCTAssertEqual(result.first?.category,.appCPU)
+        XCTAssertTrue(result.first?.detail.contains("200.3%") == true, result.first?.detail ?? "no event")
+    }
+    func testEntityNamePersistsEncryptedAndLegacyEventsDecode() async throws {
+        let engine = AlertEngine(settings:.init(enabledRules:[.appCPU])); var events: [AlertEvent] = []
+        // Recent timestamps, so the store's retention keeps the event across reload.
+        let base = Date().timeIntervalSince1970 - 400
+        for t in stride(from:0.0,through:300,by:5) { events = await engine.evaluate(snapshot(base + t)) }
+        let event = try XCTUnwrap(events.first)
+        XCTAssertEqual(event.entityName, "Test")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("amid-alert-name-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let key = EphemeralHistoryKeyProvider()
+        let store = HistoryStore(directory: directory, keyProvider: key)
+        await store.updateSettings(HistorySettings(retention: .week), now: event.updatedAt)
+        await store.recordAlerts([event]); await store.flush()
+        let reloaded = HistoryStore(directory: directory, keyProvider: key)
+        await reloaded.load()
+        let alerts = await reloaded.metadata().alerts
+        XCTAssertEqual(alerts.first?.entityName, "Test")
+        var legacy = try JSONSerialization.jsonObject(with: JSONEncoder().encode(event)) as! [String: Any]
+        legacy.removeValue(forKey: "entityName")
+        let decoded = try JSONDecoder().decode(AlertEvent.self, from: JSONSerialization.data(withJSONObject: legacy))
+        XCTAssertNil(decoded.entityName)
+        XCTAssertEqual(decoded.id, event.id)
+    }
     func testDiskAndLowActivityDetailsAreReadable() async {
         let disk = AlertEngine(settings:.init(enabledRules:[.diskCapacity]))
         var result: [AlertEvent] = []
@@ -92,6 +127,7 @@ final class AlertTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(result.first?.category,.diskCapacity)
         XCTAssertFalse(result.first?.detail.contains("bytes") == true, result.first?.detail ?? "")
         XCTAssertTrue(result.first?.detail.contains("GB") == true, result.first?.detail ?? "")
+        XCTAssertTrue(result.first?.detail.contains("OS available capacity") == true, "The published capacity definition stays in the detail")
         let server = AlertEngine(settings:.init(enabledRules:[.lowActivityServer]))
         for t in stride(from:0.0,through:7200,by:5) { result = await server.evaluate(snapshot(t,cpu:0.1,server:true)) }
         XCTAssertEqual(result.first?.category,.lowActivityServer)

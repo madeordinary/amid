@@ -224,13 +224,22 @@ public enum GroupKind: String, Sendable, CaseIterable, Identifiable {
         case .background: localized("Background")
         }
     }
+    /// Short plural titles for a filter control.
+    public var filterTitle: String {
+        switch self {
+        case .app: localized("Apps")
+        case .developer: localized("Developer")
+        case .system: localized("macOS")
+        case .background: localized("Background")
+        }
+    }
     private static let systemPrefixes = ["/System/", "/usr/libexec/", "/usr/sbin/", "/usr/bin/", "/usr/lib/", "/sbin/", "/bin/", "/Library/Apple/", "/private/var/db/"]
     private static let developerPrefixes = ["/opt/homebrew/", "/usr/local/", "/opt/local/", "/nix/"]
     public static func of(applicationID id: String, runtime: String?) -> GroupKind {
+        if id.hasPrefix("simruntime:") { return .developer }
         if id.hasPrefix("bundle:") {
             // Built-in apps live in /System/Applications or a Cryptex (Safari); system services in /System/Library.
             let path = id.dropFirst(7)
-            if path.hasSuffix(".simruntime") { return .developer }
             return path.hasPrefix("/System/Library/") || path.hasPrefix("/Library/Apple/") ? .system : .app
         }
         guard id.hasPrefix("executable:") else { return .background }
@@ -247,4 +256,20 @@ public enum GroupKind: String, Sendable, CaseIterable, Identifiable {
 extension ResourceGroup {
     /// Kind of an application group; the first recognized runtime among its processes wins.
     public var kind: GroupKind { GroupKind.of(applicationID: id, runtime: processes.lazy.compactMap(\.runtime).first) }
+}
+
+/// Exclusions saved before Simulator runtimes became one group named an app or daemon inside the runtime
+/// (`bundle:/…/iOS 27.2.simruntime/…/News.app`, `executable:/…/iOS 27.2.simruntime/…/locationd`). Grouping now uses the
+/// runtime (`simruntime:iOS 27.2.simruntime`), so the exclusion widens to the whole runtime: privacy errs toward
+/// excluding more, never less. Other IDs are unchanged.
+public enum ExclusionMigration {
+    public static func applications(_ excluded: Set<String>) -> Set<String> {
+        var result = excluded
+        for id in excluded where id.hasPrefix("bundle:") || id.hasPrefix("executable:") {
+            let components = id.split(separator: "/")
+            guard let runtime = components.dropLast().first(where: { $0.hasSuffix(".simruntime") }) else { continue }
+            result.insert("simruntime:" + runtime)
+        }
+        return result
+    }
 }

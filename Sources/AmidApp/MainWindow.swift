@@ -47,7 +47,7 @@ struct MainWindow: View {
                 if let storeError = model.storeError {
                     HStack {
                         Notice(title: localized("Saved history is unavailable"), detail: storeError, symbol: "exclamationmark.triangle")
-                        Button("Retry history access") { Task { await model.retryStore() } }
+                        if model.storeErrorRecoverable { Button("Retry history access") { Task { await model.retryStore() } } }
                     }.padding([.horizontal, .top], 20)
                 }
                 if let error = model.error {
@@ -62,9 +62,10 @@ struct MainWindow: View {
                     case .overview:
                         if model.shouldSuppressHiddenOverview { Color.clear }
                         else { OverviewScreen(model: model) }
-                    case .applications: GroupsScreen(model: model, projects: false)
-                    case .projects: GroupsScreen(model: model, projects: true)
-                    case .ports: PortsScreen(model: model)
+                    // A hidden window doesn't rebuild and sort live tables every sample; selection lives in the model.
+                    case .applications: if model.fullWindowVisible { GroupsScreen(model: model, projects: false) } else { Color.clear }
+                    case .projects: if model.fullWindowVisible { GroupsScreen(model: model, projects: true) } else { Color.clear }
+                    case .ports: if model.fullWindowVisible { PortsScreen(model: model) } else { Color.clear }
                     case .history: HistoryScreen(model: model)
                     case .alerts: AlertsScreen(model: model)
                     case .settings: SettingsScreen(model: model)
@@ -101,7 +102,7 @@ struct OverviewScreen: View {
         let startup = system.volumes.first(where: \.isStartup)
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                HStack(alignment: .top, spacing: 12) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 210), spacing: 12, alignment: .top)], spacing: 12) {
                     MetricCard(title: localized("CPU"), value: percent(system.cpuPercent),
                                detail: localizedFormat("of all %ld cores · load %@", cores, system.loadAverage.first.map { $0.formatted(.number.precision(.fractionLength(1))) } ?? "—"),
                                symbol: "cpu",
@@ -135,7 +136,7 @@ struct OverviewScreen: View {
                         SectionHeading(title: localized("Projects & ports"), subtitle: localized("Development work, found from the folder each process runs in."))
                         Spacer()
                         Button(localizedFormat("All %ld projects", presentation.projectCount)) { model.destination = .projects }.buttonStyle(.link)
-                        Button(localizedFormat("%ld listening ports", presentation.listenerCount)) { model.destination = .ports }.buttonStyle(.link)
+                        Button(localizedFormat("%ld listeners", presentation.listenerCount)) { model.destination = .ports }.buttonStyle(.link)
                     }
                     if presentation.projects.isEmpty {
                         Text("No project folders observed. Processes in hidden or protected folders stay unattributed.").foregroundStyle(.secondary).font(.callout)

@@ -11,11 +11,11 @@ The collector uses the macOS SDK's public libproc headers, Mach host statistics,
 | Process memory | rusage physical footprint; task-info RSS fallback | Nil if both fail; every result labels its method |
 | CWD | PROC_PIDVNODEPATHINFO current directory path | Nil when denied; no permission escalation in app |
 | Project | Explicit containing root (longest matching path) wins; otherwise nearest marker within twelve ancestors | Unknown if no marker; no file contents or recursive indexing |
-| Application | Outermost .app path containing executable; otherwise exact executable path | Individual identity when executable unknown; no parent ancestry inference |
+| Application | A Simulator runtime (`.simruntime`, keyed by its name because the mount path changes each boot); else the outermost .app path containing the executable; otherwise the exact executable path | Individual identity when executable unknown; no parent ancestry inference |
 | TCP listeners | PROC_PIDLISTFDS and PROC_PIDFDSOCKETINFO, TCP LISTEN only | Available empty means successful scan; denied/unavailable explicitly flagged; 256-listener bound |
 | System CPU | Mach host cumulative ticks, normalized across logical cores | First/reset/regressed counters nil |
 | Memory | Mach VM page categories, physical memory, vm.swapusage | Unknown categories/swap nil; categories are not summed into a diagnosis |
-| Memory pressure | Public Dispatch memory-pressure change notifications | While waiting for the first event, the interface shows “Awaiting macOS” with measured compressed memory and swap when available. History and alerts keep pressure unknown until macOS reports normal, warning or critical. |
+| Memory pressure | `kern.memorystatus_vm_pressure_level` each sample (1/2/4 only); Dispatch change notifications as fallback | An unreadable level with no Dispatch event yet is shown as “Not reported”, never as normal. History and alerts keep pressure unknown until a level is read. |
 | Volumes | Foundation mounted local volume capacity and available capacity | Missing metadata nil; shared APFS capacity may overlap |
 | Interfaces | public IFALLDATA `ifmibdata.ifmd_data` 64-bit byte counters, per-interface deltas | First/reset/regression nil; virtual classification is a conservative name heuristic (non-en), not hardware proof |
 | Battery/thermal | IOKit internal battery description; ProcessInfo thermal state | Power/thermal metadata refreshes at most once every ten seconds and immediately after baseline reset. No battery means nil; health condition from documented power-source description keys when present, otherwise unavailable; thermal is qualitative, not temperature |

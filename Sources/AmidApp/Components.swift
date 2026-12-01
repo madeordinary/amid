@@ -98,7 +98,7 @@ struct StatusBadge: View {
         case .unknown: tint = .secondary
         }
         return StatusBadge(text: localizedFormat("Pressure: %@", memoryPressureLabel(pressure, availability: availability)),
-                           symbol: memoryPressureSymbol(pressure), tint: tint)
+                           symbol: memoryPressureSymbol(availability == .available ? pressure : .unknown), tint: tint)
     }
 }
 

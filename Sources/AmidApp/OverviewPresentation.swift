@@ -69,7 +69,12 @@ struct OverviewPresentation {
         inaccessibleCount = snapshot.inaccessibleCount
         groupCount = applications.count
         projectCount = projects.count
-        listenerCount = snapshot.processes.reduce(0) { $0 + $1.endpoints.count }
+        listenerCount = Self.listenerCount(snapshot.processes)
+    }
+    /// Listeners as the Ports screen shows them: one per process and port, so an IPv4 + IPv6 pair counts once
+    /// while two different owners of one port still count twice.
+    static func listenerCount(_ processes: [ProcessSample]) -> Int {
+        processes.reduce(0) { total, process in total + Set(process.endpoints.map(\.port)).count }
     }
     static func distinctPorts(_ processes: [ProcessSample]) -> [UInt16] {
         Array(Set(processes.flatMap { $0.endpoints.map(\.port) })).sorted()

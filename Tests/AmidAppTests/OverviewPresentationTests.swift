@@ -132,7 +132,7 @@ final class OverviewPresentationTests: XCTestCase {
         ], availability: .available)
         let presentation = OverviewPresentation(snapshot: snapshot, applications: ResourceGroup.applications(snapshot), projects: ResourceGroup.projects(snapshot))
         XCTAssertEqual(presentation.projects.first?.ports, "3000, 10000")
-        XCTAssertEqual(presentation.listenerCount, 3)
+        XCTAssertEqual(presentation.listenerCount, 2, "Listeners count per process and port, as the Ports screen shows them")
     }
     /// The busiest list ranks every group by CPU, independent of the memory ordering.
     func testBusiestRanksAllGroupsByCPU() {
@@ -148,5 +148,21 @@ final class OverviewPresentationTests: XCTestCase {
         XCTAssertEqual(presentation.busiest.first?.id, "busy")
         XCTAssertFalse(presentation.busiest.contains { $0.id == "unknown" }, "No CPU reading is not zero CPU")
         XCTAssertFalse(presentation.applications.contains { $0.id == "busy" }, "Largest is by memory")
+    }
+    /// CPU no readable process accounts for is shown only when material, and never negative.
+    func testUnattributedCPUIsAnEstimateShownOnlyWhenMaterial() {
+        func snapshot(system: Double, processCPU: [Double]) -> OverviewPresentation {
+            var snapshot = Snapshot(timestamp: Date(), processes: processCPU.enumerated().map { index, cpu in
+                ProcessSample(identity: .init(bootID: "b", pid: Int32(index + 1), uid: 501, startSeconds: 1, startMicroseconds: 0), executable: "/a\(index)", name: "a",
+                              cpuPercent: cpu, applicationID: "a\(index)", applicationName: "a", groupingReason: "test")
+            }, availability: .available)
+            snapshot.system.logicalCPUCount = 8; snapshot.system.cpuPercent = system
+            return OverviewPresentation(snapshot: snapshot, applications: ResourceGroup.applications(snapshot), projects: [])
+        }
+        let gap = snapshot(system: 50, processCPU: [80, 80])  // 160% of one core = 20% of 8 cores
+        XCTAssertEqual(gap.attributedCPU ?? -1, 20, accuracy: 0.0001)
+        XCTAssertEqual(gap.unattributedCPU ?? -1, 30, accuracy: 0.0001)
+        XCTAssertNil(snapshot(system: 22, processCPU: [80, 80]).unattributedCPU, "A gap under 5 points is noise")
+        XCTAssertNil(snapshot(system: 10, processCPU: [80, 80]).unattributedCPU, "Asynchronous counters can overshoot; never negative")
     }
 }

@@ -42,7 +42,8 @@ public actor AlertEngine {
         }
         return elapsed > 0 ? weighted / elapsed : nil
     }
-    private static func bytesText(_ value: UInt64) -> String { ByteCountFormatter.string(fromByteCount: Int64(clamping: value), countStyle: .file) }
+    /// Same style as the app's byte formatting, so alert amounts match Overview, Applications and the Settings threshold.
+    private static func bytesText(_ value: UInt64) -> String { ByteCountFormatter.string(fromByteCount: Int64(clamping: value), countStyle: .memory) }
     private var settings: AlertSettings
     /// `stamp` is the evaluation that last observed the window; unobserved windows are dropped after each evaluation.
     private struct Window: Sendable { var points: [Point] = []; var stamp: UInt64 = 0 }
@@ -140,7 +141,7 @@ public actor AlertEngine {
             observe(.appMemoryGrowth,group.id,memoryMethod == .mixed || memoryMethod == .unavailable ? nil : groupMemory.map { Double($0) },1800,memoryMethod,name:group.name,condition: { $0.count > 1 && $0.last!.value - $0.first!.value >= 1073741824 && $0.last!.value >= $0.first!.value * 1.25 },detail:localizedFormat("%@ memory increased at least 1 GiB and 25%% over 30 continuously observed minutes, to %@ (%@).",group.name,groupMemory.map(Self.bytesText) ?? localized("Unavailable"),localized(memoryMethod.rawValue)))
         }
         for volume in snapshot.system.volumes where volume.isStartup {
-            observe(.diskCapacity,volume.id,volume.available.map { Double($0) },300,name:volume.name,condition: { $0.allSatisfy { $0.value < Double(settings.diskThresholdBytes) } },detail:localizedFormat("%@ has %@ available, below your %@ threshold, for five minutes.",volume.name,volume.available.map(Self.bytesText) ?? localized("Unavailable"),Self.bytesText(settings.diskThresholdBytes)))
+            observe(.diskCapacity,volume.id,volume.available.map { Double($0) },300,name:volume.name,condition: { $0.allSatisfy { $0.value < Double(settings.diskThresholdBytes) } },detail:localizedFormat("%@ has %@ available, below your %@ threshold, for five minutes. %@",volume.name,volume.available.map(Self.bytesText) ?? localized("Unavailable"),Self.bytesText(settings.diskThresholdBytes),volume.definition))
         }
         var listeners = Set<String>()
         for process in snapshot.processes where process.projectPath != nil && !process.endpoints.isEmpty && process.portAvailability == .available && !settings.excludedApplications.contains(process.applicationID) && ["node", "node.js", "python", "swift"].contains(process.runtime?.lowercased() ?? "") {

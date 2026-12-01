@@ -7,13 +7,17 @@ import ServiceManagement
 
 @MainActor @Observable
 final class AppModel {
-    var destination: Destination = .overview { didSet { if destination != oldValue { historySelectionChanged() } } }
+    var destination: Destination = .overview { didSet { if destination != oldValue { historySelectionChanged(); if destination == .overview { updateOverviewPresentation() } } } }
     var snapshot = Snapshot.empty {
         didSet {
             let attention = snapshot.availability == .available && [.warning, .critical].contains(snapshot.system.memory.pressure)
             if pressureAttention != attention { pressureAttention = attention }
+            // Equatable and set only on change, so the icon-only menu bar label is not invalidated every sample.
+            let pressureText = memoryPressureLabel(snapshot.system.memory.pressure, availability: snapshot.availability)
+            if menuPressureText != pressureText { menuPressureText = pressureText }
         }
     }
+    private(set) var menuPressureText = localized("Unavailable")
     var settings = HistorySettings() {
         didSet {
             settingsRevision += 1
@@ -70,7 +74,8 @@ final class AppModel {
         }
     }
     func updateOverviewPresentation(now: Date = Date()) {
-        guard fullWindowVisible else { return }
+        // Ranking every group is Overview's cost; other destinations and a hidden window skip it.
+        guard fullWindowVisible, destination == .overview else { return }
         guard !overviewSourceCleared, !locked, !sleeping, !clearingHistory, now.timeIntervalSince(snapshot.timestamp) <= 900 else {
             overviewPresentation = OverviewPresentation(); return
         }
@@ -107,6 +112,8 @@ final class AppModel {
     private let seedRequest: VerificationHistorySeedRequest
     private var verificationStartupFailed = false
     private var verificationSeedEvidence: GUIBenchmarkEvidence.HistorySeed?
+    /// A verification seed failure is fatal for this launch: no retry is offered.
+    var storeErrorRecoverable: Bool { !verificationStartupFailed }
     private let verificationOwnedServer = AppModel.verificationOwnedServerPath(arguments: CommandLine.arguments)
     nonisolated static func verificationOwnedServerPath(arguments: [String]) -> String? {
         guard let index = arguments.firstIndex(of: "--verification-owned-server"), arguments.indices.contains(index + 1) else { return nil }
@@ -181,23 +188,23 @@ final class AppModel {
     }
     /// Menu bar text: whole numbers that don't jitter, never a status word. Pressure is carried by the icon.
     var menuTitle: String {
+        // Check the preference first: icon-only mode must not observe the per-sample snapshot.
+        let metric = settings.numericMenuMetric
+        guard ["cpu", "memory", "both"].contains(metric) else { return "" }
         // A cleared snapshot (sleep, lock, pause expiry) has no readings, so both fall back to a dash.
-        let memory = snapshot.system.memory.used.map(bytes) ?? "—"
-        let cpu = compactPercent(snapshot.system.cpuPercent)
-        switch settings.numericMenuMetric {
-        case "cpu": return cpu
-        case "memory": return memory
-        case "both": return cpu + " · " + memory
-        default: return ""
+        let memory = { self.snapshot.system.memory.used.map(bytes) ?? "—" }
+        let cpu = { compactPercent(self.snapshot.system.cpuPercent) }
+        switch metric {
+        case "cpu": return cpu()
+        case "memory": return memory()
+        default: return cpu() + " · " + memory()
         }
     }
-    /// Spoken menu bar value, including pressure, so VoiceOver never depends on the icon.
+    /// Spoken menu bar value: the shown numbers plus the pressure level, so VoiceOver never depends on the icon.
     var menuAccessibilityValue: String {
-        guard snapshot.availability == .available else { return statusTitle }
-        let system = snapshot.system
-        return localizedFormat("CPU %@ of this Mac. Memory used %@. Memory pressure %@.",
-                               percent(system.cpuPercent), memoryUsedDetail(system.memory),
-                               memoryPressureLabel(system.memory.pressure, availability: snapshot.availability))
+        let pressure = localizedFormat("Memory pressure %@", menuPressureText)
+        let title = menuTitle
+        return title.isEmpty ? pressure : title + ". " + pressure
     }
     /// Alias first, then a readable name for well-known shared services, then the observed name.
     func displayName(_ id: String, fallback: String) -> String { settings.aliases[id] ?? friendlyGroupName(fallback) }
@@ -214,8 +221,11 @@ final class AppModel {
         return settings.aliases[entityID] ?? settings.aliases[rawID] ?? friendlyGroupName(fallback)
     }
     func start() async {
-        guard !started else { return }; started = true
+        guard !started, !quitting else { return }; started = true
         settingsLoading = true
+        // Observe sleep, lock and session changes before any await, so a lock during loading is never missed.
+        installLifecycleObservers()
+        if let session = CGSessionCopyCurrentDictionary() as? [String: Any], session[kCGSessionOnConsoleKey as String] as? Bool == false { sessionInactive = true }
         let directory: URL
         if case .invalid = seedRequest { failVerificationStartup(); return }
         if case let .configured(source, hash) = seedRequest {
@@ -239,10 +249,11 @@ final class AppModel {
         }
         if verificationSeedEvidence == nil { await store?.load() }
         await importSavedSettings()
+        // A quit that began while loading must not install anything that samples.
+        guard !quitting else { return }
         showOnboarding = settings.retention == nil
         await configureAlerts()
         await alerts.restore(events: alertEvents)
-        installLifecycleObservers()
         if isPerformanceVerification,
            let index = CommandLine.arguments.firstIndex(of: "--benchmark-retention"),
            CommandLine.arguments.indices.contains(index + 1),
@@ -440,6 +451,8 @@ final class AppModel {
     private func importSavedSettings() async {
         if let state = await store?.metadata() { settings = state.settings }
         settingsLoading = false
+        let migrated = ExclusionMigration.applications(settings.excludedApplications)
+        if migrated != settings.excludedApplications { settings.excludedApplications = migrated; await saveSettings() }
         await syncStore()
     }
     private func syncStore() async {

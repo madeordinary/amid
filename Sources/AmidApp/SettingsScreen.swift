@@ -104,7 +104,7 @@ struct SettingsScreen: View {
             }
             Section("Sampling & units") {
                 Text("5 seconds in the background; 2 seconds in detail; 10 seconds on battery or elevated thermal state. Sleep suspends collection. Wake starts fresh counter baselines.")
-                Text("System CPU is a share of total logical capacity. Application CPU uses 100% per logical core and can exceed 100%. Physical footprint is preferred; RSS fallback is labeled. Memory pressure drives warnings, not RAM fullness.")
+                Text("CPU is shown as a share of this Mac (all logical cores = 100%) and as cores in use (one fully busy core = 1.00). Physical footprint is preferred; RSS fallback is labeled. Memory used is app + wired + compressed memory; memory pressure, not how full memory looks, drives warnings.")
                 Text("Local volumes are shown individually; shared APFS capacities are never added. Virtual network interfaces can overlap. GPU, temperatures, per-app I/O and container internals are outside this build's coverage.")
             }.font(.callout)
         }.formStyle(.grouped).disabled(model.settingsLoading)

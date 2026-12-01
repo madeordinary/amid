@@ -17,7 +17,7 @@ final class GroupKindTests: XCTestCase {
         XCTAssertEqual(GroupKind.of(applicationID: "executable:/Users/me/Library/Application Support/Vendor/helper", runtime: nil), .background)
         XCTAssertEqual(GroupKind.of(applicationID: "executable:/Library/PrivilegedHelperTools/com.vendor.helper", runtime: nil), .background)
         XCTAssertEqual(GroupKind.of(applicationID: "process:boot:501:7:1:0", runtime: nil), .background)
-        XCTAssertEqual(GroupKind.of(applicationID: "bundle:/private/var/run/mnt/Profiles/Runtimes/iOS 27.2.simruntime", runtime: nil), .developer)
+        XCTAssertEqual(GroupKind.of(applicationID: "simruntime:iOS 27.2.simruntime", runtime: nil), .developer)
     }
     func testSimulatorRuntimeAndVersionedExecutablesGetReadableGroups() {
         let identity = ProcessIdentity(bootID: "b", pid: 7, uid: 501, startSeconds: 1, startMicroseconds: 0)
@@ -25,11 +25,36 @@ final class GroupKindTests: XCTestCase {
         let news = Sampler.application(executable: runtime + "/Applications/News.app/News", identity: identity, name: "News")
         let daemon = Sampler.application(executable: runtime + "/usr/libexec/locationd", identity: identity, name: "locationd")
         XCTAssertEqual(news.0, daemon.0, "Every process in one Simulator runtime shares a group")
+        XCTAssertEqual(news.0, "simruntime:iOS 27.2.simruntime", "Keyed by the runtime, not its per-boot mount path")
         XCTAssertEqual(news.1, "iOS 27.2 Simulator")
+        let remounted = Sampler.application(executable: runtime.replacingOccurrences(of: "/mnt/x/", with: "/mnt/other/") + "/usr/libexec/locationd", identity: identity, name: "locationd")
+        XCTAssertEqual(remounted.0, news.0)
         XCTAssertEqual(Sampler.application(executable: "/Users/me/.local/share/claude/versions/2.1.332", identity: identity, name: "2.1.332").1, "claude 2.1.332")
         XCTAssertEqual(Sampler.runtime("/Users/me/.local/share/claude/versions/2.1.332"), "Claude Code CLI")
         XCTAssertEqual(Sampler.application(executable: "/opt/homebrew/bin/python3.12", identity: identity, name: "python3.12").1, "python3.12", "Only an all-numeric name is a version")
         XCTAssertEqual(Sampler.application(executable: "/usr/libexec/trustd", identity: identity, name: "trustd").1, "trustd")
         XCTAssertEqual(Sampler.application(executable: "/Applications/Safari.app/Contents/MacOS/Safari", identity: identity, name: "Safari").0, "bundle:/Applications/Safari.app")
+    }
+}
+
+final class ExclusionMigrationTests: XCTestCase {
+    func testSimulatorAppExclusionWidensToItsRuntimeAndOthersStay() {
+        let root = "/private/var/run/mnt/x/Profiles/Runtimes/iOS 27.2.simruntime"
+        let child = "bundle:" + root + "/Contents/Resources/RuntimeRoot/Applications/News.app"
+        let daemon = "executable:" + root + "/Contents/Resources/RuntimeRoot/usr/libexec/locationd"
+        let migrated = ExclusionMigration.applications([child, daemon, "bundle:/Applications/Safari.app", "executable:/usr/libexec/trustd"])
+        XCTAssertTrue(migrated.contains("simruntime:iOS 27.2.simruntime"), "The new group ID is excluded")
+        XCTAssertTrue(migrated.contains(child) && migrated.contains(daemon), "Saved IDs are kept")
+        XCTAssertTrue(migrated.contains("bundle:/Applications/Safari.app"))
+        XCTAssertEqual(migrated.count, 5)
+        XCTAssertEqual(ExclusionMigration.applications(["simruntime:iOS 27.2.simruntime"]), ["simruntime:iOS 27.2.simruntime"], "Already migrated")
+        // The new ID really is what the sampler assigns to that child process.
+        let identity = ProcessIdentity(bootID: "b", pid: 7, uid: 501, startSeconds: 1, startMicroseconds: 0)
+        XCTAssertEqual(Sampler.application(executable: root + "/Contents/Resources/RuntimeRoot/Applications/News.app/News", identity: identity, name: "News").0, "simruntime:iOS 27.2.simruntime")
+    }
+    func testClaudeLabelRequiresTheExactVersionLayout() {
+        XCTAssertEqual(Sampler.runtime("/Users/me/.local/share/claude/versions/2.1.333"), "Claude Code CLI")
+        XCTAssertEqual(Sampler.runtime("/Users/me/.local/share/claude/versions/2.1.333/bin/python3"), "Python", "A nested runtime keeps its own label")
+        XCTAssertNil(Sampler.runtime("/Users/me/claude/versions/latest"))
     }
 }

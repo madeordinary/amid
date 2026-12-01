@@ -21,7 +21,8 @@ struct HistoryScreen: View {
         return named.sorted { rank($0.0) == rank($1.0) ? $0.1.localizedCaseInsensitiveCompare($1.1) == .orderedAscending : rank($0.0) < rank($1.0) }
     }
     private var isSystem: Bool { model.historyEntity == "system" }
-    private var cores: Int { max(1, model.snapshot.system.logicalCPUCount) }
+    // Not model.snapshot: reading it would redraw every chart each sample.
+    private var cores: Int { max(1, ProcessInfo.processInfo.processorCount) }
     /// History stores System CPU as a share of the Mac and app CPU as raw % of one core; charts use % of Mac for both.
     private func macPercent(_ value: Double?) -> Double? { value.map { isSystem ? $0 : $0 / Double(cores) } }
     var body: some View {
@@ -50,7 +51,7 @@ struct HistoryScreen: View {
             if points.isEmpty && model.historyQueryPending { ProgressView("Loading history…") }
             else if let queryError = model.historyQueryError { Text(verbatim: queryError).foregroundStyle(.secondary) }
             else if points.isEmpty {
-                EmptyState(title: model.settings.retention == .off ? localized("No observations in the memory window") : localized("No saved measurements in this range"), detail: localized("History begins after your choice. Sleep, quit and missing samples are gaps; no earlier activity is reconstructed. Quiet background processes are saved within Other quiet processes until they become active."), symbol: "clock.arrow.circlepath")
+                EmptyState(title: model.settings.retention == .off ? localized("No observations in the memory window") : localized("No saved measurements in this range"), detail: model.settings.retention == .off ? localized("Sleep, lock and missing samples are gaps; no earlier activity is reconstructed.") : localized("History begins after your choice. Sleep, quit and missing samples are gaps; no earlier activity is reconstructed. Quiet background processes are saved within Other quiet processes until they become active."), symbol: "clock.arrow.circlepath")
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
@@ -77,14 +78,18 @@ struct HistoryScreen: View {
                         }.chartYAxisLabel(localized("GiB")).frame(height: 140)
                         if isSystem && points.contains(where: { $0.swap.average != nil }) {
                             SectionHeading(title: localized("Swap used"), subtitle: localized("Memory macOS moved to disk, with the pressure levels seen in each bucket."))
+                            // Shape and color both encode the worst pressure in the bucket, with a legend.
                             Chart(points) { point in
                                 if let average = point.swap.average {
                                     PointMark(x: .value("Time", point.start), y: .value("GB", average / 1_073_741_824))
-                                        .foregroundStyle(point.pressureStates.contains(.critical) ? .red : point.pressureStates.contains(.warning) ? .orange : .gray).symbolSize(16)
+                                        .foregroundStyle(by: .value("Pressure", worstPressure(point.pressureStates)))
+                                        .symbol(by: .value("Pressure", worstPressure(point.pressureStates))).symbolSize(28)
                                         .accessibilityLabel(point.start.formatted())
                                         .accessibilityValue(localizedFormat("Swap %@; pressure %@", bytes(UInt64(max(0, average))), pressureList(point.pressureStates)))
                                 }
-                            }.chartYAxisLabel(localized("GiB")).frame(height: 110)
+                            }
+                            .chartForegroundStyleScale([localized("Normal"): Color.gray, localized("Warning"): Color.orange, localized("Critical"): Color.red, localized("Not reported"): Color.secondary])
+                            .chartYAxisLabel(localized("GiB")).frame(height: 120)
                         }
                         badges(points)
                         DisclosureGroup(localized("Measurement details"), isExpanded: $showDetails) {
@@ -99,6 +104,7 @@ struct HistoryScreen: View {
                                         .help("Interrupted time is recorded at the next observation and may span earlier buckets. Empty periods remain gaps.")
                                 }.width(110)
                                 TableColumn("Memory method") { p in Text(p.entityID == "system" ? "Active pages" : p.memoryMethods.isEmpty ? "Unknown" : p.memoryMethods.map(\.rawValue).sorted().joined(separator: " / ")).font(.caption) }.width(145)
+                                TableColumn("Pressure") { p in Text(p.entityID == "system" ? pressureList(p.pressureStates) : "—").font(.caption) }.width(110)
                                 TableColumn("Load · 1 / 5 / 15 min") { p in Text([p.load1.average, p.load5.average, p.load15.average].map { $0.map { $0.formatted(.number.precision(.fractionLength(2))) } ?? "—" }.joined(separator: " / ")) }.width(150)
                                 TableColumn("Samples") { p in Text(String(p.samples)) }.width(65)
                             }.frame(minHeight: 220)
@@ -107,6 +113,9 @@ struct HistoryScreen: View {
                 }
             }
         }.padding(24)
+    }
+    private func worstPressure(_ states: Set<Pressure>) -> String {
+        states.contains(.critical) ? localized("Critical") : states.contains(.warning) ? localized("Warning") : states.contains(.normal) ? localized("Normal") : localized("Not reported")
     }
     private func pressureList(_ states: Set<Pressure>) -> String {
         let known = [Pressure.normal, .warning, .critical].filter(states.contains)
@@ -140,7 +149,7 @@ struct HistoryScreen: View {
         let cadences = points.reduce(into: Set<Double>()) { $0.formUnion($1.cadences) }
         let rss = points.filter { $0.memoryMethods.contains(.rss) }.count
         let partial = points.filter(\.partial).count
-        HStack(spacing: 8) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 8, alignment: .leading)], alignment: .leading, spacing: 8) {
             StatusBadge(text: gaps.isEmpty ? localized("No recorded gaps") : localizedFormat("Gaps in %ld buckets · %@", gaps.count, duration(gapSeconds)), symbol: gaps.isEmpty ? "checkmark.circle" : "clock.badge.exclamationmark")
             StatusBadge(text: localizedFormat("Cadence %@", historyCadence(cadences)), symbol: "metronome")
             if rss > 0 { StatusBadge(text: localizedFormat("RSS fallback in %ld buckets", rss), symbol: "exclamationmark.circle") }

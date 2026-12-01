@@ -99,6 +99,35 @@ final class MenuObservationTests: XCTestCase {
         XCTAssertEqual(model.menuTitle, compactPercent(80) + " · " + bytes(7 * 1_073_741_824))
     }
 
+    @MainActor
+    func testIconOnlyMenuLabelDoesNotObservePerSampleMetrics() {
+        let model = AppModel()
+        var sample = Snapshot.empty
+        sample.availability = .available
+        sample.system.memory.pressure = .normal
+        model.snapshot = sample
+        let changes = ChangeCount()
+        withObservationTracking { _ = model.menuTitle; _ = model.menuAccessibilityValue; _ = model.pressureAttention } onChange: { changes.changed() }
+        sample.system.cpuPercent = 73
+        sample.system.memory.appMemory = 1; sample.system.memory.wired = 1; sample.system.memory.compressed = 1
+        model.snapshot = sample
+        XCTAssertEqual(changes.count, 0, "Icon-only mode must not re-render the menu bar label for new measurements")
+        XCTAssertTrue(model.menuAccessibilityValue.contains("Normal"))
+        let pressure = ChangeCount()
+        withObservationTracking { _ = model.menuAccessibilityValue } onChange: { pressure.changed() }
+        sample.system.memory.pressure = .warning
+        model.snapshot = sample
+        XCTAssertEqual(pressure.count, 1, "A pressure change still updates the spoken value")
+    }
+    func testListenerCountMatchesPortsRows() {
+        func process(_ pid: Int32, _ endpoints: [Endpoint]) -> ProcessSample {
+            ProcessSample(identity: .init(bootID: "b", pid: pid, uid: 501, startSeconds: 1, startMicroseconds: 0), executable: "/x", name: "x",
+                          applicationID: "x", applicationName: "x", groupingReason: "test", endpoints: endpoints)
+        }
+        let dual = process(1, [.init(address: "127.0.0.1", port: 3000, family: "IPv4", scope: "Loopback"), .init(address: "::1", port: 3000, family: "IPv6", scope: "Loopback")])
+        let other = process(2, [.init(address: "0.0.0.0", port: 3000, family: "IPv4", scope: "All interfaces")])
+        XCTAssertEqual(OverviewPresentation.listenerCount([dual, other]), 2, "Dual-stack counts once; a second owner of the same port counts again")
+    }
     func testPressureDetailUsesOnlyMeasuredFigures() {
         var memory = MemorySnapshot()
         XCTAssertEqual(memoryPressureDetail(memory), "Measurements unavailable")
