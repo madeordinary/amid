@@ -354,6 +354,24 @@ public actor HistoryStore {
         }
         return (cpuKnown ? cpu : nil, memoryKnown ? Double(memory) : nil, partial, methods)
     }
+    /// Groups with excluded applications and projects removed, from groups already computed for one snapshot. An app group
+    /// loses processes that run in an excluded project, and a project group loses processes of excluded apps; groups left
+    /// empty disappear. Equivalent to regrouping the permitted processes.
+    static func permitted(applications: [ResourceGroup], projects: [ResourceGroup], excludedApplications: Set<String>, excludedProjects: Set<String>) -> ([ResourceGroup], [ResourceGroup]) {
+        func allowed(_ process: ProcessSample) -> Bool {
+            !excludedApplications.contains(process.applicationID) && !(process.projectPath.map { excludedProjects.contains($0) } ?? false)
+        }
+        func filter(_ groups: [ResourceGroup], dropping excludedIDs: Set<String>) -> [ResourceGroup] {
+            var result: [ResourceGroup] = []
+            result.reserveCapacity(groups.count)
+            for var group in groups where !excludedIDs.contains(group.id) {
+                if group.processes.contains(where: { !allowed($0) }) { group.processes.removeAll { !allowed($0) } }
+                if !group.processes.isEmpty { result.append(group) }
+            }
+            return result
+        }
+        return (filter(applications, dropping: excludedApplications), filter(projects, dropping: excludedProjects))
+    }
     /// `applications`/`projects` may carry ResourceGroup.applications/projects already computed for this same snapshot.
     /// They are used only when nothing is excluded, because exclusions remove processes before grouping.
     public func ingest(_ snapshot: Snapshot, applications: [ResourceGroup]? = nil, projects: [ResourceGroup]? = nil) {
@@ -384,7 +402,12 @@ public actor HistoryStore {
         // Exclusions are applied before grouping, so neither individual rows nor the Other sum can contain them.
         let applicationGroups: [ResourceGroup], projectGroups: [ResourceGroup]
         if settings.excludedApplications.isEmpty, settings.excludedProjects.isEmpty, let applications, let projects { applicationGroups = applications; projectGroups = projects }
-        else {
+        else if let applications, let projects {
+            // Filter the groups already computed for this snapshot instead of regrouping every process: the same permitted
+            // processes in the same groups, so totals are identical (ResourceGroupFilterTests).
+            (applicationGroups, projectGroups) = Self.permitted(applications: applications, projects: projects,
+                                                               excludedApplications: settings.excludedApplications, excludedProjects: settings.excludedProjects)
+        } else {
             let permitted = snapshot.processes.filter { !settings.excludedApplications.contains($0.applicationID) && !($0.projectPath.map { settings.excludedProjects.contains($0) } ?? false) }
             var filtered = snapshot; filtered.processes = permitted
             applicationGroups = ResourceGroup.applications(filtered, sortedByMemory: false); projectGroups = ResourceGroup.projects(filtered, sortedByMemory: false)
