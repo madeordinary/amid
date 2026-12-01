@@ -12,7 +12,11 @@ final class HistoryFormatTests: XCTestCase, @unchecked Sendable {
         var actions: [ActionRecord] = []
         var shortenedByCap = false
         var segmentFiles: [String]?
+        var entities: [CatalogEntity]? = nil
+        var buckets: [CatalogBucket]? = nil
     }
+    private struct CatalogEntity: Codable { var token: Int; var id: String; var name: String }
+    private struct CatalogBucket: Codable { var path: String; var count: Int; var members: String }
     private func location() -> URL { FileManager.default.temporaryDirectory.appendingPathComponent("amid-owned-format-" + UUID().uuidString) }
     private func manifest(_ directory: URL, key: SymmetricKey) throws -> Manifest {
         try JSONDecoder().decode(Manifest.self, from: HistoryEnvelope.open(Data(contentsOf: directory.appendingPathComponent("history.aesgcm")), using: key))
@@ -110,6 +114,100 @@ final class HistoryFormatTests: XCTestCase, @unchecked Sendable {
         let newFiles = Set(try manifest(dir, key: key).segmentFiles ?? []).subtracting(files)
         XCTAssertEqual(newFiles.count, 1)
         for name in newFiles { XCTAssertEqual(try Data(contentsOf: dir.appendingPathComponent(name)).prefix(4), Data("AMZ1".utf8)) }
+    }
+
+    private func activeStore(_ dir: URL, provider: EphemeralHistoryKeyProvider, minutes: Int = 3) async -> (store: HistoryStore, start: Date) {
+        let store = HistoryStore(directory: dir, keyProvider: provider)
+        let start = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970 / 60) * 60 - Double(minutes) * 60)
+        await store.updateSettings(.init(retention: .week), now: start)
+        for minute in 0..<minutes {
+            let processes = ["a", "b"].enumerated().map { index, app in
+                ProcessSample(identity: .init(bootID: "owned-catalog", pid: Int32(10 + index), uid: 501, startSeconds: 1, startMicroseconds: 0), executable: "/owned/" + app,
+                              name: app, cpuPercent: 2, memoryBytes: 4096, memoryMethod: .footprint, projectPath: "/owned/project-" + app,
+                              applicationID: "owned." + app, applicationName: "Owned " + app.uppercased(), groupingReason: "fixture")
+            }
+            await store.ingest(Snapshot(timestamp: start.addingTimeInterval(Double(minute) * 60 + 1), processes: processes, cadence: 60, expectedCadence: 60, availability: .available))
+        }
+        await store.flush()
+        return (store, start)
+    }
+    private func rewriteManifest(_ dir: URL, key: SymmetricKey, _ change: (inout [String: Any]) -> Void) throws {
+        let url = dir.appendingPathComponent("history.aesgcm")
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: HistoryEnvelope.open(Data(contentsOf: url), using: key)) as? [String: Any])
+        change(&object)
+        try HistoryEnvelope.seal(JSONSerialization.data(withJSONObject: object), using: key).write(to: url)
+    }
+
+    func testCataloguedLoadAuthenticatesWithoutDecodingAndMatchesState() async throws {
+        let dir = location(); defer { try? FileManager.default.removeItem(at: dir) }
+        let provider = EphemeralHistoryKeyProvider(); let key = try provider.key()
+        let (store, _) = await activeStore(dir, provider: provider)
+        let expected = await store.state(); let names = await store.entities()
+        let decoded = try manifest(dir, key: key)
+        let files = try XCTUnwrap(decoded.segmentFiles); let buckets = try XCTUnwrap(decoded.buckets)
+        XCTAssertEqual(buckets.map(\.path), files, "Every committed generation is catalogued.")
+        XCTAssertEqual(buckets.map(\.count).reduce(0, +), expected.aggregates.count)
+        XCTAssertEqual(Set(try XCTUnwrap(decoded.entities).map(\.id)), Set(names.map(\.id)))
+        let reloaded = HistoryStore(directory: dir, keyProvider: provider); await reloaded.load()
+        let reads = await reloaded.pagingDiagnostics().bucketReads
+        XCTAssertEqual(reads, 0, "Launch authenticates catalogued generations without decoding them.")
+        let metadata = await reloaded.metadata(); XCTAssertNil(metadata.error); XCTAssertEqual(metadata.aggregateCount, expected.aggregates.count)
+        let reloadedNames = await reloaded.entities(); XCTAssertEqual(reloadedNames, names)
+        let state = await reloaded.state(); XCTAssertEqual(try encoded(state), try encoded(expected))
+        let query = await reloaded.history(entityID: "app:owned.a", since: Date().addingTimeInterval(-3600), until: Date())
+        XCTAssertNil(query.error); XCTAssertEqual(query.points.count, 3)
+        // Authentication still covers every generation: a flipped tag fails launch and leaves the manifest untouched.
+        let manifestBytes = try Data(contentsOf: dir.appendingPathComponent("history.aesgcm"))
+        let target = dir.appendingPathComponent(try XCTUnwrap(files.last))
+        var data = try Data(contentsOf: target); data[data.count - 1] ^= 1; try data.write(to: target)
+        let tampered = HistoryStore(directory: dir, keyProvider: provider); await tampered.load()
+        let failed = await tampered.metadata(); XCTAssertNotNil(failed.error)
+        XCTAssertEqual(try Data(contentsOf: dir.appendingPathComponent("history.aesgcm")), manifestBytes)
+    }
+
+    func testUncataloguedVersionThreeManifestIsDecodedOnceThenCatalogued() async throws {
+        let dir = location(); defer { try? FileManager.default.removeItem(at: dir) }
+        let provider = EphemeralHistoryKeyProvider(); let key = try provider.key()
+        let minute = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970 / 60) * 60)
+        let files = try HistoryFormatFixtures.writeVersionThree(dir, key: key, groups: [[row("system", minute.addingTimeInterval(-300)), row("app:legacy", minute.addingTimeInterval(-300))], [row("system", minute.addingTimeInterval(-240))]])
+        let first = HistoryStore(directory: dir, keyProvider: provider); await first.load()
+        let expected = await first.state(); XCTAssertNil(expected.error); XCTAssertEqual(expected.aggregates.count, 3)
+        let decoded = try manifest(dir, key: key)
+        XCTAssertEqual(decoded.version, 4); XCTAssertEqual(try XCTUnwrap(decoded.buckets).map(\.path).sorted(), files.sorted())
+        let second = HistoryStore(directory: dir, keyProvider: provider); await second.load()
+        let state = await second.state(); XCTAssertNil(state.error); XCTAssertEqual(try encoded(state), try encoded(expected))
+        let names = await second.entities(); XCTAssertEqual(names.map(\.name), ["Owned system", "Owned app:legacy"])
+    }
+
+    func testCatalogNamingAnUnknownMemberFailsClosedAndPreservesBytes() async throws {
+        let dir = location(); defer { try? FileManager.default.removeItem(at: dir) }
+        let provider = EphemeralHistoryKeyProvider(); let key = try provider.key()
+        _ = await activeStore(dir, provider: provider)
+        try rewriteManifest(dir, key: key) { object in
+            var buckets = object["buckets"] as! [[String: Any]]
+            buckets[0]["members"] = "999999"; object["buckets"] = buckets
+        }
+        let before = try Data(contentsOf: dir.appendingPathComponent("history.aesgcm"))
+        let store = HistoryStore(directory: dir, keyProvider: provider); await store.load()
+        let metadata = await store.metadata(); XCTAssertNotNil(metadata.error)
+        XCTAssertEqual(try Data(contentsOf: dir.appendingPathComponent("history.aesgcm")), before)
+    }
+
+    func testPersistedExclusionPurgesCataloguedRowsOnLoad() async throws {
+        let dir = location(); defer { try? FileManager.default.removeItem(at: dir) }
+        let provider = EphemeralHistoryKeyProvider(); let key = try provider.key()
+        _ = await activeStore(dir, provider: provider)
+        try rewriteManifest(dir, key: key) { object in
+            var settings = object["settings"] as! [String: Any]
+            settings["excludedApplications"] = ["owned.a"]; object["settings"] = settings
+        }
+        let store = HistoryStore(directory: dir, keyProvider: provider); await store.load()
+        let state = await store.state(); XCTAssertNil(state.error)
+        XCTAssertFalse(state.aggregates.contains { $0.entityID == "app:owned.a" })
+        XCTAssertTrue(state.aggregates.contains { $0.entityID == "app:owned.b" })
+        let names = await store.entities(); XCTAssertFalse(names.contains { $0.id == "app:owned.a" })
+        let reloaded = HistoryStore(directory: dir, keyProvider: provider); await reloaded.load()
+        let persisted = await reloaded.state(); XCTAssertEqual(try encoded(persisted), try encoded(state))
     }
 
     func testFutureManifestVersionFailsClosedAndPreservesBytes() async throws {

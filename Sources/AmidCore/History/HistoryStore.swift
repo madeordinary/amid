@@ -7,7 +7,12 @@ enum HistoryMemoryStage: String, Sendable { case decoded, validated, assigned, d
 
 public actor HistoryStore {
     /// Version 4 manifests and generations use the compressed `AMZ1` envelope; versions 1...3 still load.
-    private struct Archive: Codable { var version: Int = 4; var settings: HistorySettings; var aggregates: [HistoryAggregate]; var alerts: [AlertEvent]; var actions: [ActionRecord]; var shortenedByCap: Bool; var segmentFiles: [String]? = nil }
+    /// `entities`/`buckets` describe every committed generation so launch authenticates ciphertext without decoding rows.
+    private struct Archive: Codable { var version: Int = 4; var settings: HistorySettings; var aggregates: [HistoryAggregate]; var alerts: [AlertEvent]; var actions: [ActionRecord]; var shortenedByCap: Bool; var segmentFiles: [String]? = nil; var entities: [CatalogEntity]? = nil; var buckets: [CatalogBucket]? = nil }
+    /// `token` is only this manifest's member number for the entity.
+    private struct CatalogEntity: Codable { var token: Int; var id: String; var name: String; var latest: Date }
+    /// `members` lists entity tokens as comma-separated decimals: compact, and repeated lists compress well.
+    private struct CatalogBucket: Codable { var path: String; var count: Int; var first: Date; var last: Date; var end: Date; var resolution: Double; var noncanonical: Bool; var members: String }
     private let directory: URL
     private let keyProvider: any HistoryKeyProvider
     private let maxBytes: Int
@@ -32,7 +37,7 @@ public actor HistoryStore {
     private struct Bucket {
         var path: String; var bytes: Int; var count: Int
         var first: Date; var last: Date; var end: Date; var resolution: Double
-        var members: [Int]; var migration: Bool; var noncanonical: Bool
+        var members: [Int]; var memberText: String; var migration: Bool; var noncanonical: Bool
     }
     private struct EntityRecord { var id: String; var name: String; var latest: Date }
     private var catalog: [String:Bucket] = [:]
@@ -95,14 +100,18 @@ public actor HistoryStore {
         return try JSONDecoder().decode([HistoryAggregate].self,from:decrypt(Data(contentsOf:url),using:key))
     }
     private func describe(_ rows: [HistoryAggregate], path: String, bytes: Int) throws -> Bucket {
-        guard let first = rows.first, rows.allSatisfy({ segmentName($0) == segmentName(first) }), Set(rows.map(\.id)).count == rows.count else { throw HistoryStorageError.invalidEnvelope }
+        // Same checks as comparing segment names and row ids, without formatting a string per row.
+        struct RowKey: Hashable { var entityID: String; var start: Double; var resolution: Double }
+        guard let first = rows.first, rows.allSatisfy({ Int64($0.start.timeIntervalSince1970) == Int64(first.start.timeIntervalSince1970) && Int($0.resolution) == Int(first.resolution) }),
+              Set(rows.map { RowKey(entityID:$0.entityID,start:$0.start.timeIntervalSince1970,resolution:$0.resolution) }).count == rows.count else { throw HistoryStorageError.invalidEnvelope }
         var members = Set<Int>()
         for row in rows {
             let token = token(for:row.entityID)
             members.insert(token)
             record(row, token:token)
         }
-        return Bucket(path:path,bytes:bytes,count:rows.count,first:rows.map(\.start).min()!,last:rows.map(\.start).max()!,end:rows.map { $0.start.addingTimeInterval($0.resolution) }.max()!,resolution:first.resolution,members:members.sorted(),migration:rows.contains { $0.requiresPersistenceMigration },noncanonical:rows.contains { hasSignedZero($0) || $0.resolution != 3600 || $0.start.timeIntervalSince1970 != floor($0.start.timeIntervalSince1970 / 3600) * 3600 })
+        let sorted = members.sorted()
+        return Bucket(path:path,bytes:bytes,count:rows.count,first:rows.map(\.start).min()!,last:rows.map(\.start).max()!,end:rows.map { $0.start.addingTimeInterval($0.resolution) }.max()!,resolution:first.resolution,members:sorted,memberText:Self.memberText(sorted),migration:rows.contains { $0.requiresPersistenceMigration },noncanonical:rows.contains { hasSignedZero($0) || $0.resolution != 3600 || $0.start.timeIntervalSince1970 != floor($0.start.timeIntervalSince1970 / 3600) * 3600 })
     }
     private func decodeAndAssignArchive() throws -> SymmetricKey {
         try validateDirectory()
@@ -119,14 +128,31 @@ public actor HistoryStore {
         // Version 4 lists committed generations exactly as version 3 did; both may reference legacy `AMID` buckets.
         if archive.version >= 3 {
             guard let files = archive.segmentFiles else { throw HistoryStorageError.invalidEnvelope }
+            // A catalogued generation is authenticated but not decoded; any other generation is decoded and described.
+            var summaries: [String:CatalogBucket] = [:], remap: [Int:Int] = [:]
+            if let entities = archive.entities, let buckets = archive.buckets {
+                for entity in entities {
+                    guard remap[entity.token] == nil, tokens[entity.id] == nil else { throw HistoryStorageError.invalidEnvelope }
+                    let token = token(for:entity.id); remap[entity.token] = token
+                    entityRecords[token] = EntityRecord(id:entity.id,name:entity.name,latest:entity.latest)
+                }
+                for bucket in buckets { guard summaries.updateValue(bucket,forKey:bucket.path) == nil else { throw HistoryStorageError.invalidEnvelope } }
+            }
             for name in files {
                 guard name.hasPrefix("bucket-"), name.hasSuffix(".aesgcm"), !name.contains("/"), !name.contains("..") else { throw HistoryStorageError.invalidEnvelope }
                 try autoreleasepool {
                     let url = directory.appendingPathComponent(name); try validateRegular(url)
                     let data = try Data(contentsOf:url)
-                    let rows = try JSONDecoder().decode([HistoryAggregate].self,from:decrypt(data,using:loadKey))
-                    let entry = try describe(rows,path:name,bytes:data.count)
-                    let logical = segmentName(rows[0])
+                    let entry: Bucket, logical: String
+                    if let summary = summaries[name] {
+                        try HistoryEnvelope.authenticate(data,using:loadKey)
+                        entry = try catalogued(summary,bytes:data.count,remap:remap)
+                        logical = "bucket-\(Int64(summary.first.timeIntervalSince1970))-\(Int(summary.resolution)).aesgcm"
+                    } else {
+                        let rows = try JSONDecoder().decode([HistoryAggregate].self,from:decrypt(data,using:loadKey))
+                        entry = try describe(rows,path:name,bytes:data.count)
+                        logical = segmentName(rows[0])
+                    }
                     guard candidate[logical] == nil else { throw HistoryStorageError.invalidEnvelope }
                     candidate[logical] = entry
                 }
@@ -150,10 +176,12 @@ public actor HistoryStore {
             let existing = try catalog[logical].map { try readBucket($0,using:loadKey) } ?? []
             try stage(existing + rows, logical:logical, using:loadKey)
         }
-        // Apply configured exclusions and schema defaults before publishing usable history.
+        // Apply configured exclusions and schema defaults before publishing usable history. Membership identifies the
+        // generations that hold an excluded entity, so the others are not read.
+        let excludedTokens = settings.excludedApplications.isEmpty && settings.excludedProjects.isEmpty ? [] : Set(tokens.filter { excluded($0.key) }.map(\.value))
         for logical in catalog.keys.sorted() {
             let entry = catalog[logical]!
-            if entry.migration || !settings.excludedApplications.isEmpty || !settings.excludedProjects.isEmpty {
+            if entry.migration || (!excludedTokens.isEmpty && entry.members.contains { excludedTokens.contains($0) }) {
                 let rows = try readBucket(entry,using:loadKey).filter { !excluded($0.entityID) }
                 if entry.migration || rows.count != entry.count { try stage(rows,logical:logical,using:loadKey) }
             }
@@ -205,6 +233,18 @@ public actor HistoryStore {
     }
     private func resetDirectory() {
         catalog.removeAll(); tokens.removeAll(); entityRecords.removeAll(); memberRefs.removeAll(); workingMembers.removeAll(); entityListCache = nil
+    }
+    private static func memberText(_ members: [Int]) -> String { members.map { String($0) }.joined(separator:",") }
+    /// A committed generation from authenticated manifest metadata; tokens are renumbered for this process.
+    private func catalogued(_ summary: CatalogBucket, bytes: Int, remap: [Int:Int]) throws -> Bucket {
+        var members: [Int] = []
+        for part in summary.members.split(separator:",") {
+            guard let old = Int(part), let token = remap[old] else { throw HistoryStorageError.invalidEnvelope }
+            members.append(token)
+        }
+        members.sort()
+        guard !members.isEmpty, summary.count >= members.count, summary.first <= summary.last, summary.last < summary.end, summary.resolution > 0 else { throw HistoryStorageError.invalidEnvelope }
+        return Bucket(path:summary.path,bytes:bytes,count:summary.count,first:summary.first,last:summary.last,end:summary.end,resolution:summary.resolution,members:members,memberText:Self.memberText(members),migration:false,noncanonical:summary.noncanonical)
     }
     private func isMember(_ token: Int, of entry: Bucket) -> Bool {
         var low = 0, high = entry.members.count
@@ -613,8 +653,12 @@ public actor HistoryStore {
         if !enabled { next.removeAll() }
         memoryObserver?(.grouped, aggregateCount, 0)
         memoryObserver?(.encoded, aggregateCount, stagedWrites)
+        // Every member token has a directory record: tokens and records are dropped only once no generation holds them.
+        let entities = memberRefs.keys.sorted().compactMap { token in entityRecords[token].map { CatalogEntity(token:token,id:$0.id,name:$0.name,latest:$0.latest) } }
         func encodedManifest() throws -> Data {
-            try encrypt(Archive(settings:settings,aggregates:[],alerts:enabled ? alerts : [],actions:enabled ? actions : [],shortenedByCap:shortened,segmentFiles:next.values.map(\.path).sorted()),using:key)
+            let buckets = next.values.sorted { $0.path < $1.path }
+            return try encrypt(Archive(settings:settings,aggregates:[],alerts:enabled ? alerts : [],actions:enabled ? actions : [],shortenedByCap:shortened,segmentFiles:buckets.map(\.path),
+                                       entities:entities,buckets:buckets.filter { !$0.migration }.map { CatalogBucket(path:$0.path,count:$0.count,first:$0.first,last:$0.last,end:$0.end,resolution:$0.resolution,noncanonical:$0.noncanonical,members:$0.memberText) }),using:key)
         }
         var manifest = try encodedManifest()
         var size = next.values.reduce(0) { $0 + $1.bytes }

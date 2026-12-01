@@ -28,6 +28,12 @@ enum HistoryEnvelope {
         let packed = try AES.GCM.open(AES.GCM.SealedBox(combined: data.dropFirst(4)), using: key, authenticating: compressedMagic)
         return try inflate(packed, limit: limit)
     }
+    /// Verifies the marker and AES-GCM tag without decompressing or decoding the payload.
+    static func authenticate(_ data: Data, using key: SymmetricKey) throws {
+        let magic = data.prefix(4)
+        guard magic == legacyMagic || magic == compressedMagic else { throw HistoryStorageError.invalidEnvelope }
+        _ = try AES.GCM.open(AES.GCM.SealedBox(combined: data.dropFirst(4)), using: key, authenticating: magic)
+    }
     /// Streams LZFSE output and stops as soon as it would exceed `limit`, so a hostile frame cannot force a large allocation.
     static func inflate(_ packed: Data, limit: Int) throws -> Data {
         let stream = UnsafeMutablePointer<compression_stream>.allocate(capacity: 1)

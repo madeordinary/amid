@@ -94,7 +94,10 @@ final class HistoryRetentionSizingTests: XCTestCase, @unchecked Sendable {
     private struct Manifest: Encodable {
         var version = 4; var settings = HistorySettings(retention: .month); var aggregates: [HistoryAggregate] = []
         var alerts: [AlertEvent] = []; var actions: [ActionRecord] = []; var shortenedByCap = false; var segmentFiles: [String]
+        var entities: [Entity]; var buckets: [Bucket]
     }
+    private struct Entity: Encodable { var token: Int; var id: String; var name: String; var latest: Date }
+    private struct Bucket: Encodable { var path: String; var count: Int; var first: Date; var last: Date; var end: Date; var resolution: Double; var noncanonical: Bool; var members: String }
     private func bucketBytes(_ directory: URL, start: Date, resolution: Int) throws -> Int {
         let prefix = "bucket-\(Int64(start.timeIntervalSince1970))-\(resolution)-"
         let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).filter { $0.lastPathComponent.hasPrefix(prefix) }
@@ -131,8 +134,19 @@ final class HistoryRetentionSizingTests: XCTestCase, @unchecked Sendable {
         let hourBytes = try bucketBytes(dir, start: hour, resolution: 3600)
         let hourState = await store.state()
         let hourRows = hourState.aggregates.filter { $0.start == hour && $0.resolution == 3600 }.count
+        // A 30-day catalog: one summary per generation and a churning directory of about 1,700 entities, whose
+        // member lists drift slowly from bucket to bucket.
         let names = (0..<(1440 + 696)).map { "bucket-\(1_800_000_000 + $0 * 60)-\($0 < 696 ? 3600 : 60)-\(UUID().uuidString).aesgcm" }
-        let manifestBytes = try HistoryEnvelope.seal(JSONEncoder().encode(Manifest(segmentFiles: names)), using: provider.key()).count
+        let entities = (0..<1700).map { Entity(token: $0, id: "app:executable:/System/Library/PrivateFrameworks/OwnedSynthetic\($0).framework/Versions/A/Support/owned-daemon-\($0)", name: "owned-daemon-\($0)", latest: hour) }
+        func catalogBytes(minuteMembers: Int, hourMembers: Int) throws -> Int {
+            let buckets = names.enumerated().map { index, path in
+                let hourly = index < 696, count = hourly ? hourMembers : minuteMembers
+                let members = Set((0..<count).map { ($0 * 7 + index / 30) % 1700 }).sorted().map { String($0) }.joined(separator: ",")
+                return Bucket(path: path, count: count, first: hour, last: hour, end: hour.addingTimeInterval(hourly ? 3600 : 60), resolution: hourly ? 3600 : 60, noncanonical: false, members: members)
+            }
+            return try HistoryEnvelope.seal(JSONEncoder().encode(Manifest(segmentFiles: names, entities: entities, buckets: buckets)), using: provider.key()).count
+        }
+        let manifestBytes = try catalogBytes(minuteMembers: minuteEntities.count, hourMembers: hourRows)
         let projected = 1440 * minuteBytes + 696 * hourBytes + manifestBytes
         // Promotion lasts while a group keeps appearing, so long uptimes can promote many daemons. Bound the
         // extreme where every group is individual in every bucket.
@@ -145,8 +159,9 @@ final class HistoryRetentionSizingTests: XCTestCase, @unchecked Sendable {
         await store.flush()
         let worstBytes = try bucketBytes(dir, start: worst, resolution: 60)
         let worstRows = await store.state().aggregates.filter { $0.start == worst }.count
-        let worstProjected = (1440 + 696) * worstBytes + manifestBytes
-        print("AMID_SIZING minuteRows=\(minuteEntities.count) minuteBytes=\(minuteBytes) hourRows=\(hourRows) hourBytes=\(hourBytes) manifestBytes=\(manifestBytes) projected30DayBytes=\(projected) projectedMiB=\(Double(projected) / 1_048_576) worstRows=\(worstRows) worstMinuteBytes=\(worstBytes) worstProjectedMiB=\(Double(worstProjected) / 1_048_576)")
+        let worstManifestBytes = try catalogBytes(minuteMembers: worstRows, hourMembers: worstRows)
+        let worstProjected = (1440 + 696) * worstBytes + worstManifestBytes
+        print("AMID_SIZING minuteRows=\(minuteEntities.count) minuteBytes=\(minuteBytes) hourRows=\(hourRows) hourBytes=\(hourBytes) manifestBytes=\(manifestBytes) projected30DayBytes=\(projected) projectedMiB=\(Double(projected) / 1_048_576) worstRows=\(worstRows) worstMinuteBytes=\(worstBytes) worstManifestBytes=\(worstManifestBytes) worstProjectedMiB=\(Double(worstProjected) / 1_048_576)")
         XCTAssertLessThanOrEqual(projected, 175 * 1024 * 1024, "At least 30% headroom under the 250 MiB cap.")
         XCTAssertLessThanOrEqual(worstProjected, 250 * 1024 * 1024, "Even with every group promoted, 30 days fit without cap shortening.")
     }
