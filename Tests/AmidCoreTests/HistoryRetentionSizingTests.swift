@@ -94,10 +94,10 @@ final class HistoryRetentionSizingTests: XCTestCase, @unchecked Sendable {
     private struct Manifest: Encodable {
         var version = 4; var settings = HistorySettings(retention: .month); var aggregates: [HistoryAggregate] = []
         var alerts: [AlertEvent] = []; var actions: [ActionRecord] = []; var shortenedByCap = false; var segmentFiles: [String]
-        var entities: [Entity]; var buckets: [Bucket]
     }
+    private struct Catalog: Encodable { var version = 1; var entities: [Entity]; var buckets: [Bucket] }
     private struct Entity: Encodable { var token: Int; var id: String; var name: String; var latest: Date }
-    private struct Bucket: Encodable { var path: String; var count: Int; var first: Date; var last: Date; var end: Date; var resolution: Double; var noncanonical: Bool; var members: String }
+    private struct Bucket: Encodable { var path: String; var bytes: Int; var sha256: Data; var count: Int; var first: Date; var last: Date; var end: Date; var resolution: Double; var noncanonical: Bool; var members: String }
     private func bucketBytes(_ directory: URL, start: Date, resolution: Int) throws -> Int {
         let prefix = "bucket-\(Int64(start.timeIntervalSince1970))-\(resolution)-"
         let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).filter { $0.lastPathComponent.hasPrefix(prefix) }
@@ -138,16 +138,19 @@ final class HistoryRetentionSizingTests: XCTestCase, @unchecked Sendable {
         // member lists drift slowly from bucket to bucket.
         let names = (0..<(1440 + 696)).map { "bucket-\(1_800_000_000 + $0 * 60)-\($0 < 696 ? 3600 : 60)-\(UUID().uuidString).aesgcm" }
         let entities = (0..<1700).map { Entity(token: $0, id: "app:executable:/System/Library/PrivateFrameworks/OwnedSynthetic\($0).framework/Versions/A/Support/owned-daemon-\($0)", name: "owned-daemon-\($0)", latest: hour) }
+        // The per-minute manifest lists generations; the hourly catalog adds a digest-bound summary for each.
+        let manifestBytes = try HistoryEnvelope.seal(JSONEncoder().encode(Manifest(segmentFiles: names)), using: provider.key()).count
         func catalogBytes(minuteMembers: Int, hourMembers: Int) throws -> Int {
             let buckets = names.enumerated().map { index, path in
                 let hourly = index < 696, count = hourly ? hourMembers : minuteMembers
                 let members = Set((0..<count).map { ($0 * 7 + index / 30) % 1700 }).sorted().map { String($0) }.joined(separator: ",")
-                return Bucket(path: path, count: count, first: hour, last: hour, end: hour.addingTimeInterval(hourly ? 3600 : 60), resolution: hourly ? 3600 : 60, noncanonical: false, members: members)
+                let digest = Data(SHA256.hash(data: Data(path.utf8)))
+                return Bucket(path: path, bytes: hourly ? hourBytes : minuteBytes, sha256: digest, count: count, first: hour, last: hour, end: hour.addingTimeInterval(hourly ? 3600 : 60), resolution: hourly ? 3600 : 60, noncanonical: false, members: members)
             }
-            return try HistoryEnvelope.seal(JSONEncoder().encode(Manifest(segmentFiles: names, entities: entities, buckets: buckets)), using: provider.key()).count
+            return try HistoryEnvelope.seal(JSONEncoder().encode(Catalog(entities: entities, buckets: buckets)), using: provider.key()).count
         }
-        let manifestBytes = try catalogBytes(minuteMembers: minuteEntities.count, hourMembers: hourRows)
-        let projected = 1440 * minuteBytes + 696 * hourBytes + manifestBytes
+        let catalog = try catalogBytes(minuteMembers: minuteEntities.count, hourMembers: hourRows)
+        let projected = 1440 * minuteBytes + 696 * hourBytes + manifestBytes + catalog
         // Promotion lasts while a group keeps appearing, so long uptimes can promote many daemons. Bound the
         // extreme where every group is individual in every bucket.
         let worst = hour.addingTimeInterval(30 * 3600)
@@ -159,9 +162,9 @@ final class HistoryRetentionSizingTests: XCTestCase, @unchecked Sendable {
         await store.flush()
         let worstBytes = try bucketBytes(dir, start: worst, resolution: 60)
         let worstRows = await store.state().aggregates.filter { $0.start == worst }.count
-        let worstManifestBytes = try catalogBytes(minuteMembers: worstRows, hourMembers: worstRows)
-        let worstProjected = (1440 + 696) * worstBytes + worstManifestBytes
-        print("AMID_SIZING minuteRows=\(minuteEntities.count) minuteBytes=\(minuteBytes) hourRows=\(hourRows) hourBytes=\(hourBytes) manifestBytes=\(manifestBytes) projected30DayBytes=\(projected) projectedMiB=\(Double(projected) / 1_048_576) worstRows=\(worstRows) worstMinuteBytes=\(worstBytes) worstManifestBytes=\(worstManifestBytes) worstProjectedMiB=\(Double(worstProjected) / 1_048_576)")
+        let worstCatalog = try catalogBytes(minuteMembers: worstRows, hourMembers: worstRows)
+        let worstProjected = (1440 + 696) * worstBytes + manifestBytes + worstCatalog
+        print("AMID_SIZING minuteRows=\(minuteEntities.count) minuteBytes=\(minuteBytes) hourRows=\(hourRows) hourBytes=\(hourBytes) manifestBytes=\(manifestBytes) catalogBytes=\(catalog) projected30DayBytes=\(projected) projectedMiB=\(Double(projected) / 1_048_576) worstRows=\(worstRows) worstMinuteBytes=\(worstBytes) worstCatalogBytes=\(worstCatalog) worstProjectedMiB=\(Double(worstProjected) / 1_048_576)")
         XCTAssertLessThanOrEqual(projected, 175 * 1024 * 1024, "At least 30% headroom under the 250 MiB cap.")
         XCTAssertLessThanOrEqual(worstProjected, 250 * 1024 * 1024, "Even with every group promoted, 30 days fit without cap shortening.")
     }
@@ -270,5 +273,62 @@ final class HistoryRetentionSizingTests: XCTestCase, @unchecked Sendable {
         let json = String(decoding: try encoder.encode(report), as: UTF8.self)
         print("AMID_RETENTION_SOAK_REPORT " + json)
         try Data(json.utf8).write(to: URL(fileURLWithPath: directory.path + "-\(role == "1" ? "generate" : "load")-report.json"))
+    }
+}
+
+/// Opt-in per-minute commit cost on a realistic 30-day store, built directly as version 3 generations.
+final class HistoryPersistCostTests: XCTestCase, @unchecked Sendable {
+    func testOptInMinuteCommitCostOnThirtyDayStore() async throws {
+        guard ProcessInfo.processInfo.environment["AMID_PERSIST_PROFILE"] == "1" else { throw XCTSkip("Opt-in commit cost profile; set AMID_PERSIST_PROFILE=1.") }
+        let dir = URL(fileURLWithPath: "/private/tmp/amid-owned-persist-profile-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let provider = EphemeralHistoryKeyProvider(); let key = try provider.key()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        let end = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970 / 3600) * 3600)
+        let host = SyntheticRetentionHost()
+        let pool = (0..<1700).map { "app:executable:/System/Library/PrivateFrameworks/OwnedSynthetic\($0).framework/Versions/A/Support/owned-daemon-\($0)" }
+        var files: [String] = []
+        for index in 0..<(696 + 1440) {
+            let hourly = index < 696
+            let start = hourly ? end.addingTimeInterval(-86400 - Double(696 - index) * 3600) : end.addingTimeInterval(-Double(1440 - (index - 696)) * 60)
+            let resolution: Double = hourly ? 3600 : 60
+            var ids: [String] = ["system", "other"]
+            ids += pool.prefix(150)
+            let rotating: Int = hourly ? 50 : 40, shift: Int = index / 30 * 7
+            for offset in 0..<rotating { ids.append(pool[150 + (shift + offset) % 1550]) }
+            let rows = ids.enumerated().map { offset, id -> HistoryAggregate in
+                var row = HistoryAggregate(entityID: id, name: "Owned \(offset)", start: start, resolution: resolution)
+                row.samples = hourly ? 720 : 12; row.observedSeconds = resolution; row.cpuObservedSeconds = resolution; row.memoryObservedSeconds = resolution
+                row.cpu.add(Double(offset % 7)); row.cpu.add(Double(offset % 5)); row.memory.add(Double(offset) * 1_048_576); row.memoryMethods = [.footprint]; row.cadences = [5]
+                return row
+            }
+            let name = "bucket-\(Int64(start.timeIntervalSince1970))-\(Int(resolution))-\(UUID().uuidString).aesgcm"
+            try HistoryEnvelope.seal(JSONEncoder().encode(rows), using: key).write(to: dir.appendingPathComponent(name)); files.append(name)
+        }
+        try HistoryFormatFixtures.legacySeal(JSONEncoder().encode(HistoryFormatFixtures.VersionThreeManifest(settings: .init(retention: .month), segmentFiles: files)), key: key)
+            .write(to: dir.appendingPathComponent("history.aesgcm"))
+        let clock = ContinuousClock()
+        func seconds(_ duration: Duration) -> Double { Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18 }
+        let store = HistoryStore(directory: dir, keyProvider: provider, commitObserver: { _ in }, loadReferenceDate: end)
+        var began = clock.now; await store.load(); let upgrade = seconds(began.duration(to: clock.now))
+        let reloaded = HistoryStore(directory: dir, keyProvider: provider, commitObserver: { _ in }, loadReferenceDate: end)
+        began = clock.now; await reloaded.load(); let load = seconds(began.duration(to: clock.now))
+        var boundary: [Double] = [], within: [Double] = [], boundaryWall: [Double] = []
+        for minute in 0..<120 {
+            let time = end.addingTimeInterval(Double(minute) * 60 + 1)
+            let first = await reloaded.profiledIngest(host.snapshot(at: time, tick: minute * 2, cadence: 30, churn: false))
+            let second = await reloaded.profiledIngest(host.snapshot(at: time.addingTimeInterval(30), tick: minute * 2 + 1, cadence: 30, churn: false))
+            boundary.append((first.cpuSeconds ?? .nan) * 1000); boundaryWall.append(first.wallSeconds * 1000); within.append((second.cpuSeconds ?? .nan) * 1000)
+        }
+        let metadata = await reloaded.metadata(); XCTAssertNil(metadata.error)
+        func stats(_ values: [Double]) -> String {
+            let sorted = values.sorted(); let mean = values.reduce(0, +) / Double(values.count)
+            return String(format: "mean=%.2f median=%.2f p95=%.2f max=%.2f", mean, sorted[sorted.count / 2], sorted[Int(Double(sorted.count) * 0.95)], sorted.last!)
+        }
+        let manifestBytes = try Data(contentsOf: dir.appendingPathComponent("history.aesgcm")).count
+        let catalogBytes = (try? Data(contentsOf: dir.appendingPathComponent("catalog.aesgcm")).count) ?? 0
+        print("AMID_PERSIST_PROFILE generations=\(files.count) rows=\(metadata.aggregateCount) upgradeLoadSeconds=\(upgrade) loadSeconds=\(load) manifestBytes=\(manifestBytes) catalogBytes=\(catalogBytes) storageBytes=\(metadata.storageBytes)")
+        print("AMID_PERSIST_PROFILE minuteBoundaryIngestCPUms \(stats(boundary)) wallms \(stats(boundaryWall))")
+        print("AMID_PERSIST_PROFILE withinMinuteIngestCPUms \(stats(within))")
     }
 }

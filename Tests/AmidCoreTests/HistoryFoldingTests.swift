@@ -76,7 +76,7 @@ final class HistoryFoldingTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(other.memory.sum, Double(mebibyte)); XCTAssertTrue(other.partial)
     }
 
-    func testPromotionLastsWhileAppearingAndDemotesAfterAnHourAbsent() async throws {
+    func testPromotionLastsAnHourFromTheLastActiveSample() async throws {
         let dir = location(); defer { try? FileManager.default.removeItem(at: dir) }
         let store = HistoryStore(directory: dir, keyProvider: EphemeralHistoryKeyProvider())
         let daemon = "executable:/usr/libexec/spiky", id = "app:" + daemon
@@ -91,11 +91,11 @@ final class HistoryFoldingTests: XCTestCase, @unchecked Sendable {
         }
         var individually = await recorded(0, [spiky(0.9), quietPeer]); XCTAssertFalse(individually, "Below both thresholds folds.")
         individually = await recorded(1, [spiky(1.0), quietPeer]); XCTAssertTrue(individually, "1.0% of one core promotes.")
-        individually = await recorded(2, [spiky(0), quietPeer]); XCTAssertTrue(individually, "Promotion lasts while the group keeps appearing.")
-        // Absent for 59 minutes, then quiet again: still promoted.
+        individually = await recorded(2, [spiky(0), quietPeer]); XCTAssertTrue(individually, "Quiet samples within the hour stay individual.")
+        // Exactly 60 minutes after the last active sample (minute 1): still promoted.
         individually = await recorded(3, [quietPeer]); XCTAssertFalse(individually)
         individually = await recorded(61, [spiky(0), quietPeer]); XCTAssertTrue(individually)
-        // Absent for more than 60 minutes: demoted, so a quiet reappearance folds.
+        // More than 60 minutes after it: demoted, so a quiet sample folds.
         individually = await recorded(62, [quietPeer]); XCTAssertFalse(individually)
         individually = await recorded(123, [spiky(0), quietPeer]); XCTAssertFalse(individually)
         individually = await recorded(124, [spiky(0, memory: 100 * mebibyte), quietPeer]); XCTAssertTrue(individually, "100 MiB promotes.")
@@ -105,6 +105,66 @@ final class HistoryFoldingTests: XCTestCase, @unchecked Sendable {
         individually = await recorded(126, [spiky(3), quietPeer]); XCTAssertTrue(individually)
         await store.clear()
         individually = await recorded(127, [spiky(0), quietPeer]); XCTAssertFalse(individually, "Clear History drops promotion state.")
+    }
+
+    func testQuietSightingsDoNotRenewPromotionAndRollupKeepsExactSums() async throws {
+        let dir = location(); defer { try? FileManager.default.removeItem(at: dir) }
+        let store = HistoryStore(directory: dir, keyProvider: EphemeralHistoryKeyProvider())
+        let daemon = "executable:/usr/libexec/spiky", id = "app:" + daemon
+        let hour = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970 / 3600) * 3600 - 3 * 86400)
+        await store.updateSettings(.init(retention: .week), now: hour)
+        // One spike, then 69 quiet minutes in which the daemon keeps appearing.
+        for minute in 0..<70 {
+            let time = hour.addingTimeInterval(Double(minute) * 60)
+            await store.ingest(snapshot(time, [process(1, daemon, cpu: minute == 0 ? 2 : 0.5, memory: mebibyte),
+                                               process(2, "executable:/usr/libexec/peer", cpu: 0.25, memory: mebibyte)], cadence: 60))
+            let individual = rows(await store.state(), at: time)[id] != nil
+            XCTAssertEqual(individual, minute <= 60, "minute \(minute): promotion ends an hour after the last active sample")
+        }
+        await store.updateSettings(.init(retention: .week), now: hour.addingTimeInterval(26 * 3600))
+        let state = await store.state()
+        func rolled(_ entity: String, _ offset: Double) throws -> HistoryAggregate {
+            try XCTUnwrap(state.aggregates.first { $0.entityID == entity && $0.resolution == 3600 && $0.start == hour.addingTimeInterval(offset) })
+        }
+        let first = try rolled(id, 0), second = try rolled(id, 3600)
+        XCTAssertEqual(first.samples, 60); XCTAssertEqual(first.cpu.count, 60); XCTAssertEqual(first.cpu.sum, 2 + 59 * 0.5, accuracy: 1e-9)
+        XCTAssertEqual(first.cpuObservedSeconds, 3600); XCTAssertEqual(first.coverage, 1)
+        XCTAssertEqual(second.samples, 1); XCTAssertEqual(second.cpu.sum, 0.5, accuracy: 1e-9)
+        let quietFirst = try rolled(HistoryEntityID.other, 0), quietSecond = try rolled(HistoryEntityID.other, 3600)
+        XCTAssertEqual(quietFirst.samples, 60); XCTAssertEqual(quietFirst.cpu.sum, 60 * 0.25, accuracy: 1e-9); XCTAssertEqual(quietFirst.coverage, 1)
+        // Minute 60 folds the peer only; minutes 61-69 fold peer and daemon.
+        XCTAssertEqual(quietSecond.samples, 10); XCTAssertEqual(quietSecond.cpu.count, 10)
+        XCTAssertEqual(quietSecond.cpu.sum, 0.25 + 9 * 0.75, accuracy: 1e-9); XCTAssertEqual(quietSecond.cpu.maximum, 0.75)
+        XCTAssertEqual(quietSecond.observedSeconds, 600); XCTAssertEqual(quietSecond.cpuObservedSeconds, 600)
+    }
+
+    func testAppExclusionAfterProcessExitPurgesUnprovenProcessRecords() async throws {
+        let dir = location(); defer { try? FileManager.default.removeItem(at: dir) }
+        let key = EphemeralHistoryKeyProvider()
+        let store = HistoryStore(directory: dir, keyProvider: key)
+        let start = minute(-5)
+        await store.updateSettings(.init(retention: .week), now: start)
+        let endpoint = Endpoint(address: "127.0.0.1", port: 5173, family: "IPv4", scope: "loopback")
+        var server = process(50, "owned.server", cpu: 0.1, memory: mebibyte, project: "/owned/site"); server.endpoints = [endpoint]
+        var kept = process(60, "owned.kept", cpu: 0.1, memory: mebibyte); kept.endpoints = [endpoint]
+        await store.ingest(snapshot(start, [server, kept], cadence: 60))
+        let longGone = "owned-folding:501:99:1:0"
+        for target in [server.id, kept.id, longGone] { await store.recordAction(.init(timestamp: start.addingTimeInterval(1), operation: "stop", result: "done", targetID: target)) }
+        func alert(_ entity: String) -> AlertEvent {
+            AlertEvent(id: UUID(), category: .lowActivityServer, entityID: entity, title: "Low observed CPU", detail: "site on port 5173", startedAt: start, updatedAt: start.addingTimeInterval(2), recoveredAt: nil, notificationEligible: false)
+        }
+        await store.recordAlerts([alert(server.id + ":" + endpoint.id), alert(kept.id + ":" + endpoint.id)])
+        // The server exits; only the other process is in the newest snapshot.
+        await store.ingest(snapshot(start.addingTimeInterval(60), [kept], cadence: 60))
+        await store.updateSettings(.init(retention: .week, excludedApplications: ["owned.server"]), now: start.addingTimeInterval(61))
+        func check(_ state: HistoryState) {
+            XCTAssertEqual(state.actions.map(\.targetID), [kept.id], "Only a record whose owner is shown permitted in the RAM ring survives.")
+            XCTAssertEqual(state.alerts.map(\.entityID), [kept.id + ":" + endpoint.id])
+        }
+        check(await store.state())
+        await store.flush()
+        let reloaded = HistoryStore(directory: dir, keyProvider: key); await reloaded.load()
+        check(await reloaded.state())
     }
 
     func testAnyExclusionChangePurgesOtherRowsAndExcludedPromotions() async throws {
