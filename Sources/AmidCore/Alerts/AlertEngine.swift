@@ -28,7 +28,10 @@ public struct AlertEvent: Codable, Sendable, Identifiable, Equatable {
 public actor AlertEngine {
     private struct Point: Sendable { var time: Date; var value: Double; var method: MemoryMethod = .unavailable }
     private var settings: AlertSettings
-    private var windows: [String:[Point]] = [:]
+    /// `stamp` is the evaluation that last observed the window; unobserved windows are dropped after each evaluation.
+    private struct Window: Sendable { var points: [Point] = []; var stamp: UInt64 = 0 }
+    private var windows: [String:Window] = [:]
+    private var evaluation: UInt64 = 0
     private var retained: [AlertEvent] = []
     private var lastNotification: [String:Date] = [:]
     private var lastSample: Date?
@@ -53,7 +56,8 @@ public actor AlertEngine {
         suspendObservation()
     }
     public func reset() { windows.removeAll(); listenerSince.removeAll(); retained.removeAll(); lastNotification.removeAll(); lastSample = nil; normalSince = nil }
-    public func evaluate(_ snapshot: Snapshot) -> [AlertEvent] {
+    /// `applications` may carry `ResourceGroup.applications(snapshot)` already computed for this same snapshot.
+    public func evaluate(_ snapshot: Snapshot, applications: [ResourceGroup]? = nil) -> [AlertEvent] {
         let now = snapshot.timestamp
         if let lastSample, now <= lastSample { return [] }
         let discontinuity = lastSample.map { now.timeIntervalSince($0) > max(30,(snapshot.expectedCadence ?? snapshot.cadence) * 2.5) } ?? false
@@ -61,15 +65,22 @@ public actor AlertEngine {
         guard snapshot.availability == .available else { suspend(); windows.removeAll(); listenerSince.removeAll(); normalSince = nil; return [] }
         if discontinuity { suspend(); windows.removeAll(); listenerSince.removeAll(); normalSince = nil }
         var updates: [AlertEvent] = []
-        var seen = Set<String>()
+        evaluation &+= 1
+        let stamp = evaluation
         func observe(_ category: AlertCategory, _ entity: String, _ value: Double?, _ duration: Double, _ method: MemoryMethod = .unavailable, condition: ([Point]) -> Bool, recoveryCondition: (([Point]) -> Bool)? = nil, detail: @autoclosure () -> String) {
-            let key = category.rawValue + ":" + entity; seen.insert(key)
+            let key = category.rawValue + ":" + entity
             guard settings.enabledRules.contains(category), let value, value.isFinite else { windows.removeValue(forKey:key); suspend(category,entity:entity); return }
-            var points = windows[key] ?? []
-            if let first = points.first, method != .unavailable && first.method != method { points = []; suspend(category,entity:entity) }
-            points.append(Point(time:now,value:value,method:method))
-            while points.count > 1 && now.timeIntervalSince(points[1].time) >= duration { points.removeFirst() }
-            windows[key] = points
+            // Mutate the stored window in place (one lookup, no copy of the whole array).
+            var methodChanged = false
+            func advance(_ window: inout Window) -> [Point] {
+                if let first = window.points.first, method != .unavailable && first.method != method { window.points = []; methodChanged = true }
+                window.points.append(Point(time:now,value:value,method:method))
+                while window.points.count > 1 && now.timeIntervalSince(window.points[1].time) >= duration { window.points.removeFirst() }
+                window.stamp = stamp
+                return window.points
+            }
+            let points = advance(&windows[key, default: Window()])
+            if methodChanged { suspend(category,entity:entity) }
             let satisfied = now.timeIntervalSince(points[0].time) >= duration && condition(points)
             if satisfied {
                 if let index = retained.lastIndex(where: { $0.category == category && $0.entityID == entity && $0.recoveredAt == nil }) { retained[index].updatedAt = now; retained[index].detail = detail(); retained[index].observationSuspended = false; retained[index].notificationEligible = false; if retained[index].dismissedAt == nil { updates.append(retained[index]) } }
@@ -89,16 +100,27 @@ public actor AlertEngine {
         if pressure == .normal, snapshot.system.memory.swapUsed != nil, let i = retained.lastIndex(where: { $0.category == .swapGrowth && $0.recoveredAt == nil }) {
             retained[i].observationSuspended = false; retained[i].recoveredAt = now; retained[i].updatedAt = now; retained[i].notificationEligible = false; updates.append(retained[i])
         }
-        for group in ResourceGroup.applications(snapshot, sortedByMemory: false) where !settings.excludedApplications.contains(group.id) {
-            let memoryMethod = group.memoryMethod
-            let cpu = group.processes.contains { $0.cpuPercent == nil } ? nil : group.cpuPercent
+        for group in applications ?? ResourceGroup.applications(snapshot, sortedByMemory: false) where !settings.excludedApplications.contains(group.id) {
+            // One pass gives the same values as group.cpuPercent/memoryMethod (same summation order); the memory total is
+            // computed only when it is used, as before.
+            var cpuSum = 0.0, cpuComplete = true, memoryComplete = true
+            var firstMethod: MemoryMethod?, mixedMethods = false
+            for process in group.processes {
+                if let value = process.cpuPercent { cpuSum += value } else { cpuComplete = false }
+                if process.memoryBytes != nil {
+                    if let firstMethod { if firstMethod != process.memoryMethod { mixedMethods = true } } else { firstMethod = process.memoryMethod }
+                } else { memoryComplete = false }
+            }
+            let memoryMethod: MemoryMethod = mixedMethods ? .mixed : firstMethod ?? .unavailable
+            let cpu = cpuComplete && !group.processes.isEmpty ? cpuSum : nil
+            let groupMemory: UInt64? = memoryComplete && memoryMethod != .mixed && memoryMethod != .unavailable ? group.memoryBytes : nil
             observe(.appCPU,group.id,cpu,300,condition: { points in
                 guard points.count > 1 else { return points[0].value >= Double(snapshot.system.logicalCPUCount) * 25 }
                 var weighted = 0.0; var elapsed = 0.0
                 for index in 1..<points.count { let dt = points[index].time.timeIntervalSince(points[index-1].time); weighted += points[index-1].value * dt; elapsed += dt }
                 return elapsed > 0 && weighted / elapsed >= Double(snapshot.system.logicalCPUCount) * 25
             },detail:localizedFormat("%@: raw CPU %@%% of one core; threshold 25%% of %ld logical cores averaged over five minutes.",group.name,String(cpu ?? 0),snapshot.system.logicalCPUCount))
-            observe(.appMemoryGrowth,group.id,group.processes.contains { $0.memoryBytes == nil } || (memoryMethod == .mixed || memoryMethod == .unavailable) ? nil : group.memoryBytes.map { Double($0) },1800,memoryMethod,condition: { $0.count > 1 && $0.last!.value - $0.first!.value >= 1073741824 && $0.last!.value >= $0.first!.value * 1.25 },detail:localizedFormat("%@ memory increased at least 1 GiB and 25%% over 30 continuously observed minutes (%@).",group.name,localized(memoryMethod.rawValue)))
+            observe(.appMemoryGrowth,group.id,memoryMethod == .mixed || memoryMethod == .unavailable ? nil : groupMemory.map { Double($0) },1800,memoryMethod,condition: { $0.count > 1 && $0.last!.value - $0.first!.value >= 1073741824 && $0.last!.value >= $0.first!.value * 1.25 },detail:localizedFormat("%@ memory increased at least 1 GiB and 25%% over 30 continuously observed minutes (%@).",group.name,localized(memoryMethod.rawValue)))
         }
         for volume in snapshot.system.volumes where volume.isStartup {
             observe(.diskCapacity,volume.id,volume.available.map { Double($0) },300,condition: { $0.allSatisfy { $0.value < Double(settings.diskThresholdBytes) } },detail:localizedFormat("Available capacity below %llu bytes for five minutes. %@",settings.diskThresholdBytes,volume.definition))
@@ -123,9 +145,11 @@ public actor AlertEngine {
             },detail:localizedFormat("%@: continuously observed native development listener for at least 2 hours; average CPU below 1%% of one core in the last 30 minutes. No client or traffic measurement is implied.",process.name))
         }
         for identity in Array(listenerSince.keys) where !listeners.contains(identity) { listenerSince.removeValue(forKey:identity) }
-        for key in Array(windows.keys) where !seen.contains(key) { windows.removeValue(forKey:key); for i in retained.indices where retained[i].category.rawValue + ":" + retained[i].entityID == key && retained[i].recoveredAt == nil { retained[i].observationSuspended = true; retained[i].notificationEligible = false } }
+        var unobserved: [String] = []
+        for (key, window) in windows where window.stamp != stamp { unobserved.append(key) }
+        for key in unobserved { windows.removeValue(forKey:key); for i in retained.indices where retained[i].category.rawValue + ":" + retained[i].entityID == key && retained[i].recoveredAt == nil { retained[i].observationSuspended = true; retained[i].notificationEligible = false } }
         for i in updates.indices where updates[i].category == .appCPU {
-            let points = windows[AlertCategory.appCPU.rawValue + ":" + updates[i].entityID] ?? []
+            let points = windows[AlertCategory.appCPU.rawValue + ":" + updates[i].entityID]?.points ?? []
             var sum = 0.0; var elapsed = 0.0
             for j in 1..<points.count { let dt = points[j].time.timeIntervalSince(points[j-1].time); sum += points[j-1].value * dt; elapsed += dt }
             let raw = elapsed > 0 ? sum / elapsed : 0

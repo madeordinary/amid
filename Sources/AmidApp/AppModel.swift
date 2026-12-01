@@ -268,12 +268,12 @@ final class AppModel {
         pipelineProfile?.end(publicationToken)
         let ingestToken = pipelineProfile?.begin(.historyIngest)
         if pipelineProfile?.isMeasuring == true {
-            if let threadReport = await store?.profiledIngest(collected) { pipelineProfile?.recordIngestionThread(threadReport) }
-        } else { await store?.ingest(collected) }
+            if let threadReport = await store?.profiledIngest(collected, applications: groups.0, projects: groups.1) { pipelineProfile?.recordIngestionThread(threadReport) }
+        } else { await store?.ingest(collected, applications: groups.0, projects: groups.1) }
         pipelineProfile?.end(ingestToken)
         guard activeGeneration == generation, !sleeping, !locked, !paused else { return }
         let alertsToken = pipelineProfile?.begin(.alerts)
-        let events = await alerts.evaluate(collected)
+        let events = await alerts.evaluate(collected, applications: groups.0)
         pipelineProfile?.end(alertsToken)
         guard activeGeneration == generation, !sleeping, !locked, !paused else { return }
         let recordToken = pipelineProfile?.begin(.alertRecord)

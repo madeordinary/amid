@@ -158,17 +158,23 @@ public struct ResourceGroup: Identifiable, Sendable {
     public var id: String
     public var name: String
     public var processes: [ProcessSample]
+    // Allocation-free; same summation order as compactMap + reduce(0, +).
     public var cpuPercent: Double? {
-        let known = processes.compactMap(\.cpuPercent)
-        return known.isEmpty ? nil : known.reduce(0, +)
+        var sum = 0.0, known = false
+        for process in processes { if let value = process.cpuPercent { sum += value; known = true } }
+        return known ? sum : nil
     }
     public var memoryBytes: UInt64? {
-        let known = processes.compactMap(\.memoryBytes)
-        return known.isEmpty ? nil : known.reduce(0, +)
+        var sum: UInt64 = 0, known = false
+        for process in processes { if let value = process.memoryBytes { sum += value; known = true } }
+        return known ? sum : nil
     }
     public var memoryMethod: MemoryMethod {
-        let methods = Set(processes.filter { $0.memoryBytes != nil }.map(\.memoryMethod))
-        return methods.count > 1 ? .mixed : methods.first ?? .unavailable
+        var first: MemoryMethod?
+        for process in processes where process.memoryBytes != nil {
+            if let first { if first != process.memoryMethod { return .mixed } } else { first = process.memoryMethod }
+        }
+        return first ?? .unavailable
     }
     public var partial: Bool { processes.contains { $0.cpuPercent == nil || $0.memoryBytes == nil } }
     public static func applications(_ snapshot: Snapshot, sortedByMemory: Bool = true) -> [ResourceGroup] {

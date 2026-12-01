@@ -1,4 +1,5 @@
 import XCTest
+import CAmid
 @testable import AmidCore
 
 final class ProcessStringStorageTests: XCTestCase, @unchecked Sendable {
@@ -41,6 +42,50 @@ final class ProcessStringStorageTests: XCTestCase, @unchecked Sendable {
         storage.reuseStorage(in: &fresh)
         XCTAssertEqual(try encoded(fresh), expected)
         XCTAssertEqual(Array(fresh[0].executable.utf8), Array(changed.executable.utf8))
+    }
+    func testSameBytesIsUTF8IdentityNotCanonicalEquality() {
+        let composed = "Caf\u{00E9} server", decomposed = "Cafe\u{0301} server"
+        XCTAssertEqual(composed, decomposed)
+        XCTAssertFalse(ProcessStringStorage.sameBytes(composed, decomposed))
+        let long = "/fixture/a-path-longer-than-fifteen-bytes"
+        XCTAssertTrue(ProcessStringStorage.sameBytes(long, long))
+        XCTAssertTrue(ProcessStringStorage.sameBytes(long, String(decoding: Array(long.utf8), as: UTF8.self)))
+        XCTAssertTrue(ProcessStringStorage.sameBytes("short", "short"))
+        XCTAssertFalse(ProcessStringStorage.sameBytes("short", "shorter"))
+        XCTAssertTrue(ProcessStringStorage.sameBytes("", ""))
+        XCTAssertFalse(ProcessStringStorage.sameBytes("", "x"))
+        // Longer than a small string: contiguous storage, pointer and memcmp paths.
+        let longComposed = "/fixture/a-long-path/caf\u{00E9}-server", longDecomposed = "/fixture/a-long-path/cafe\u{0301}-server"
+        XCTAssertEqual(longComposed, longDecomposed); XCTAssertFalse(ProcessStringStorage.sameBytes(longComposed, longDecomposed))
+        // Same UTF-8 length, canonically equal, different byte order of combining marks.
+        let ordered = "/fixture/long-name-x\u{0323}\u{0301}", reordered = "/fixture/long-name-x\u{0301}\u{0323}"
+        XCTAssertEqual(ordered, reordered); XCTAssertEqual(ordered.utf8.count, reordered.utf8.count)
+        XCTAssertFalse(ProcessStringStorage.sameBytes(ordered, reordered))
+        XCTAssertTrue(ProcessStringStorage.sameBytes(NSString(string: longComposed) as String, longComposed))
+        XCTAssertFalse(ProcessStringStorage.sameBytes("short", longComposed))
+    }
+    func testLongCachedKernelNameMatchesOnlyIdenticalBytes() {
+        func name(_ bytes: [UInt8]) -> AmidCounters { var c = AmidCounters(); withUnsafeMutableBytes(of: &c.name) { $0.copyBytes(from: bytes + [0]) }; return c }
+        let long = "a-process-name-longer-than-small"
+        var exact = name(Array(long.utf8)); XCTAssertTrue(cStringHasBytes(&exact.name, of: long))
+        var composed = name(Array("long-process-caf\u{00E9}-name".utf8))
+        XCTAssertTrue(cStringHasBytes(&composed.name, of: "long-process-caf\u{00E9}-name"))
+        XCTAssertFalse(cStringHasBytes(&composed.name, of: "long-process-cafe\u{0301}-name"))
+    }
+    func testCachedNameMatchRequiresTerminatedIdenticalBytes() {
+        func array(_ bytes: [UInt8]) -> (CChar, CChar, CChar, CChar, CChar, CChar, CChar, CChar) {
+            var padded = bytes.map { CChar(bitPattern: $0) } + Array(repeating: 0, count: max(0, 8 - bytes.count))
+            padded = Array(padded.prefix(8))
+            return (padded[0], padded[1], padded[2], padded[3], padded[4], padded[5], padded[6], padded[7])
+        }
+        var short = array(Array("node".utf8)); XCTAssertTrue(cStringHasBytes(&short, of: "node"))
+        XCTAssertFalse(cStringHasBytes(&short, of: "nodejs")); XCTAssertFalse(cStringHasBytes(&short, of: "nod"))
+        var composed = array(Array("caf\u{00E9}".utf8)); XCTAssertTrue(cStringHasBytes(&composed, of: "caf\u{00E9}"))
+        XCTAssertFalse(cStringHasBytes(&composed, of: "cafe\u{0301}"))
+        // Malformed kernel bytes never match; the caller decodes them with the existing replacement behavior.
+        var malformed = array([0x61, 0xFF, 0x62]); XCTAssertFalse(cStringHasBytes(&malformed, of: String(decoding: [0x61, 0xFF, 0x62], as: UTF8.self)))
+        var unterminated = array(Array("abcdefgh".utf8)); XCTAssertFalse(cStringHasBytes(&unterminated, of: "abcdefgh"))
+        var empty = array([]); XCTAssertTrue(cStringHasBytes(&empty, of: "")); XCTAssertFalse(cStringHasBytes(&empty, of: "a"))
     }
     func testFullIdentityDepartureEmptyAndResetBoundReferences() throws {
         var storage = ProcessStringStorage()

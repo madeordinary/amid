@@ -110,6 +110,75 @@ extension HistoryTests {
         XCTAssertNil(state.error); XCTAssertFalse(state.aggregates.contains { $0.entityID == "app:secret.app" || $0.entityID.hasPrefix("project:") })
         XCTAssertFalse(FileManager.default.fileExists(atPath:orphan.path))
     }
+    func testThrottledAlertBatchInNewMinuteExpiresBucketsBeforeQuitFlush() async throws {
+        let dir = location(); defer { try? FileManager.default.removeItem(at:dir) }
+        let key = EphemeralHistoryKeyProvider(); let store = HistoryStore(directory:dir,keyProvider:key)
+        // Last minute of an hour: at 24 hours its row rolls up into an hourly row that ends at base + 60, like the minute row.
+        let base = Date(timeIntervalSince1970:floor(Date().timeIntervalSince1970 / 3600) * 3600 - 60)
+        await store.updateSettings(.init(retention:.day),now:base); await store.ingest(sample(base.addingTimeInterval(10))); await store.flush()
+        func event(_ time: Date) -> AlertEvent { AlertEvent(id:UUID(),category:.appCPU,entityID:"other.app",title:"t",detail:"d",startedAt:time,updatedAt:time,recoveredAt:nil,notificationEligible:false) }
+        // First write saves; the bucket (ending at base + 60) is still inside the one-day window.
+        await store.recordAlerts([event(base.addingTimeInterval(86400 + 50))])
+        let kept = await store.state(); XCTAssertTrue(kept.aggregates.contains { $0.entityID == "app:secret.app" })
+        // Within the 60-second write throttle but in the next minute: the bucket has crossed the cutoff.
+        await store.recordAlerts([event(base.addingTimeInterval(86400 + 61))])
+        let entities = await store.entities(); XCTAssertFalse(entities.contains { $0.id == "app:secret.app" })
+        await store.flush()
+        // Reload at the real clock keeps anything a stale manifest still lists, so this detects a skipped expiry.
+        let restored = HistoryStore(directory:dir,keyProvider:key); await restored.load(); let state = await restored.state()
+        XCTAssertNil(state.error); XCTAssertFalse(state.aggregates.contains { $0.entityID == "app:secret.app" })
+    }
+    func testPrecomputedGroupsAreIgnoredWhileExclusionsApply() async throws {
+        for settings in [HistorySettings(retention:.week,excludedApplications:["secret.app"]), HistorySettings(retention:.week,excludedProjects:["/Secret/Project"])] {
+            let dir = location(); defer { try? FileManager.default.removeItem(at:dir) }
+            let store = HistoryStore(directory:dir,keyProvider:EphemeralHistoryKeyProvider()); let now = Date()
+            await store.updateSettings(settings,now:now)
+            var s = sample(now)
+            s.processes.append(ProcessSample(identity:.init(bootID:"test",pid:2,uid:1,startSeconds:1,startMicroseconds:0),executable:"/Other/App",name:"Other",cpuPercent:1,memoryBytes:2048,memoryMethod:.footprint,applicationID:"other.app",applicationName:"Other",groupingReason:"test"))
+            // Unfiltered groups computed for display must not bypass the store's exclusions.
+            await store.ingest(s, applications: ResourceGroup.applications(s), projects: ResourceGroup.projects(s)); await store.flush()
+            let state = await store.state(); XCTAssertNil(state.error)
+            XCTAssertFalse(state.aggregates.contains { $0.entityID == "app:secret.app" || $0.entityID == "project:/Secret/Project" })
+            XCTAssertTrue(state.aggregates.contains { $0.entityID == "app:other.app" })
+        }
+    }
+    func testAlertRecordsExpireOnEveryBatchInOffAndRetainedModes() async throws {
+        func event(_ time: Date, _ entity: String) -> AlertEvent { AlertEvent(id:UUID(),category:.appCPU,entityID:entity,title:"t",detail:"d",startedAt:time,updatedAt:time,recoveredAt:nil,notificationEligible:false) }
+        let base = Date(timeIntervalSince1970:floor(Date().timeIntervalSince1970 / 60) * 60)
+        let offDir = location(); defer { try? FileManager.default.removeItem(at:offDir) }
+        let off = HistoryStore(directory:offDir,keyProvider:EphemeralHistoryKeyProvider()); await off.updateSettings(.init(retention:.off),now:base)
+        await off.recordAlerts([event(base, "first.app")]); await off.recordAlerts([event(base.addingTimeInterval(901), "second.app")])
+        let offAlerts = await off.metadata().alerts; XCTAssertEqual(offAlerts.map(\.entityID), ["second.app"])
+        // Retained mode, throttled second batch in the same minute: records past the cutoff still expire.
+        let dir = location(); defer { try? FileManager.default.removeItem(at:dir) }
+        let store = HistoryStore(directory:dir,keyProvider:EphemeralHistoryKeyProvider()); await store.updateSettings(.init(retention:.day),now:base)
+        await store.recordAlerts([event(base.addingTimeInterval(-86391), "aging.app"), event(base, "fresh.app")])
+        var alerts = await store.metadata().alerts; XCTAssertEqual(Set(alerts.map(\.entityID)), ["aging.app", "fresh.app"])
+        await store.recordAlerts([event(base.addingTimeInterval(10), "later.app")])
+        alerts = await store.metadata().alerts; XCTAssertEqual(Set(alerts.map(\.entityID)), ["fresh.app", "later.app"])
+    }
+    func testFullPassExactlyOnMinuteBoundaryDoesNotSkipLaterRollupInThatMinute() async throws {
+        let dir = location(); defer { try? FileManager.default.removeItem(at:dir) }
+        let store = HistoryStore(directory:dir,keyProvider:EphemeralHistoryKeyProvider())
+        let base = Date(timeIntervalSince1970:floor(Date().timeIntervalSince1970 / 60) * 60)
+        await store.updateSettings(.init(retention:.week),now:base); await store.ingest(sample(base.addingTimeInterval(10))); await store.flush()
+        func event(_ time: Date) -> AlertEvent { AlertEvent(id:UUID(),category:.appCPU,entityID:"other.app",title:"t",detail:"d",startedAt:time,updatedAt:time,recoveredAt:nil,notificationEligible:false) }
+        // Exactly 24 hours after the bucket start, the strict rollup boundary has not been passed yet.
+        await store.recordAlerts([event(base.addingTimeInterval(86400))])
+        var state = await store.state(); XCTAssertEqual(state.aggregates.first { $0.entityID == "app:secret.app" }?.resolution, 60)
+        // One second later in the same minute, within the write throttle, the bucket is eligible and must roll up.
+        await store.recordAlerts([event(base.addingTimeInterval(86401))])
+        state = await store.state(); XCTAssertEqual(state.aggregates.first { $0.entityID == "app:secret.app" }?.resolution, 3600)
+    }
+    func testCommitRemovesHiddenCipherOrphans() async throws {
+        let dir = location(); defer { try? FileManager.default.removeItem(at:dir) }
+        let store = HistoryStore(directory:dir,keyProvider:EphemeralHistoryKeyProvider()); let now = Date()
+        await store.updateSettings(.init(retention:.week),now:now); await store.ingest(sample(now)); await store.flush()
+        let orphan = dir.appendingPathComponent(".cipher-orphan"); try Data([1, 2, 3]).write(to:orphan)
+        await store.ingest(sample(now.addingTimeInterval(5))); await store.flush()
+        XCTAssertFalse(FileManager.default.fileExists(atPath:orphan.path))
+        let state = await store.state(); XCTAssertNil(state.error)
+    }
     func testSymlinkStoreDirectoryFailsClosed() async throws {
         let target = location(); let link = location(); defer { try? FileManager.default.removeItem(at:link); try? FileManager.default.removeItem(at:target) }
         try FileManager.default.createDirectory(at:target,withIntermediateDirectories:true)

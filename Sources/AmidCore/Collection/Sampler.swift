@@ -7,6 +7,13 @@ private func cString<T>(_ value: T) -> String {
     var copy = value
     return withUnsafePointer(to: &copy) { $0.withMemoryRebound(to: CChar.self, capacity: MemoryLayout<T>.size) { String(cString: $0) } }
 }
+/// True when the NUL-terminated C array holds exactly `string`'s UTF-8 bytes; then decoding it would yield those same bytes.
+func cStringHasBytes<T>(_ value: inout T, of string: String) -> Bool {
+    withUnsafeBytes(of: &value) { raw in
+        guard let length = raw.firstIndex(of: 0), string.utf8.count == length else { return false }
+        return string.utf8.elementsEqual(UnsafeRawBufferPointer(rebasing: raw[..<length]))
+    }
+}
 
 public enum ProjectAttribution {
     public static let markers = [".git", "Package.swift", "package.json", "pyproject.toml", "Cargo.toml", "go.mod"]
@@ -123,6 +130,9 @@ public actor Sampler {
         var nextMetadata: [ProcessIdentity: Metadata] = [:]
         var nextCounters: [ProcessIdentity: Counter] = [:]
         var nextSeen: [ProcessIdentity: Date] = [:]
+        let expected = min(Int(count), pids.count)
+        processes.reserveCapacity(expected); nextCounters.reserveCapacity(expected); nextSeen.reserveCapacity(expected)
+        if policy != nil { nextMetadata.reserveCapacity(expected) }
         var ports = [AmidPort](repeating: AmidPort(), count: 256)
         profile?.begin(.processLoop)
         for pid in pids.prefix(min(Int(count), pids.count)) where pid > 0 {
@@ -134,10 +144,12 @@ public actor Sampler {
                 profile?.endFine(.processOS)
                 guard counterStatus == 1 else { inaccessible += 1; continue }
                 let identity = ProcessIdentity(bootID: bootID, pid: pid, uid: counters.uid, startSeconds: counters.seconds, startMicroseconds: counters.micros)
-                let name = cString(counters.name)
+                let cachedMetadata = metadata[identity]
+                // Byte-identical kernel name: reuse the cached String instead of decoding a new one.
+                let name = cachedMetadata.flatMap { cStringHasBytes(&counters.name, of: $0.name) ? $0.name : nil } ?? cString(counters.name)
                 let seen = firstSeen[identity] ?? date
                 // A changed name suggests exec; new, young and stale processes also get a full metadata read.
-                if let cached = metadata[identity], cached.name == name, start - cached.refreshed < policy.metadataRefresh,
+                if let cached = cachedMetadata, cached.name == name, start - cached.refreshed < policy.metadataRefresh,
                    date.timeIntervalSince1970 - Double(counters.seconds) >= policy.youngProcessAge {
                     var cpu: Double?
                     if counters.cpu_known == 1 {
@@ -167,8 +179,11 @@ public actor Sampler {
             let observedCWD = raw.cwd_status == 1 ? cString(raw.cwd) : ""
             let cwd = observedCWD.isEmpty ? nil : observedCWD
             profile?.endFine(.decoding)
-            let app = Self.application(executable: executable, identity: identity, name: name)
-            let runtime = profile == nil ? nil : Self.runtime(executable)
+            // Both labels are pure functions of executable, identity and name: reuse them when a refresh finds the same bytes.
+            let app: (String, String, String), runtime: String?
+            if let cached = metadata[identity], ProcessStringStorage.sameBytes(cached.executable, executable), ProcessStringStorage.sameBytes(cached.name, name) {
+                app = cached.application; runtime = cached.runtime
+            } else { app = Self.application(executable: executable, identity: identity, name: name); runtime = Self.runtime(executable) }
             profile?.endFine(.application)
             var project: String?
             if let cwd {
@@ -193,9 +208,9 @@ public actor Sampler {
                 // First reads are backdated by a per-process fraction so cached processes do not all refresh together.
                 let refreshed = metadata[identity] == nil ? start - Self.refreshStagger(pid: pid, interval: policy.metadataRefresh) : start
                 nextMetadata[identity] = Metadata(name: name, executable: executable, workingDirectory: cwd, project: project, application: app,
-                                                  runtime: Self.runtime(executable), endpoints: endpoints, portAvailability: portAvailability, refreshed: refreshed)
+                                                  runtime: runtime, endpoints: endpoints, portAvailability: portAvailability, refreshed: refreshed)
             }
-            processes.append(ProcessSample(identity: identity, parentPID: raw.parent, executable: executable, name: name, runtime: profile == nil ? Self.runtime(executable) : runtime, cpuPercent: cpu, memoryBytes: raw.memory_method == 0 ? nil : raw.memory, memoryMethod: raw.memory_method == 1 ? .footprint : raw.memory_method == 2 ? .rss : .unavailable, workingDirectory: cwd, projectPath: project, applicationID: app.0, applicationName: app.1, groupingReason: app.2, endpoints: endpoints, portAvailability: portAvailability, observedSince: seen))
+            processes.append(ProcessSample(identity: identity, parentPID: raw.parent, executable: executable, name: name, runtime: runtime, cpuPercent: cpu, memoryBytes: raw.memory_method == 0 ? nil : raw.memory, memoryMethod: raw.memory_method == 1 ? .footprint : raw.memory_method == 2 ? .rss : .unavailable, workingDirectory: cwd, projectPath: project, applicationID: app.0, applicationName: app.1, groupingReason: app.2, endpoints: endpoints, portAvailability: portAvailability, observedSince: seen))
             profile?.endFine(.construction)
         }
         profile?.end(.processLoop)

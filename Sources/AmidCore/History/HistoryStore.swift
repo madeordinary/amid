@@ -50,6 +50,8 @@ public actor HistoryStore {
     private var dirtySegments = Set<String>()
     private var excludedAlertIDs = Set<String>()
     private var lastAlertWrite: Date?
+    /// Wall-clock minute of the last full retention pass.
+    private var enforcedMinute: Double?
     public init(directory: URL, keyProvider: any HistoryKeyProvider = KeychainHistoryKeyProvider(), maxBytes: Int = 250 * 1024 * 1024) { self.directory = directory; self.keyProvider = keyProvider; self.maxBytes = max(1024,maxBytes); self.commitObserver = { _ in }; self.memoryObserver = nil; self.loadReferenceDate = nil }
     init(directory: URL, keyProvider: any HistoryKeyProvider, maxBytes: Int = 250 * 1024 * 1024, commitObserver: @escaping @Sendable (HistoryCommitStage) throws -> Void, memoryObserver: (@Sendable (HistoryMemoryStage, Int, Int) -> Void)? = nil, loadReferenceDate: Date? = nil) { self.directory = directory; self.keyProvider = keyProvider; self.maxBytes = max(1024,maxBytes); self.commitObserver = commitObserver; self.memoryObserver = memoryObserver; self.loadReferenceDate = loadReferenceDate }
     private var file: URL { directory.appendingPathComponent("history.aesgcm") }
@@ -249,12 +251,23 @@ public actor HistoryStore {
     }
     private func isExcludedEntity(_ id: String) -> Bool { excludedAlertIDs.contains(id) || excludedAlertIDs.contains { id.hasPrefix($0 + ":") } }
     /// Opt-in own-current-thread timing around the unchanged synchronous ingestion path.
-    public func profiledIngest(_ snapshot: Snapshot) -> OwnCurrentThreadMeasurement.Report {
+    public func profiledIngest(_ snapshot: Snapshot, applications: [ResourceGroup]? = nil, projects: [ResourceGroup]? = nil) -> OwnCurrentThreadMeasurement.Report {
         let measurement = OwnCurrentThreadMeasurement()
-        ingest(snapshot)
+        ingest(snapshot, applications: applications, projects: projects)
         return measurement.report()
     }
-    public func ingest(_ snapshot: Snapshot) {
+    /// Same totals as ResourceGroup.cpuPercent/memoryBytes/partial and the measured memory-method set, in one pass.
+    private static func summary(_ group: ResourceGroup) -> (cpu: Double?, memory: Double?, partial: Bool, methods: Set<MemoryMethod>) {
+        var cpu = 0.0, cpuKnown = false, memory: UInt64 = 0, memoryKnown = false, partial = false, methods = Set<MemoryMethod>()
+        for process in group.processes {
+            if let value = process.cpuPercent { cpu += value; cpuKnown = true } else { partial = true }
+            if let value = process.memoryBytes { memory += value; memoryKnown = true; methods.insert(process.memoryMethod) } else { partial = true }
+        }
+        return (cpuKnown ? cpu : nil, memoryKnown ? Double(memory) : nil, partial, methods)
+    }
+    /// `applications`/`projects` may carry ResourceGroup.applications/projects already computed for this same snapshot.
+    /// They are used only when nothing is excluded, because exclusions remove processes before grouping.
+    public func ingest(_ snapshot: Snapshot, applications: [ResourceGroup]? = nil, projects: [ResourceGroup]? = nil) {
         guard settings.retention != nil else { return }
         guard recent.last.map({snapshot.timestamp > $0.timestamp}) ?? true else { return }
         excludedAlertIDs = excludedEntities(in:snapshot)
@@ -277,16 +290,24 @@ public actor HistoryStore {
             } catch { unavailable(); return }
         }
         var groups: [(String,String,Double?,Double?,Bool,Set<MemoryMethod>)] = [("system","System",snapshot.system.cpuPercent,snapshot.system.memory.active.map { Double($0) },snapshot.availability != .available,[])]
-        let permitted = snapshot.processes.filter { !settings.excludedApplications.contains($0.applicationID) && !($0.projectPath.map { settings.excludedProjects.contains($0) } ?? false) }
-        var filtered = snapshot; filtered.processes = permitted
-        for group in ResourceGroup.applications(filtered, sortedByMemory: false) { groups.append(("app:" + group.id,group.name,group.cpuPercent,group.memoryBytes.map { Double($0) },group.partial,Set(group.processes.filter { $0.memoryBytes != nil }.map(\.memoryMethod)))) }
-        for group in ResourceGroup.projects(filtered, sortedByMemory: false) { groups.append(("project:" + group.id,group.name,group.cpuPercent,group.memoryBytes.map { Double($0) },group.partial,Set(group.processes.filter { $0.memoryBytes != nil }.map(\.memoryMethod)))) }
+        let applicationGroups: [ResourceGroup], projectGroups: [ResourceGroup]
+        if settings.excludedApplications.isEmpty, settings.excludedProjects.isEmpty, let applications, let projects { applicationGroups = applications; projectGroups = projects }
+        else {
+            let permitted = snapshot.processes.filter { !settings.excludedApplications.contains($0.applicationID) && !($0.projectPath.map { settings.excludedProjects.contains($0) } ?? false) }
+            var filtered = snapshot; filtered.processes = permitted
+            applicationGroups = ResourceGroup.applications(filtered, sortedByMemory: false); projectGroups = ResourceGroup.projects(filtered, sortedByMemory: false)
+        }
+        groups.reserveCapacity(1 + applicationGroups.count + projectGroups.count)
+        for group in applicationGroups { let total = Self.summary(group); groups.append(("app:" + group.id,group.name,total.cpu,total.memory,total.partial,total.methods)) }
+        for group in projectGroups { let total = Self.summary(group); groups.append(("project:" + group.id,group.name,total.cpu,total.memory,total.partial,total.methods)) }
+        // Every row in this minute shares the start, so the id suffix and the segment (== logical) are computed once.
+        let idSuffix = ":\(start.timeIntervalSince1970):60.0"
+        dirtySegments.insert(logical)
         for (id,name,cpu,memory,partial,methods) in groups {
             let index: Int
-            let aggregateID = "\(id):\(start.timeIntervalSince1970):60.0"
+            let aggregateID = id + idSuffix
             if let existing = aggregateIndex[aggregateID] { index = existing }
-            else { aggregates.append(HistoryAggregate(entityID:id,name:settings.aliases[id] ?? settings.aliases[String(id.dropFirst(id.hasPrefix("app:") ? 4 : 8))] ?? name,start:start,resolution:60)); index = aggregates.count - 1; aggregateIndex[aggregates[index].id] = index }
-            dirtySegments.insert(segmentName(aggregates[index]))
+            else { aggregates.append(HistoryAggregate(entityID:id,name:settings.aliases[id] ?? settings.aliases[String(id.dropFirst(id.hasPrefix("app:") ? 4 : 8))] ?? name,start:start,resolution:60)); index = aggregates.count - 1; aggregateIndex[aggregateID] = index }
             if id == "system", continuous {
                 if snapshot.system.loadAverage.count >= 3 { aggregates[index].load1.add(snapshot.system.loadAverage[0]); aggregates[index].load5.add(snapshot.system.loadAverage[1]); aggregates[index].load15.add(snapshot.system.loadAverage[2]) }
                 aggregates[index].swap.add(snapshot.system.memory.swapUsed.map { Double($0) }); aggregates[index].pressureStates.insert(snapshot.system.memory.pressure)
@@ -367,7 +388,23 @@ public actor HistoryStore {
         return result
     }
     public func recordAction(_ record: ActionRecord) { guard !settings.paused, !excludedAlertIDs.contains(record.targetID), !settings.excludedApplications.contains(record.targetID), !settings.excludedProjects.contains(record.targetID) else { return }; actions.append(record); enforce(now:record.timestamp); if settings.retention != .off && settings.retention != nil && !settings.paused { save() } }
-    public func recordAlerts(_ values: [AlertEvent]) { guard !settings.paused, !values.isEmpty else { return }; let isImportant = values.contains { $0.notificationEligible || $0.recoveredAt != nil }; for value in values where !settings.excludedApplications.contains(value.entityID) && !excludedAlertIDs.contains(value.entityID) && !excludedAlertIDs.contains(where: { value.entityID.hasPrefix($0 + ":") }) { if let i = alerts.firstIndex(where: { $0.id == value.id }) { alerts[i] = value } else { alerts.append(value) } }; if let now = values.map(\.updatedAt).max() { enforce(now:now); if settings.retention != .off && settings.retention != nil && (isImportant || lastAlertWrite.map { now.timeIntervalSince($0) >= 60 } ?? true) { save(); lastAlertWrite = now } } }
+    public func recordAlerts(_ values: [AlertEvent]) { guard !settings.paused, !values.isEmpty else { return }; let isImportant = values.contains { $0.notificationEligible || $0.recoveredAt != nil }; for value in values where !settings.excludedApplications.contains(value.entityID) && !excludedAlertIDs.contains(value.entityID) && !excludedAlertIDs.contains(where: { value.entityID.hasPrefix($0 + ":") }) { if let i = alerts.firstIndex(where: { $0.id == value.id }) { alerts[i] = value } else { alerts.append(value) } }
+        if let now = values.map(\.updatedAt).max() {
+            let writes = settings.retention != .off && settings.retention != nil && (isImportant || lastAlertWrite.map { now.timeIntervalSince($0) >= 60 } ?? true)
+            // Bucket ends, the retention cutoff and the 24-hour rollup boundary are all minute-aligned, so a full pass made
+            // strictly inside a wall-clock minute already does all bucket work for that minute; later passes in it only expire records.
+            // The full pass always runs before a save and for Off/unset retention, where it is the RAM expiry.
+            if writes || settings.retention == .off || settings.retention == nil || enforcedMinute != floor(now.timeIntervalSince1970 / 60) { enforce(now:now) }
+            else { expireRecords(now:now) }
+            if writes { save(); lastAlertWrite = now }
+        }
+    }
+    /// The record-expiry part of enforce for retained modes.
+    private func expireRecords(now: Date) {
+        guard failure == nil, let retention = settings.retention, retention != .off else { return }
+        let cutoff = now.addingTimeInterval(-retention.seconds)
+        alerts.removeAll { $0.updatedAt < cutoff }; actions.removeAll { $0.timestamp < cutoff }
+    }
     /// Expires the RAM window even while collection is paused.
     @discardableResult public func expireRecent(now: Date = Date()) -> Bool {
         let oldCount = recent.count
@@ -408,6 +445,10 @@ public actor HistoryStore {
     }
     private func enforce(now: Date, using loadKey: SymmetricKey? = nil) {
         guard failure == nil else { return }
+        // Rollup eligibility (strict `<`) can still change after an exact minute boundary, so only a pass made strictly
+        // inside a minute marks it complete.
+        let minute = floor(now.timeIntervalSince1970 / 60)
+        enforcedMinute = now.timeIntervalSince1970 > minute * 60 ? minute : nil
         guard let retention = settings.retention, retention != .off else { catalog.removeAll(); aggregates.removeAll(); aggregateIndex.removeAll(); workingName = nil; workingCommittedIDs.removeAll(); tokens.removeAll(); entityRecords.removeAll(); nextToken = 0; clearQueryCache(); entityListCache = nil; alerts.removeAll { now.timeIntervalSince($0.updatedAt) > 900 }; actions.removeAll { now.timeIntervalSince($0.timestamp) > 900 }; return }
         let cutoff = now.addingTimeInterval(-retention.seconds)
         alerts.removeAll { $0.updatedAt < cutoff }; actions.removeAll { $0.timestamp < cutoff }
@@ -502,10 +543,12 @@ public actor HistoryStore {
         }
         var manifest = try encodedManifest()
         var size = next.values.reduce(0) { $0 + $1.bytes }
-        let oldest = next.keys.sorted { next[$0]!.first < next[$1]!.first }
+        // Eviction order is needed only over the cap; `next` is unchanged until the first eviction.
+        var oldest: [String] = []
         var oldestIndex = 0
         while manifest.count + size > maxBytes {
             shortened = true
+            if oldestIndex == 0 && oldest.isEmpty { oldest = next.keys.sorted { next[$0]!.first < next[$1]!.first } }
             if oldestIndex < oldest.count { let removed = next.removeValue(forKey:oldest[oldestIndex])!; size -= removed.bytes; oldestIndex += 1 }
             else if !alerts.isEmpty { alerts.removeFirst() }
             else if !actions.isEmpty { actions.removeFirst() }
@@ -519,7 +562,8 @@ public actor HistoryStore {
         try synchronizeDirectory()
         try commitObserver(.manifestDurable)
         let activePaths = Set(next.values.map(\.path))
-        for url in try FileManager.default.contentsOfDirectory(at:directory,includingPropertiesForKeys:nil) where (url.lastPathComponent.hasPrefix("bucket-") && !activePaths.contains(url.lastPathComponent)) || url.lastPathComponent.hasPrefix(".cipher-") { try FileManager.default.removeItem(at:url) }
+        // Same immediate-children set (hidden entries included) as the URL listing, without building a URL per file.
+        for name in try FileManager.default.contentsOfDirectory(atPath:directory.path) where (name.hasPrefix("bucket-") && !activePaths.contains(name)) || name.hasPrefix(".cipher-") { try FileManager.default.removeItem(at:directory.appendingPathComponent(name)) }
         try synchronizeDirectory()
         memoryObserver?(.written, aggregateCount, stagedWrites)
         if catalog.keys.contains(where:{next[$0] == nil}) { revision &+= 1; entityListCache = nil }

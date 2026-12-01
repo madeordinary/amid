@@ -22,6 +22,49 @@ final class AlertTests: XCTestCase, @unchecked Sendable {
         for t in stride(from:0.0,through:55,by:5) { _ = await missing.evaluate(snapshot(t,pressure:.warning)) }
         _ = await missing.evaluate(snapshot(60,pressure:.unknown)); result = await missing.evaluate(snapshot(65,pressure:.warning)); XCTAssertTrue(result.isEmpty)
     }
+    private func groupSnapshot(_ seconds: Double, includeA: Bool = true) -> Snapshot {
+        var system = SystemSnapshot(); system.logicalCPUCount = 8; system.memory.pressure = .normal; system.memory.swapUsed = 0
+        func p(_ pid: Int32, _ app: String, cpu: Double?, memory: UInt64?, method: MemoryMethod) -> ProcessSample {
+            ProcessSample(identity:.init(bootID:"boot",pid:pid,uid:501,startSeconds:1,startMicroseconds:0),executable:"/\(app)",name:app,cpuPercent:cpu,memoryBytes:memory,memoryMethod:method,applicationID:app,applicationName:app,groupingReason:"test")
+        }
+        var processes = [p(2, "b", cpu: 300, memory: 10, method: .footprint), p(3, "b", cpu: nil, memory: 20, method: .footprint),
+                         p(4, "c", cpu: 1, memory: 30, method: .footprint), p(5, "c", cpu: 1, memory: 40, method: .rss),
+                         p(6, "d", cpu: 1, memory: 50, method: .footprint), p(7, "d", cpu: 1, memory: nil, method: .rss)]
+        if includeA { processes += [p(1, "a", cpu: 150, memory: 4 * 1073741824 + UInt64(seconds) * 4_000_000, method: .footprint), p(8, "a", cpu: 100, memory: 100, method: .footprint)] }
+        return Snapshot(timestamp:Date(timeIntervalSince1970:seconds),system:system,processes:processes,cadence:5,availability:.available)
+    }
+    func testGroupTotalsKeepPartialAndMethodSemantics() {
+        let groups = Dictionary(uniqueKeysWithValues: ResourceGroup.applications(groupSnapshot(0)).map { ($0.id, $0) })
+        XCTAssertEqual(groups["a"]?.cpuPercent, 250); XCTAssertEqual(groups["b"]?.cpuPercent, 300); XCTAssertEqual(groups["b"]?.partial, true)
+        XCTAssertEqual(groups["c"]?.memoryMethod, .mixed); XCTAssertEqual(groups["c"]?.memoryBytes, 70)
+        // A process without memory does not contribute its method.
+        XCTAssertEqual(groups["d"]?.memoryMethod, .footprint); XCTAssertEqual(groups["d"]?.memoryBytes, 50)
+        XCTAssertNil(ResourceGroup(id: "e", name: "e", processes: []).cpuPercent); XCTAssertEqual(ResourceGroup(id: "e", name: "e", processes: []).memoryMethod, .unavailable)
+    }
+    func testPrecomputedApplicationsMatchInternalGroupingForMultiProcessGroups() async {
+        let shared = AlertEngine(), grouped = AlertEngine()
+        func key(_ e: AlertEvent) -> String { "\(e.category.rawValue)|\(e.entityID)|\(e.startedAt.timeIntervalSince1970)|\(e.updatedAt.timeIntervalSince1970)|\(e.recoveredAt?.timeIntervalSince1970 ?? -1)|\(e.detail)|\(e.observationSuspended)|\(e.notificationEligible)" }
+        var sawA = false
+        for t in stride(from: 0.0, through: 1900, by: 5) {
+            let s = groupSnapshot(t)
+            let a = await shared.evaluate(s, applications: ResourceGroup.applications(s)).map(key).sorted()
+            let b = await grouped.evaluate(s).map(key).sorted()
+            XCTAssertEqual(a, b, "t=\(t)")
+            sawA = sawA || a.contains { $0.hasPrefix("appCPU|a|") }
+        }
+        XCTAssertTrue(sawA)
+        let events = await shared.events(), reference = await grouped.events()
+        XCTAssertEqual(events.map(key).sorted(), reference.map(key).sorted())
+        XCTAssertTrue(events.contains { $0.category == .appMemoryGrowth && $0.entityID == "a" })
+        XCTAssertFalse(events.contains { $0.entityID == "b" || $0.entityID == "c" })
+    }
+    func testDisappearedApplicationSuspendsItsActiveEvent() async {
+        let engine = AlertEngine(settings:.init(enabledRules:[.appCPU]))
+        for t in stride(from: 0.0, through: 300, by: 5) { _ = await engine.evaluate(groupSnapshot(t)) }
+        var events = await engine.events(); XCTAssertEqual(events.first { $0.entityID == "a" }?.observationSuspended, false)
+        _ = await engine.evaluate(groupSnapshot(305, includeA: false))
+        events = await engine.events(); XCTAssertEqual(events.first { $0.entityID == "a" }?.observationSuspended, true)
+    }
     func testCPUTriggerRecoveryMissingDisableAndExclusion() async {
         let engine = AlertEngine(settings:.init(enabledRules:[.appCPU])); var result: [AlertEvent] = []
         for t in stride(from:0.0,through:300,by:5) { result = await engine.evaluate(snapshot(t)) }

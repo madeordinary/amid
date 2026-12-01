@@ -44,7 +44,17 @@ struct ProcessStringStorage: Sendable {
         }
         previous = next
     }
-    private func equalStorage(_ fresh: String, _ old: String) -> String { fresh.utf8.elementsEqual(old.utf8) ? old : fresh }
+    private func equalStorage(_ fresh: String, _ old: String) -> String { Self.sameBytes(fresh, old) ? old : fresh }
+    /// UTF-8 byte identity (not canonical String equality). Contiguous storage is compared by pointer, then memcmp.
+    static func sameBytes(_ a: String, _ b: String) -> Bool {
+        let contiguous = a.utf8.withContiguousStorageIfAvailable { x in
+            b.utf8.withContiguousStorageIfAvailable { y in
+                x.count == y.count && (x.count == 0 || x.baseAddress == y.baseAddress || memcmp(x.baseAddress!, y.baseAddress!, x.count) == 0)
+            }
+        }
+        if let contiguous, let result = contiguous { return result }
+        return a.utf8.elementsEqual(b.utf8)
+    }
     private func equalStorage(_ fresh: String?, _ old: String?) -> String? {
         guard let freshValue = fresh, let oldValue = old else { return fresh }
         return equalStorage(freshValue, oldValue)
