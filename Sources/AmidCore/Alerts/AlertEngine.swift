@@ -116,7 +116,9 @@ public actor AlertEngine {
                 else {
                     let eligible = category != .lowActivityServer && (lastNotification[key].map { now.timeIntervalSince($0) >= 3600 } ?? true)
                     if eligible { lastNotification[key] = now }
-                    var event = AlertEvent(id:UUID(),category:category,entityID:entity,title:category.title,detail:detail(),startedAt:opened,updatedAt:now,recoveredAt:nil,notificationEligible:eligible)
+                    // Averaged rules count evidence only from the clipped window start; the others include the opening point.
+                    let evidenceStart = category == .appCPU || category == .lowActivityServer ? max(opened, now.addingTimeInterval(-duration)) : opened
+                    var event = AlertEvent(id:UUID(),category:category,entityID:entity,title:category.title,detail:detail(),startedAt:evidenceStart,updatedAt:now,recoveredAt:nil,notificationEligible:eligible)
                     event.lastNotificationAt = eligible ? now : lastNotification[key]
                     event.entityName = name
                     retained.append(event); updates.append(event); openKeys.insert(key)

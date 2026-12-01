@@ -225,7 +225,12 @@ final class AppModel {
         settingsLoading = true
         // Observe sleep, lock and session changes before any await, so a lock during loading is never missed.
         installLifecycleObservers()
-        if let session = CGSessionCopyCurrentDictionary() as? [String: Any], session[kCGSessionOnConsoleKey as String] as? Bool == false { sessionInactive = true }
+        // Launching into a locked or switched-out session must not sample until macOS reports unlock or return.
+        // "CGSSessionScreenIsLocked" is read from the public session dictionary; when absent the screen is unlocked.
+        if let session = CGSessionCopyCurrentDictionary() as? [String: Any] {
+            if session[kCGSessionOnConsoleKey as String] as? Bool == false { sessionInactive = true }
+            if session["CGSSessionScreenIsLocked"] as? Bool == true { screenLocked = true }
+        }
         let directory: URL
         if case .invalid = seedRequest { failVerificationStartup(); return }
         if case let .configured(source, hash) = seedRequest {
@@ -248,12 +253,14 @@ final class AppModel {
             store = HistoryStore(directory: directory)
         }
         if verificationSeedEvidence == nil { await store?.load() }
+        guard !quitting else { return }
         await importSavedSettings()
         // A quit that began while loading must not install anything that samples.
         guard !quitting else { return }
         showOnboarding = settings.retention == nil
         await configureAlerts()
         await alerts.restore(events: alertEvents)
+        guard !quitting else { return }
         if isPerformanceVerification,
            let index = CommandLine.arguments.firstIndex(of: "--benchmark-retention"),
            CommandLine.arguments.indices.contains(index + 1),
@@ -261,9 +268,9 @@ final class AppModel {
             // Explicit test-run choice; never inferred for a normal launch.
             await acceptHistory(choice)
         }
-        if settings.retention != nil { startRequestedBenchmark() }
-        // A quit that began during startup must not leave a sampling loop behind.
+        // A quit that began during startup must not leave a benchmark or sampling loop behind.
         guard !quitting else { return }
+        if settings.retention != nil { startRequestedBenchmark() }
         loop = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { break }

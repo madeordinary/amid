@@ -43,10 +43,12 @@ final class ExclusionMigrationTests: XCTestCase {
         let child = "bundle:" + root + "/Contents/Resources/RuntimeRoot/Applications/News.app"
         let daemon = "executable:" + root + "/Contents/Resources/RuntimeRoot/usr/libexec/locationd"
         let migrated = ExclusionMigration.applications([child, daemon, "bundle:/Applications/Safari.app", "executable:/usr/libexec/trustd"])
-        XCTAssertTrue(migrated.contains("simruntime:iOS 27.2.simruntime"), "The new group ID is excluded")
-        XCTAssertTrue(migrated.contains(child) && migrated.contains(daemon), "Saved IDs are kept")
-        XCTAssertTrue(migrated.contains("bundle:/Applications/Safari.app"))
-        XCTAssertEqual(migrated.count, 5)
+        XCTAssertEqual(migrated, ["simruntime:iOS 27.2.simruntime", "bundle:/Applications/Safari.app", "executable:/usr/libexec/trustd"],
+                       "Legacy runtime IDs are replaced, so including the runtime later is not undone on relaunch")
+        XCTAssertEqual(ExclusionMigration.applications(["bundle:" + root]), ["simruntime:iOS 27.2.simruntime"], "The runtime's own path ID migrates too")
+        // Include again, relaunch: nothing re-excludes it.
+        var settings = migrated; settings.remove("simruntime:iOS 27.2.simruntime")
+        XCTAssertEqual(ExclusionMigration.applications(settings), settings)
         XCTAssertEqual(ExclusionMigration.applications(["simruntime:iOS 27.2.simruntime"]), ["simruntime:iOS 27.2.simruntime"], "Already migrated")
         // The new ID really is what the sampler assigns to that child process.
         let identity = ProcessIdentity(bootID: "b", pid: 7, uid: 501, startSeconds: 1, startMicroseconds: 0)

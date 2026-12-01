@@ -14,9 +14,9 @@ typedef struct { char name[64]; uint64_t received,sent; } AmidInterface;
 int amid_pids(int32_t *pids,int capacity);
 int amid_process(int32_t pid,AmidProcess *out);
 int amid_counters(int32_t pid,AmidCounters *out);
-// As amid_counters, but skips the closing identity re-read when this pid's start time equals the expected one and
-// rusage reports the expected start_abstime (both recorded from an earlier fully verified read of the same process).
-int amid_counters_expect(int32_t pid,uint64_t expected_seconds,uint64_t expected_micros,uint64_t expected_abstime,AmidCounters *out);
+// As amid_counters, but skips the closing identity re-read when this pid's start time and UID equal the expected ones and
+// rusage reports the expected start_abstime (all recorded from an earlier fully verified, accepted read of the same process).
+int amid_counters_expect(int32_t pid,uint32_t expected_uid,uint64_t expected_seconds,uint64_t expected_micros,uint64_t expected_abstime,AmidCounters *out);
 // Executable path and working directory for an identity already read by amid_counters; rejects a changed identity.
 int amid_metadata(int32_t pid,uint32_t uid,uint64_t seconds,uint64_t micros,AmidProcess *out);
 int amid_identity_matches(int32_t pid,uint32_t uid,uint64_t seconds,uint64_t micros);

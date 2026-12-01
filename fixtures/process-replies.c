@@ -43,19 +43,26 @@ static void expect(const char *name, int condition) { cases++; if(!condition) { 
 int main(void) {
  AmidCounters c;
  script(2,100,100,501); rusage_abstime=9000;
- expect("matching start and Mach start skips the identity re-read",amid_counters_expect(42,100,7,9000,&c)==1&&bsd_calls==1&&c.start_abstime==9000);
+ expect("matching start, UID and Mach start skip the identity re-read",amid_counters_expect(42,501,100,7,9000,&c)==1&&bsd_calls==1&&c.start_abstime==9000);
+ script(2,100,100,0); bsd_uid[0]=0; rusage_abstime=9000;
+ expect("a changed UID with unchanged start times is re-read",amid_counters_expect(42,501,100,7,9000,&c)==1&&bsd_calls==2&&c.uid==0);
+ script(2,100,100,0); rusage_abstime=9000;
+ /* Both start times prove the same process; its counters carry the UID observed at the identity read. */
+ expect("a UID change after the identity read keeps the same process and the read UID",amid_counters_expect(42,501,100,7,9000,&c)==1&&bsd_calls==1&&c.uid==501);
+ script(2,100,100,0); rusage_abstime=9000;
+ expect("the full read still rejects a UID change between its reads",amid_counters(42,&c)==3&&bsd_calls==2);
  script(2,100,200,501); rusage_abstime=9999;
- expect("a replacement between reads reports its own Mach start and is rejected",amid_counters_expect(42,100,7,9000,&c)==3&&bsd_calls==2);
+ expect("a replacement between reads reports its own Mach start and is rejected",amid_counters_expect(42,501,100,7,9000,&c)==3&&bsd_calls==2);
  script(2,150,150,501); rusage_abstime=9000;
- expect("a new start time at this pid is re-read as before",amid_counters_expect(42,100,7,9000,&c)==1&&bsd_calls==2&&c.seconds==150);
+ expect("a new start time at this pid is re-read as before",amid_counters_expect(42,501,100,7,9000,&c)==1&&bsd_calls==2&&c.seconds==150);
  script(2,100,100,501); rusage_abstime=9000;
- expect("no expectation always re-reads identity",amid_counters_expect(42,0,0,0,&c)==1&&bsd_calls==2);
+ expect("no expectation always re-reads identity",amid_counters_expect(42,0,0,0,0,&c)==1&&bsd_calls==2);
  script(2,100,100,501); rusage_abstime=9000;
  expect("amid_counters keeps the full re-read",amid_counters(42,&c)==1&&bsd_calls==2&&c.start_abstime==9000);
  script(2,100,100,501); rusage_fail=1;
- expect("without rusage there is no Mach start; identity is re-read",amid_counters_expect(42,100,7,9000,&c)==1&&bsd_calls==2&&c.start_abstime==0);
+ expect("without rusage there is no Mach start; identity is re-read",amid_counters_expect(42,501,100,7,9000,&c)==1&&bsd_calls==2&&c.start_abstime==0);
  script(2,100,300,501); rusage_abstime=9000; bsd_micros[0]=8;
- expect("a different start microsecond is not the expected process",amid_counters_expect(42,100,7,9000,&c)==3&&bsd_calls==2);
+ expect("a different start microsecond is not the expected process",amid_counters_expect(42,501,100,7,9000,&c)==3&&bsd_calls==2);
  AmidProcess p; memset(&p,0,sizeof(p));
  script(1,100,100,501);
  expect("metadata for the same identity is accepted",amid_metadata(42,501,100,7,&p)==1&&path_calls==1&&vnode_calls==1&&strcmp(p.executable,"/bin/fixture")==0&&p.cwd_status==1&&rusage_calls==0);

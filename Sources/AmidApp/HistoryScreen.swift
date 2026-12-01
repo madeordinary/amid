@@ -104,15 +104,30 @@ struct HistoryScreen: View {
                                         .help("Interrupted time is recorded at the next observation and may span earlier buckets. Empty periods remain gaps.")
                                 }.width(110)
                                 TableColumn("Memory method") { p in Text(p.entityID == "system" ? "Active pages" : p.memoryMethods.isEmpty ? "Unknown" : p.memoryMethods.map(\.rawValue).sorted().joined(separator: " / ")).font(.caption) }.width(145)
-                                TableColumn("Pressure") { p in Text(p.entityID == "system" ? pressureList(p.pressureStates) : "—").font(.caption) }.width(110)
-                                TableColumn("Load · 1 / 5 / 15 min") { p in Text([p.load1.average, p.load5.average, p.load15.average].map { $0.map { $0.formatted(.number.precision(.fractionLength(2))) } ?? "—" }.joined(separator: " / ")) }.width(150)
-                                TableColumn("Samples") { p in Text(String(p.samples)) }.width(65)
+                                // A column block holds at most ten columns; the System-only readings are grouped.
+                                Group {
+                                    TableColumn("Swap avg / max") { p in Text(swapText(p)).font(.caption.monospacedDigit()) }.width(140)
+                                    TableColumn("Pressure") { p in Text(p.entityID == "system" ? pressureList(p.pressureStates) : "—").font(.caption) }.width(110)
+                                    TableColumn("Load · 1 / 5 / 15 min") { p in Text(loadText(p)) }.width(150)
+                                    TableColumn("Samples") { p in Text(String(p.samples)) }.width(65)
+                                }
                             }.frame(minHeight: 220)
                         }
                     }
                 }
             }
         }.padding(24)
+    }
+    private func loadText(_ point: HistoryAggregate) -> String {
+        [point.load1.average, point.load5.average, point.load15.average]
+            .map { value -> String in value.map { $0.formatted(.number.precision(.fractionLength(2))) } ?? "—" }
+            .joined(separator: " / ")
+    }
+    private func swapText(_ point: HistoryAggregate) -> String {
+        guard point.entityID == "system" else { return "—" }
+        let average: UInt64? = point.swap.average.map { UInt64(max(0, $0)) }
+        let maximum: UInt64? = point.swap.maximum.map { UInt64(max(0, $0)) }
+        return bytes(average) + " / " + bytes(maximum)
     }
     private func worstPressure(_ states: Set<Pressure>) -> String {
         states.contains(.critical) ? localized("Critical") : states.contains(.warning) ? localized("Warning") : states.contains(.normal) ? localized("Normal") : localized("Not reported")

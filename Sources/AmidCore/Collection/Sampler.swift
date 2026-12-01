@@ -72,7 +72,7 @@ public actor Sampler {
     }
     private struct Counter { var value: UInt64; var time: Double }
     /// A start time and Mach start recorded from a fully verified read, used to skip the next identity re-read.
-    private struct VerifiedStart { var seconds: UInt64; var micros: UInt64; var abstime: UInt64 }
+    private struct VerifiedStart { var uid: UInt32; var seconds: UInt64; var micros: UInt64; var abstime: UInt64 }
     private struct Metadata {
         var name: String; var executable: String; var workingDirectory: String?; var project: String?
         var application: (String, String, String); var runtime: String?
@@ -149,13 +149,15 @@ public actor Sampler {
             profile?.beginIteration()
             defer { profile?.endIteration() }
             var refreshCounters: AmidCounters?
+            var refreshVerified: VerifiedStart?
             if let policy {
                 var counters = AmidCounters()
                 let expectation = verifiedStarts[pid]
-                let counterStatus = amid_counters_expect(pid, expectation?.seconds ?? 0, expectation?.micros ?? 0, expectation?.abstime ?? 0, &counters)
+                let counterStatus = amid_counters_expect(pid, expectation?.uid ?? 0, expectation?.seconds ?? 0, expectation?.micros ?? 0, expectation?.abstime ?? 0, &counters)
                 profile?.endFine(.processOS)
                 guard counterStatus == 1 else { inaccessible += 1; continue }
-                if counters.start_abstime != 0 { nextVerified[pid] = VerifiedStart(seconds: counters.seconds, micros: counters.micros, abstime: counters.start_abstime) }
+                // Recorded only once this sample is accepted (cached here, or after the metadata and identity checks below).
+                let verified = counters.start_abstime != 0 ? VerifiedStart(uid: counters.uid, seconds: counters.seconds, micros: counters.micros, abstime: counters.start_abstime) : nil
                 let identity = ProcessIdentity(bootID: bootID, pid: pid, uid: counters.uid, startSeconds: counters.seconds, startMicroseconds: counters.micros)
                 let key = ProcessKey(identity)
                 let cachedMetadata = metadata[key]
@@ -173,11 +175,13 @@ public actor Sampler {
                     profile?.endFine(.decoding)
                     nextMetadata[key] = cached
                     nextSeen[key] = seen
+                    if let verified { nextVerified[pid] = verified }
                     processes.append(ProcessSample(identity: identity, parentPID: counters.parent, executable: cached.executable, name: name, runtime: cached.runtime, cpuPercent: cpu, memoryBytes: counters.memory_method == 0 ? nil : counters.memory, memoryMethod: counters.memory_method == 1 ? .footprint : counters.memory_method == 2 ? .rss : .unavailable, workingDirectory: cached.workingDirectory, projectPath: cached.project, applicationID: cached.application.0, applicationName: cached.application.1, groupingReason: cached.application.2, endpoints: cached.endpoints, portAvailability: cached.portAvailability, observedSince: seen))
                     profile?.endFine(.construction)
                     continue
                 }
                 refreshCounters = counters
+                refreshVerified = verified
             }
             var raw = AmidProcess()
             let processStatus: Int32
@@ -226,6 +230,7 @@ public actor Sampler {
             }).sorted { $0.id < $1.id }
             let seen = firstSeen[key] ?? date
             nextSeen[key] = seen
+            if let refreshVerified { nextVerified[pid] = refreshVerified }
             let portAvailability: Availability = portStatus == 1 ? .available : portStatus == 2 ? .denied : .unavailable
             if let policy {
                 // First reads are backdated by a per-process fraction so cached processes do not all refresh together.

@@ -52,8 +52,8 @@ int amid_process(int32_t pid,AmidProcess *out) {
  return 1;
 }
 // Counters only: identity, parent, name, CPU and memory; no path, working directory or sockets.
-int amid_counters(int32_t pid,AmidCounters *out) { return amid_counters_expect(pid,0,0,0,out); }
-int amid_counters_expect(int32_t pid,uint64_t expected_seconds,uint64_t expected_micros,uint64_t expected_abstime,AmidCounters *out) {
+int amid_counters(int32_t pid,AmidCounters *out) { return amid_counters_expect(pid,0,0,0,0,out); }
+int amid_counters_expect(int32_t pid,uint32_t expected_uid,uint64_t expected_seconds,uint64_t expected_micros,uint64_t expected_abstime,AmidCounters *out) {
  memset(out,0,sizeof(*out)); struct proc_bsdinfo b;
  if(proc_pidinfo(pid,PROC_PIDTBSDINFO,0,&b,sizeof(b))!=sizeof(b)) return errno==EPERM||errno==EACCES?2:3;
  out->pid=pid; out->parent=b.pbi_ppid; out->uid=b.pbi_uid; out->seconds=b.pbi_start_tvsec; out->micros=b.pbi_start_tvusec;
@@ -63,7 +63,8 @@ int amid_counters_expect(int32_t pid,uint64_t expected_seconds,uint64_t expected
  else { struct proc_taskinfo t; if(proc_pidinfo(pid,PROC_PIDTASKINFO,0,&t,sizeof(t))==sizeof(t)) { out->cpu_known=amid_cpu_nanoseconds(t.pti_total_user,t.pti_total_system,&out->cpu); out->memory=t.pti_resident_size; out->memory_method=2; } }
  // A replacement process at this pid would report its own, later start in rusage, so matching both the BSD start time and
  // the verified Mach start proves the counters came from the same process. Otherwise re-read identity as before.
- if(rusage_read&&expected_abstime!=0&&r.ri_proc_start_abstime==expected_abstime&&b.pbi_start_tvsec==expected_seconds&&b.pbi_start_tvusec==expected_micros) return 1;
+ // A UID change keeps both start times, so the UID must also be the verified one; otherwise re-read as before.
+ if(rusage_read&&expected_abstime!=0&&r.ri_proc_start_abstime==expected_abstime&&b.pbi_start_tvsec==expected_seconds&&b.pbi_start_tvusec==expected_micros&&b.pbi_uid==expected_uid) return 1;
  // Reject counters collected across PID reuse or exit.
  struct proc_bsdinfo check;
  if(proc_pidinfo(pid,PROC_PIDTBSDINFO,0,&check,sizeof(check))!=sizeof(check)||check.pbi_start_tvsec!=b.pbi_start_tvsec||check.pbi_start_tvusec!=b.pbi_start_tvusec||check.pbi_uid!=b.pbi_uid) return 3;

@@ -59,7 +59,7 @@ final class GUIBenchmarkTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let output = directory.appendingPathComponent("result.json")
-        let run = GUIBenchmarkSession(seconds: 0, output: output, retention: "week")
+        let run = GUIBenchmarkSession(seconds: 0, output: output, retention: "week", profileThreads: true)
         for _ in 0..<2 { run.observe(available: true, cadence: 5, processCount: 10) }
         run.begin(active: true)
         for _ in 0..<2 { run.observe(available: true, cadence: 5, processCount: 10) }

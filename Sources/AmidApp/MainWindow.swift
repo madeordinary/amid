@@ -62,10 +62,10 @@ struct MainWindow: View {
                     case .overview:
                         if model.shouldSuppressHiddenOverview { Color.clear }
                         else { OverviewScreen(model: model) }
-                    // A hidden window doesn't rebuild and sort live tables every sample; selection lives in the model.
-                    case .applications: if model.fullWindowVisible { GroupsScreen(model: model, projects: false) } else { Color.clear }
-                    case .projects: if model.fullWindowVisible { GroupsScreen(model: model, projects: true) } else { Color.clear }
-                    case .ports: if model.fullWindowVisible { PortsScreen(model: model) } else { Color.clear }
+                    // These stay mounted so search, sort and selection survive hiding; they skip row work while hidden.
+                    case .applications: GroupsScreen(model: model, projects: false)
+                    case .projects: GroupsScreen(model: model, projects: true)
+                    case .ports: PortsScreen(model: model)
                     case .history: HistoryScreen(model: model)
                     case .alerts: AlertsScreen(model: model)
                     case .settings: SettingsScreen(model: model)

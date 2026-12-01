@@ -258,16 +258,17 @@ extension ResourceGroup {
     public var kind: GroupKind { GroupKind.of(applicationID: id, runtime: processes.lazy.compactMap(\.runtime).first) }
 }
 
-/// Exclusions saved before Simulator runtimes became one group named an app or daemon inside the runtime
-/// (`bundle:/…/iOS 27.2.simruntime/…/News.app`, `executable:/…/iOS 27.2.simruntime/…/locationd`). Grouping now uses the
-/// runtime (`simruntime:iOS 27.2.simruntime`), so the exclusion widens to the whole runtime: privacy errs toward
-/// excluding more, never less. Other IDs are unchanged.
+/// Exclusions saved before Simulator runtimes became one group named the runtime by path or an app or daemon inside it
+/// (`bundle:/…/iOS 27.2.simruntime`, `bundle:/…/iOS 27.2.simruntime/…/News.app`, `executable:/…/iOS 27.2.simruntime/…/locationd`).
+/// Grouping now uses `simruntime:iOS 27.2.simruntime`, so each such ID is replaced by that runtime ID: the exclusion widens to
+/// the whole runtime (privacy errs toward excluding more), and no legacy ID is left to re-exclude it after the user
+/// includes it again. Other IDs are unchanged, so a second migration is a no-op.
 public enum ExclusionMigration {
     public static func applications(_ excluded: Set<String>) -> Set<String> {
         var result = excluded
         for id in excluded where id.hasPrefix("bundle:") || id.hasPrefix("executable:") {
-            let components = id.split(separator: "/")
-            guard let runtime = components.dropLast().first(where: { $0.hasSuffix(".simruntime") }) else { continue }
+            guard let runtime = id.split(separator: "/").first(where: { $0.hasSuffix(".simruntime") }) else { continue }
+            result.remove(id)
             result.insert("simruntime:" + runtime)
         }
         return result

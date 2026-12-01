@@ -96,6 +96,7 @@ final class AlertTests: XCTestCase, @unchecked Sendable {
         result = await engine.evaluate(snapshot(320,cpu:202))
         XCTAssertEqual(result.first?.category,.appCPU)
         XCTAssertTrue(result.first?.detail.contains("200.3%") == true, result.first?.detail ?? "no event")
+        XCTAssertEqual(result.first?.startedAt, Date(timeIntervalSince1970: 20), "The event starts where its clipped evidence starts")
     }
     func testEntityNamePersistsEncryptedAndLegacyEventsDecode() async throws {
         let engine = AlertEngine(settings:.init(enabledRules:[.appCPU])); var events: [AlertEvent] = []

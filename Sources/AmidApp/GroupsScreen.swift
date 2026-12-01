@@ -24,6 +24,8 @@ struct GroupsScreen: View {
     @State private var kindFilter: GroupKind?
     @State private var sortOrder = [KeyPathComparator(\GroupRow.cpuSort, order: .reverse)]
     private var rows: [GroupRow] {
+        // Hidden: no live rows, so the window isn't redrawn and re-sorted every sample. @State survives.
+        guard model.fullWindowVisible else { return [] }
         let source = projects ? model.projects : model.applications
         var result: [GroupRow] = []
         result.reserveCapacity(source.count)
@@ -50,7 +52,7 @@ struct GroupsScreen: View {
     }
     var body: some View {
         let rows = rows
-        let cores = model.snapshot.system.logicalCPUCount
+        let cores = ProcessInfo.processInfo.processorCount
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 TextField(projects ? "Search projects or ports" : "Search applications or processes", text: $search)
@@ -211,6 +213,7 @@ struct PortsScreen: View {
     @State private var selected: String?
     @State private var sortOrder = [KeyPathComparator(\PortRow.portSort)]
     private var rows: [PortRow] {
+        guard model.fullWindowVisible else { return [] }
         let query = search.trimmingCharacters(in: .whitespaces)
         var result: [PortRow] = []
         for process in model.snapshot.processes where !process.endpoints.isEmpty {
@@ -227,10 +230,11 @@ struct PortsScreen: View {
     }
     var body: some View {
         let rows = rows
-        let cores = model.snapshot.system.logicalCPUCount
+        let cores = ProcessInfo.processInfo.processorCount
+        let processes = model.fullWindowVisible ? model.snapshot.processes : []
         VStack(alignment: .leading, spacing: 14) {
             TextField("Search a port, process or project", text: $search).textFieldStyle(.roundedBorder)
-            Text("Amid reads local socket metadata only. It never connects to a service, inspects traffic or identifies a server by its port number. Socket metadata available for \(model.snapshot.processes.filter { $0.portAvailability == .available }.count) of \(model.snapshot.processes.count) observed processes.")
+            Text("Amid reads local socket metadata only. It never connects to a service, inspects traffic or identifies a server by its port number. Socket metadata available for \(processes.filter { $0.portAvailability == .available }.count) of \(processes.count) observed processes.")
                 .font(.caption).foregroundStyle(.secondary)
             if rows.isEmpty {
                 EmptyState(title: localized("No matching listeners observed"), detail: localized("Inaccessible socket ownership remains unknown. Containers and hidden owners are outside coverage."), symbol: "network.slash")

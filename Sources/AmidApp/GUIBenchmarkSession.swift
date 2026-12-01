@@ -100,7 +100,12 @@ final class GUIBenchmarkSession {
     private(set) var writeFailed = false
     private var finalized = false
 
-    init(seconds: Double, output: URL, retention: String, presentationMode: GUIBenchmarkEvidence.PresentationMode = .normal, historySeed: GUIBenchmarkEvidence.HistorySeed? = nil) {
+    /// Per-thread profiling is opt-in (`--profile-threads`): its snapshots and probes cost CPU and wakeups inside the
+    /// measured interval, so the ordinary overhead gate stays comparable with earlier runs.
+    private let profileThreads: Bool
+    init(seconds: Double, output: URL, retention: String, presentationMode: GUIBenchmarkEvidence.PresentationMode = .normal, historySeed: GUIBenchmarkEvidence.HistorySeed? = nil,
+         profileThreads: Bool = CommandLine.arguments.contains("--profile-threads")) {
+        self.profileThreads = profileThreads
         evidence = GUIBenchmarkEvidence(requestedSeconds: seconds)
         evidence.retention = retention
         evidence.presentationMode = presentationMode
@@ -112,7 +117,9 @@ final class GUIBenchmarkSession {
         evidence.begin(active: active)
         if evidence.phase == .measuring {
             started = .now; measurement = PerformanceMeasurement()
-            threadProfile = ThreadCPUSnapshot.capture().map { ThreadCPUProfile(mainThreadID: mainThreadID, begin: $0) }
+            if profileThreads {
+                threadProfile = ThreadCPUSnapshot.capture().map { ThreadCPUProfile(mainThreadID: mainThreadID, begin: $0) }
+            }
         }
         writeStatus()
     }
