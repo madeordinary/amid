@@ -4,7 +4,8 @@
 #define AMID_PATH 4096
 typedef struct { int32_t pid,parent; uint32_t uid; uint64_t seconds,micros,cpu,memory; int cpu_known,memory_method,cwd_status; char executable[AMID_PATH],name[256],cwd[AMID_PATH]; } AmidProcess;
 typedef struct { uint16_t port; int family; char address[64]; } AmidPort;
-typedef struct { int32_t pid,parent; uint32_t uid; uint64_t seconds,micros,cpu,memory; int cpu_known,memory_method; char name[256]; } AmidCounters;
+// start_abstime: the process's own start in Mach absolute time from rusage (0 when rusage was unavailable).
+typedef struct { int32_t pid,parent; uint32_t uid; uint64_t seconds,micros,cpu,memory,start_abstime; int cpu_known,memory_method; char name[256]; } AmidCounters;
 // pressure: kern.memorystatus_vm_pressure_level (1 normal, 2 warning, 4 critical); 0 when unreadable.
 // internal_bytes/purgeable/external: anonymous, purgeable and file-backed pages, for Activity Monitor-style "memory used";
 // valid only when app_memory_known (the reply reached internal_page_count).
@@ -13,6 +14,11 @@ typedef struct { char name[64]; uint64_t received,sent; } AmidInterface;
 int amid_pids(int32_t *pids,int capacity);
 int amid_process(int32_t pid,AmidProcess *out);
 int amid_counters(int32_t pid,AmidCounters *out);
+// As amid_counters, but skips the closing identity re-read when this pid's start time equals the expected one and
+// rusage reports the expected start_abstime (both recorded from an earlier fully verified read of the same process).
+int amid_counters_expect(int32_t pid,uint64_t expected_seconds,uint64_t expected_micros,uint64_t expected_abstime,AmidCounters *out);
+// Executable path and working directory for an identity already read by amid_counters; rejects a changed identity.
+int amid_metadata(int32_t pid,uint32_t uid,uint64_t seconds,uint64_t micros,AmidProcess *out);
 int amid_identity_matches(int32_t pid,uint32_t uid,uint64_t seconds,uint64_t micros);
 int amid_ports(int32_t pid,AmidPort *ports,int capacity,int *status);
 void amid_system(AmidSystem *out);

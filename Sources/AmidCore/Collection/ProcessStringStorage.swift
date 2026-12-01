@@ -1,5 +1,12 @@
 import Foundation
 
+/// A process identity without the boot ID, which is constant for a sampler's lifetime. Hashing four integers instead of
+/// a 36-character string keeps the per-process dictionaries cheap; keys never outlive a boot because the app restarts.
+struct ProcessKey: Hashable, Sendable {
+    let pid: Int32, uid: UInt32, seconds: UInt64, micros: UInt64
+    init(_ identity: ProcessIdentity) { pid = identity.pid; uid = identity.uid; seconds = identity.startSeconds; micros = identity.startMicroseconds }
+}
+
 /// Shares storage only after current values have been freshly collected and validated.
 /// Retains strings from one accepted sample, never cached measurements or process samples.
 struct ProcessStringStorage: Sendable {
@@ -20,14 +27,15 @@ struct ProcessStringStorage: Sendable {
             groupingReason = sample.groupingReason; endpointAddresses = sample.endpoints.map(\.address)
         }
     }
-    private var previous: [ProcessIdentity: Fields] = [:]
+    private var previous: [ProcessKey: Fields] = [:]
     var retainedIdentityCount: Int { previous.count }
     mutating func reset() { previous.removeAll() }
     mutating func reuseStorage(in samples: inout [ProcessSample]) {
-        var next: [ProcessIdentity: Fields] = [:]
+        var next: [ProcessKey: Fields] = [:]
         next.reserveCapacity(samples.count)
         for index in samples.indices {
-            if let old = previous[samples[index].identity] {
+            let key = ProcessKey(samples[index].identity)
+            if let old = previous[key] {
                 samples[index].executable = equalStorage(samples[index].executable, old.executable)
                 samples[index].name = equalStorage(samples[index].name, old.name)
                 samples[index].runtime = equalStorage(samples[index].runtime, old.runtime)
@@ -40,7 +48,7 @@ struct ProcessStringStorage: Sendable {
                     samples[index].endpoints[endpoint].address = equalStorage(samples[index].endpoints[endpoint].address, old.endpointAddresses[endpoint])
                 }
             }
-            next[samples[index].identity] = Fields(samples[index])
+            next[key] = Fields(samples[index])
         }
         previous = next
     }

@@ -71,21 +71,26 @@ public actor Sampler {
         case incremental(metadataRefresh: Double = 30, youngProcessAge: Double = 60, markerRefresh: Double = 60)
     }
     private struct Counter { var value: UInt64; var time: Double }
+    /// A start time and Mach start recorded from a fully verified read, used to skip the next identity re-read.
+    private struct VerifiedStart { var seconds: UInt64; var micros: UInt64; var abstime: UInt64 }
     private struct Metadata {
         var name: String; var executable: String; var workingDirectory: String?; var project: String?
         var application: (String, String, String); var runtime: String?
         var endpoints: [Endpoint]; var portAvailability: Availability; var refreshed: Double
     }
     private let mode: CollectionMode
-    private var metadata: [ProcessIdentity: Metadata] = [:]
+    private var metadata: [ProcessKey: Metadata] = [:]
     private var projectCache: (epoch: Double, byCWD: [String: String], markers: [String: Bool])?
-    private var processCounters: [ProcessIdentity: Counter] = [:]
+    private var processCounters: [ProcessKey: Counter] = [:]
+    private var verifiedStarts: [Int32: VerifiedStart] = [:]
+    /// Reused every sample instead of allocating and zeroing 256 KiB.
+    private var pidBuffer = [Int32](repeating: 0, count: 65536)
     private var interfaceCounters: [String: (UInt64, UInt64, Double)] = [:]
     private var systemCounter: AmidSystem?
     private var powerSampleTime: Double?
     private var cachedBattery: BatterySnapshot?
     private var cachedThermal = "Unknown"
-    private var firstSeen: [ProcessIdentity: Date] = [:]
+    private var firstSeen: [ProcessKey: Date] = [:]
     private var stringStorage = ProcessStringStorage()
     private var bootID: String?
     private var pressureObserver: MemoryPressureObserver?
@@ -99,7 +104,7 @@ public actor Sampler {
         bootID = result == 0 ? String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self) : "unavailable-\(UUID().uuidString)"
         pressureObserver = MemoryPressureObserver()
     }
-    public func resetBaselines() { pressureObserver?.reset(); stringStorage.reset(); processCounters.removeAll(); firstSeen.removeAll(); interfaceCounters.removeAll(); systemCounter = nil; powerSampleTime = nil; metadata.removeAll(); projectCache = nil }
+    public func resetBaselines() { pressureObserver?.reset(); stringStorage.reset(); processCounters.removeAll(); verifiedStarts.removeAll(); firstSeen.removeAll(); interfaceCounters.removeAll(); systemCounter = nil; powerSampleTime = nil; metadata.removeAll(); projectCache = nil }
     /// Verification-only synchronous own-current-thread attribution; sampling behavior is unchanged.
     public func profiledSample(cadence: Double = 5, projectBoundaries: [String] = []) -> (snapshot: Snapshot, measurement: OwnCurrentThreadMeasurement.Report, breakdown: SamplerProfile.Report) {
         let measurement = OwnCurrentThreadMeasurement()
@@ -116,8 +121,8 @@ public actor Sampler {
         let date = Date()
         initializeCollectionResources()
         guard let bootID else { profile?.end(.enumeration); stringStorage.reset(); return Snapshot(timestamp: date, cadence: cadence, expectedCadence: cadence, availability: .unavailable) }
-        var pids = [Int32](repeating: 0, count: 65536)
-        let count = amid_pids(&pids, Int32(pids.count))
+        let count = amid_pids(&pidBuffer, Int32(pidBuffer.count))
+        let pids = pidBuffer
         profile?.end(.enumeration)
         guard count >= 0 else { stringStorage.reset(); return Snapshot(timestamp: date, cadence: cadence, expectedCadence: cadence, availability: .denied, notes: ["Process enumeration unavailable"]) }
         var processes: [ProcessSample] = []
@@ -131,52 +136,66 @@ public actor Sampler {
             if let cache = projectCache, start - cache.epoch < markerRefresh { projectsByCWD = cache.byCWD; markerCache = cache.markers }
             else { projectCache = (start, [:], [:]) }
         }
-        var nextMetadata: [ProcessIdentity: Metadata] = [:]
-        var nextCounters: [ProcessIdentity: Counter] = [:]
-        var nextSeen: [ProcessIdentity: Date] = [:]
+        var nextMetadata: [ProcessKey: Metadata] = [:]
+        var nextCounters: [ProcessKey: Counter] = [:]
+        var nextSeen: [ProcessKey: Date] = [:]
+        var nextVerified: [Int32: VerifiedStart] = [:]
         let expected = min(Int(count), pids.count)
-        processes.reserveCapacity(expected); nextCounters.reserveCapacity(expected); nextSeen.reserveCapacity(expected)
+        processes.reserveCapacity(expected); nextCounters.reserveCapacity(expected); nextSeen.reserveCapacity(expected); nextVerified.reserveCapacity(expected)
         if policy != nil { nextMetadata.reserveCapacity(expected) }
         var ports = [AmidPort](repeating: AmidPort(), count: 256)
         profile?.begin(.processLoop)
         for pid in pids.prefix(min(Int(count), pids.count)) where pid > 0 {
             profile?.beginIteration()
             defer { profile?.endIteration() }
+            var refreshCounters: AmidCounters?
             if let policy {
                 var counters = AmidCounters()
-                let counterStatus = amid_counters(pid, &counters)
+                let expectation = verifiedStarts[pid]
+                let counterStatus = amid_counters_expect(pid, expectation?.seconds ?? 0, expectation?.micros ?? 0, expectation?.abstime ?? 0, &counters)
                 profile?.endFine(.processOS)
                 guard counterStatus == 1 else { inaccessible += 1; continue }
+                if counters.start_abstime != 0 { nextVerified[pid] = VerifiedStart(seconds: counters.seconds, micros: counters.micros, abstime: counters.start_abstime) }
                 let identity = ProcessIdentity(bootID: bootID, pid: pid, uid: counters.uid, startSeconds: counters.seconds, startMicroseconds: counters.micros)
-                let cachedMetadata = metadata[identity]
+                let key = ProcessKey(identity)
+                let cachedMetadata = metadata[key]
                 // Byte-identical kernel name: reuse the cached String instead of decoding a new one.
                 let name = cachedMetadata.flatMap { cStringHasBytes(&counters.name, of: $0.name) ? $0.name : nil } ?? cString(counters.name)
-                let seen = firstSeen[identity] ?? date
+                let seen = firstSeen[key] ?? date
                 // A changed name suggests exec; new, young and stale processes also get a full metadata read.
                 if let cached = cachedMetadata, cached.name == name, start - cached.refreshed < policy.metadataRefresh,
                    date.timeIntervalSince1970 - Double(counters.seconds) >= policy.youngProcessAge {
                     var cpu: Double?
                     if counters.cpu_known == 1 {
-                        if let prior = processCounters[identity], counters.cpu >= prior.value, start > prior.time { cpu = Double(counters.cpu - prior.value) / (start - prior.time) / 1_000_000_000 * 100 }
-                        nextCounters[identity] = Counter(value: counters.cpu, time: start)
+                        if let prior = processCounters[key], counters.cpu >= prior.value, start > prior.time { cpu = Double(counters.cpu - prior.value) / (start - prior.time) / 1_000_000_000 * 100 }
+                        nextCounters[key] = Counter(value: counters.cpu, time: start)
                     }
                     profile?.endFine(.decoding)
-                    nextMetadata[identity] = cached
-                    nextSeen[identity] = seen
+                    nextMetadata[key] = cached
+                    nextSeen[key] = seen
                     processes.append(ProcessSample(identity: identity, parentPID: counters.parent, executable: cached.executable, name: name, runtime: cached.runtime, cpuPercent: cpu, memoryBytes: counters.memory_method == 0 ? nil : counters.memory, memoryMethod: counters.memory_method == 1 ? .footprint : counters.memory_method == 2 ? .rss : .unavailable, workingDirectory: cached.workingDirectory, projectPath: cached.project, applicationID: cached.application.0, applicationName: cached.application.1, groupingReason: cached.application.2, endpoints: cached.endpoints, portAvailability: cached.portAvailability, observedSince: seen))
                     profile?.endFine(.construction)
                     continue
                 }
+                refreshCounters = counters
             }
             var raw = AmidProcess()
-            let processStatus = amid_process(pid, &raw)
+            let processStatus: Int32
+            if let counters = refreshCounters {
+                // The counters were just read and verified; fetch only path and working directory for that identity.
+                raw.pid = pid; raw.parent = counters.parent; raw.uid = counters.uid; raw.seconds = counters.seconds; raw.micros = counters.micros
+                raw.cpu = counters.cpu; raw.memory = counters.memory; raw.cpu_known = counters.cpu_known; raw.memory_method = counters.memory_method
+                raw.name = counters.name
+                processStatus = amid_metadata(pid, counters.uid, counters.seconds, counters.micros, &raw)
+            } else { processStatus = amid_process(pid, &raw) }
             profile?.endFine(.processOS)
             guard processStatus == 1 else { inaccessible += 1; continue }
             let identity = ProcessIdentity(bootID: bootID, pid: pid, uid: raw.uid, startSeconds: raw.seconds, startMicroseconds: raw.micros)
+            let key = ProcessKey(identity)
             var cpu: Double?
             if raw.cpu_known == 1 {
-                if let prior = processCounters[identity], raw.cpu >= prior.value, start > prior.time { cpu = Double(raw.cpu - prior.value) / (start - prior.time) / 1_000_000_000 * 100 }
-                nextCounters[identity] = Counter(value: raw.cpu, time: start)
+                if let prior = processCounters[key], raw.cpu >= prior.value, start > prior.time { cpu = Double(raw.cpu - prior.value) / (start - prior.time) / 1_000_000_000 * 100 }
+                nextCounters[key] = Counter(value: raw.cpu, time: start)
             }
             let executable = cString(raw.executable)
             let name = cString(raw.name)
@@ -185,7 +204,7 @@ public actor Sampler {
             profile?.endFine(.decoding)
             // Both labels are pure functions of executable, identity and name: reuse them when a refresh finds the same bytes.
             let app: (String, String, String), runtime: String?
-            if let cached = metadata[identity], ProcessStringStorage.sameBytes(cached.executable, executable), ProcessStringStorage.sameBytes(cached.name, name) {
+            if let cached = metadata[key], ProcessStringStorage.sameBytes(cached.executable, executable), ProcessStringStorage.sameBytes(cached.name, name) {
                 app = cached.application; runtime = cached.runtime
             } else { app = Self.application(executable: executable, identity: identity, name: name); runtime = Self.runtime(executable) }
             profile?.endFine(.application)
@@ -205,13 +224,13 @@ public actor Sampler {
                 let address = cString(item.address)
                 return Endpoint(address: address, port: item.port, family: item.family == AF_INET ? "IPv4" : "IPv6", scope: address.hasPrefix("127.") || address == "::1" ? "Loopback" : address == "0.0.0.0" || address == "::" ? "All interfaces" : "Interface")
             }).sorted { $0.id < $1.id }
-            let seen = firstSeen[identity] ?? date
-            nextSeen[identity] = seen
+            let seen = firstSeen[key] ?? date
+            nextSeen[key] = seen
             let portAvailability: Availability = portStatus == 1 ? .available : portStatus == 2 ? .denied : .unavailable
             if let policy {
                 // First reads are backdated by a per-process fraction so cached processes do not all refresh together.
-                let refreshed = metadata[identity] == nil ? start - Self.refreshStagger(pid: pid, interval: policy.metadataRefresh) : start
-                nextMetadata[identity] = Metadata(name: name, executable: executable, workingDirectory: cwd, project: project, application: app,
+                let refreshed = metadata[key] == nil ? start - Self.refreshStagger(pid: pid, interval: policy.metadataRefresh) : start
+                nextMetadata[key] = Metadata(name: name, executable: executable, workingDirectory: cwd, project: project, application: app,
                                                   runtime: runtime, endpoints: endpoints, portAvailability: portAvailability, refreshed: refreshed)
             }
             processes.append(ProcessSample(identity: identity, parentPID: raw.parent, executable: executable, name: name, runtime: runtime, cpuPercent: cpu, memoryBytes: raw.memory_method == 0 ? nil : raw.memory, memoryMethod: raw.memory_method == 1 ? .footprint : raw.memory_method == 2 ? .rss : .unavailable, workingDirectory: cwd, projectPath: project, applicationID: app.0, applicationName: app.1, groupingReason: app.2, endpoints: endpoints, portAvailability: portAvailability, observedSince: seen))
@@ -225,6 +244,7 @@ public actor Sampler {
         profile?.begin(.stringReuse)
         stringStorage.reuseStorage(in: &processes)
         processCounters = nextCounters; firstSeen = nextSeen
+        if policy != nil { verifiedStarts = nextVerified }
         profile?.end(.stringReuse)
         let system = collectSystem(time: start, profile: profile)
         return Snapshot(timestamp: date, system: system, processes: processes, enumeratedCount: Int(count), inaccessibleCount: inaccessible, duration: ProcessInfo.processInfo.systemUptime - start, cadence: cadence, expectedCadence: cadence, availability: .available, notes: ["CPU is percent of one logical core; first samples and reset counters are unknown.", "Project attribution uses explicit containing roots or marker existence within twelve ancestors.", "Application grouping uses outer bundle path or exact executable path; ancestry is not inferred."])

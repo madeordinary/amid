@@ -32,25 +32,32 @@ public actor AlertEngine {
     /// CPU sampled at time t measures the interval ending at t, so each point after the first is weighted by the gap
     /// before it. The first point only opens the window; its value describes time before the window.
     /// `windowStart` clips the leading interval so an irregular cadence still averages exactly the rule's duration.
-    private static func timeWeightedAverage(_ points: [Point], windowStart: Date? = nil) -> Double? {
-        guard points.count > 1 else { return nil }
+    private static func timeWeightedAverage(_ points: ArraySlice<Point>, windowStart: Date? = nil) -> Double? {
+        guard points.count > 1, var previous = points.first else { return nil }
         var weighted = 0.0, elapsed = 0.0
-        for index in 1..<points.count {
-            let from = max(points[index-1].time, windowStart ?? points[index-1].time)
-            let dt = max(0, points[index].time.timeIntervalSince(from))
-            weighted += points[index].value * dt; elapsed += dt
+        for point in points.dropFirst() {
+            let from = max(previous.time, windowStart ?? previous.time)
+            let dt = max(0, point.time.timeIntervalSince(from))
+            weighted += point.value * dt; elapsed += dt
+            previous = point
         }
         return elapsed > 0 ? weighted / elapsed : nil
     }
     /// Same style as the app's byte formatting, so alert amounts match Overview, Applications and the Settings threshold.
     private static func bytesText(_ value: UInt64) -> String { ByteCountFormatter.string(fromByteCount: Int64(clamping: value), countStyle: .memory) }
     private var settings: AlertSettings
+    /// A rule and the entity it watches; a struct key avoids building a string per entity per sample.
+    private struct Key: Hashable, Sendable { let category: AlertCategory; let entity: String }
     /// `stamp` is the evaluation that last observed the window; unobserved windows are dropped after each evaluation.
-    private struct Window: Sendable { var points: [Point] = []; var stamp: UInt64 = 0 }
-    private var windows: [String:Window] = [:]
+    /// Points before `head` have left the window; they are compacted in bulk instead of shifting the array every sample.
+    private struct Window: Sendable {
+        var points: [Point] = []; var head = 0; var stamp: UInt64 = 0
+        var active: ArraySlice<Point> { points[head...] }
+    }
+    private var windows: [Key:Window] = [:]
     private var evaluation: UInt64 = 0
     private var retained: [AlertEvent] = []
-    private var lastNotification: [String:Date] = [:]
+    private var lastNotification: [Key:Date] = [:]
     private var lastSample: Date?
     private var normalSince: Date?
     private func suspend(_ category: AlertCategory? = nil, entity: String? = nil) { for i in retained.indices where retained[i].recoveredAt == nil && (category == nil || retained[i].category == category) && (entity == nil || retained[i].entityID == entity) { retained[i].observationSuspended = true; retained[i].notificationEligible = false } }
@@ -67,7 +74,7 @@ public actor AlertEngine {
     public func restore(events: [AlertEvent]) {
         retained = events
         for event in events {
-            let key = event.category.rawValue + ":" + event.entityID
+            let key = Key(category: event.category, entity: event.entityID)
             if let time = event.lastNotificationAt, time > (lastNotification[key] ?? .distantPast) { lastNotification[key] = time }
         }
         suspendObservation()
@@ -84,32 +91,37 @@ public actor AlertEngine {
         var updates: [AlertEvent] = []
         evaluation &+= 1
         let stamp = evaluation
-        func observe(_ category: AlertCategory, _ entity: String, _ value: Double?, _ duration: Double, _ method: MemoryMethod = .unavailable, name: String? = nil, condition: ([Point]) -> Bool, recoveryCondition: (([Point]) -> Bool)? = nil, detail: @autoclosure () -> String) {
-            let key = category.rawValue + ":" + entity
-            guard settings.enabledRules.contains(category), let value, value.isFinite else { windows.removeValue(forKey:key); suspend(category,entity:entity); return }
+        // Keys with an open event. Almost every entity has none, so most observations skip scanning `retained`.
+        var openKeys = Set<Key>()
+        for event in retained where event.recoveredAt == nil { openKeys.insert(Key(category: event.category, entity: event.entityID)) }
+        func observe(_ category: AlertCategory, _ entity: String, _ value: Double?, _ duration: Double, _ method: MemoryMethod = .unavailable, name: String? = nil, condition: (ArraySlice<Point>) -> Bool, recoveryCondition: ((ArraySlice<Point>) -> Bool)? = nil, detail: @autoclosure () -> String) {
+            let key = Key(category: category, entity: entity)
+            guard settings.enabledRules.contains(category), let value, value.isFinite else { windows.removeValue(forKey:key); if openKeys.contains(key) { suspend(category,entity:entity) }; return }
             // Mutate the stored window in place (one lookup, no copy of the whole array).
             var methodChanged = false
-            func advance(_ window: inout Window) -> [Point] {
-                if let first = window.points.first, method != .unavailable && first.method != method { window.points = []; methodChanged = true }
+            func advance(_ window: inout Window) -> ArraySlice<Point> {
+                if let first = window.active.first, method != .unavailable && first.method != method { window.points = []; window.head = 0; methodChanged = true }
                 window.points.append(Point(time:now,value:value,method:method))
-                while window.points.count > 1 && now.timeIntervalSince(window.points[1].time) >= duration { window.points.removeFirst() }
+                while window.points.count - window.head > 1 && now.timeIntervalSince(window.points[window.head + 1].time) >= duration { window.head += 1 }
+                if window.head >= 32 && window.head * 2 >= window.points.count { window.points.removeFirst(window.head); window.head = 0 }
                 window.stamp = stamp
-                return window.points
+                return window.active
             }
             let points = advance(&windows[key, default: Window()])
-            if methodChanged { suspend(category,entity:entity) }
-            let satisfied = now.timeIntervalSince(points[0].time) >= duration && condition(points)
+            if methodChanged && openKeys.contains(key) { suspend(category,entity:entity) }
+            let opened = points.first!.time
+            let satisfied = now.timeIntervalSince(opened) >= duration && condition(points)
             if satisfied {
-                if let index = retained.lastIndex(where: { $0.category == category && $0.entityID == entity && $0.recoveredAt == nil }) { retained[index].updatedAt = now; retained[index].detail = detail(); if let name { retained[index].entityName = name }; retained[index].observationSuspended = false; retained[index].notificationEligible = false; if retained[index].dismissedAt == nil { updates.append(retained[index]) } }
+                if openKeys.contains(key), let index = retained.lastIndex(where: { $0.category == category && $0.entityID == entity && $0.recoveredAt == nil }) { retained[index].updatedAt = now; retained[index].detail = detail(); if let name { retained[index].entityName = name }; retained[index].observationSuspended = false; retained[index].notificationEligible = false; if retained[index].dismissedAt == nil { updates.append(retained[index]) } }
                 else {
                     let eligible = category != .lowActivityServer && (lastNotification[key].map { now.timeIntervalSince($0) >= 3600 } ?? true)
                     if eligible { lastNotification[key] = now }
-                    var event = AlertEvent(id:UUID(),category:category,entityID:entity,title:category.title,detail:detail(),startedAt:points[0].time,updatedAt:now,recoveredAt:nil,notificationEligible:eligible)
+                    var event = AlertEvent(id:UUID(),category:category,entityID:entity,title:category.title,detail:detail(),startedAt:opened,updatedAt:now,recoveredAt:nil,notificationEligible:eligible)
                     event.lastNotificationAt = eligible ? now : lastNotification[key]
                     event.entityName = name
-                    retained.append(event); updates.append(event)
+                    retained.append(event); updates.append(event); openKeys.insert(key)
                 }
-            } else if category != .memoryPressure, (category == .diskCapacity || now.timeIntervalSince(points[0].time) >= duration), let index = retained.lastIndex(where: { $0.category == category && $0.entityID == entity && $0.recoveredAt == nil }), (recoveryCondition?(points) ?? !condition(category == .diskCapacity ? [Point(time:now,value:value,method:method)] : points)) { retained[index].observationSuspended = false; retained[index].recoveredAt = now; retained[index].updatedAt = now; retained[index].notificationEligible = false; updates.append(retained[index]) }
+            } else if category != .memoryPressure, openKeys.contains(key), (category == .diskCapacity || now.timeIntervalSince(opened) >= duration), let index = retained.lastIndex(where: { $0.category == category && $0.entityID == entity && $0.recoveredAt == nil }), (recoveryCondition?(points) ?? !condition(category == .diskCapacity ? ArraySlice([Point(time:now,value:value,method:method)]) : points)) { retained[index].observationSuspended = false; retained[index].recoveredAt = now; retained[index].updatedAt = now; retained[index].notificationEligible = false; updates.append(retained[index]) }
         }
         let pressure = snapshot.system.memory.pressure
         observe(.memoryPressure,"system", pressure == .unknown ? nil : (pressure == .normal ? 0 : 1),60,condition: { $0.allSatisfy { $0.value == 1 } },detail:localized("Warning or critical memory pressure sustained for 60 seconds."))
@@ -135,7 +147,7 @@ public actor AlertEngine {
             let groupMemory: UInt64? = memoryComplete && memoryMethod != .mixed && memoryMethod != .unavailable ? group.memoryBytes : nil
             appNames[group.id] = group.name
             observe(.appCPU,group.id,cpu,300,name:group.name,condition: { points in
-                guard let average = Self.timeWeightedAverage(points, windowStart: now.addingTimeInterval(-300)) else { return points[0].value >= Double(snapshot.system.logicalCPUCount) * 25 }
+                guard let average = Self.timeWeightedAverage(points, windowStart: now.addingTimeInterval(-300)) else { return points.first!.value >= Double(snapshot.system.logicalCPUCount) * 25 }
                 return average >= Double(snapshot.system.logicalCPUCount) * 25
             },detail:localizedFormat("%@: raw CPU %@%% of one core; threshold 25%% of %ld logical cores averaged over five minutes.",group.name,String(cpu ?? 0),snapshot.system.logicalCPUCount))
             observe(.appMemoryGrowth,group.id,memoryMethod == .mixed || memoryMethod == .unavailable ? nil : groupMemory.map { Double($0) },1800,memoryMethod,name:group.name,condition: { $0.count > 1 && $0.last!.value - $0.first!.value >= 1073741824 && $0.last!.value >= $0.first!.value * 1.25 },detail:localizedFormat("%@ memory increased at least 1 GiB and 25%% over 30 continuously observed minutes, to %@ (%@).",group.name,groupMemory.map(Self.bytesText) ?? localized("Unavailable"),localized(memoryMethod.rawValue)))
@@ -149,7 +161,7 @@ public actor AlertEngine {
             let identity = process.id + ":" + process.endpoints.map(\.id).sorted().joined(separator:",")
             listeners.insert(identity)
             if listenerSince[identity] == nil { listenerSince[identity] = now }
-            func average(_ points: [Point]) -> Double? { Self.timeWeightedAverage(points, windowStart: now.addingTimeInterval(-1800)) }
+            func average(_ points: ArraySlice<Point>) -> Double? { Self.timeWeightedAverage(points, windowStart: now.addingTimeInterval(-1800)) }
             let project = process.projectPath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? localized("Unknown project")
             let ports = Array(Set(process.endpoints.map(\.port))).sorted().map(String.init).joined(separator: ", ")
             observe(.lowActivityServer,identity,cpu,1800,name:process.name,condition: { points in
@@ -161,11 +173,15 @@ public actor AlertEngine {
             },detail:localizedFormat("%@ in project %@ on TCP %@: continuously observed for at least 2 hours; average CPU below 1%% of one core in the last 30 minutes. No client or traffic measurement is implied.",process.name,project,ports))
         }
         for identity in Array(listenerSince.keys) where !listeners.contains(identity) { listenerSince.removeValue(forKey:identity) }
-        var unobserved: [String] = []
+        var unobserved: [Key] = []
         for (key, window) in windows where window.stamp != stamp { unobserved.append(key) }
-        for key in unobserved { windows.removeValue(forKey:key); for i in retained.indices where retained[i].category.rawValue + ":" + retained[i].entityID == key && retained[i].recoveredAt == nil { retained[i].observationSuspended = true; retained[i].notificationEligible = false } }
+        for key in unobserved {
+            windows.removeValue(forKey:key)
+            guard openKeys.contains(key) else { continue }
+            for i in retained.indices where retained[i].category == key.category && retained[i].entityID == key.entity && retained[i].recoveredAt == nil { retained[i].observationSuspended = true; retained[i].notificationEligible = false }
+        }
         for i in updates.indices where updates[i].category == .appCPU {
-            let points = windows[AlertCategory.appCPU.rawValue + ":" + updates[i].entityID]?.points ?? []
+            let points = windows[Key(category: .appCPU, entity: updates[i].entityID)]?.active ?? []
             let raw = Self.timeWeightedAverage(points, windowStart: now.addingTimeInterval(-300)) ?? points.last?.value ?? 0
             let name = appNames[updates[i].entityID] ?? updates[i].entityName ?? updates[i].entityID
             updates[i].detail = localizedFormat("%@: five-minute average %.1f%% of one core (%.2f cores); %.1f%% of this Mac's %ld logical cores.",name,raw,raw / 100,raw / Double(max(1,snapshot.system.logicalCPUCount)),snapshot.system.logicalCPUCount)
