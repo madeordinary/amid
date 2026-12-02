@@ -1,6 +1,14 @@
 # Update checks and installs — plan
 
-Status: proposal, 2026-12-01, revised after read-only Codex and agy reviews (both REVISE; every finding folded in below). Nothing here is implemented. Owner decisions are listed at the end.
+Status: approved 2026-12-01 and implemented 2026-12-02 (owner accepted every recommendation below; the feed lives at `appcast.xml` on `main`). Code: `Sources/AmidApp/SparkleUpdateService.swift`, `UpdateService.swift`, `Sources/AmidCore/Updates/UpdatePolicy.swift`, the update rows in Settings, onboarding and the menu panel, and `scripts/release/`. The local end-to-end install and the 30-minute run with Sparkle linked are recorded in the [refresh evidence](evidence/refresh-2026-12.md) once done.
+
+Decisions made during implementation:
+
+- **XPC services removed.** Amid is not sandboxed, so Sparkle's Installer and Downloader services are unused; Sparkle's sandboxing guide allows removing them. Packaging deletes `XPCServices`; Autoupdate and Updater.app stay.
+- **Helpers signed without entitlements.** Sparkle's code-signing guide preserves entitlements only for Downloader.xpc. Autoupdate's bundled `com.apple.application-identifier` entitlement is therefore dropped, and the bundle check requires no entitlements on any signed item.
+- **Scheduled checks refused in code.** Besides the Info.plist keys and `automaticallyChecksForUpdates = false`, the updater delegate rejects Sparkle's background checks outright.
+- **Release notes as plain text** (`<description sparkle:format="plain-text">`).
+- **Local feed override for testing.** Sparkle reads `SUFeedURL` from Amid's user defaults before Info.plist. The loopback test sets it and removes it afterwards; any feed still has to carry Amid's signature.
 
 ## Goal
 

@@ -145,15 +145,23 @@ final class AppModel {
     private var updater: (any UpdateService)?
     private let updateDefaults: UserDefaults
     static let lastUpdateAttemptKey = "AmidLastUpdateCheckAttempt"
+    static let offeredUpdateKey = "AmidOfferedUpdate"
     private var stopsInFlight = 0
     var updatesSupported: Bool { makeUpdater != nil }
     init(store: HistoryStore? = nil, arguments: [String] = CommandLine.arguments,
-         updateService: (@MainActor () -> (any UpdateService)?)? = nil, updateDefaults: UserDefaults = .standard) {
+         updateService: (@MainActor () -> (any UpdateService)?)? = nil, updateDefaults: UserDefaults = .standard,
+         currentBuild: String? = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) {
         self.store = store
         let verification = arguments.contains("--verification") || arguments.contains("--performance-verification")
         makeUpdater = verification ? nil : updateService
         updateStatus = verification || updateService == nil ? .unavailable : .idle
         self.updateDefaults = updateDefaults
+        // An update found before a restart stays offered until it is installed or skipped; nothing is fetched for it.
+        if makeUpdater != nil, let saved = updateDefaults.dictionary(forKey: Self.offeredUpdateKey) as? [String: String],
+           let version = saved["version"], let build = saved["build"] {
+            if UpdateOffer(version: version, build: build).isNewer(than: currentBuild) { updateStatus = .available(version: version, build: build) }
+            else { updateDefaults.removeObject(forKey: Self.offeredUpdateKey) }
+        }
         isVerification = arguments.contains("--verification") || arguments.contains("--performance-verification")
         isPerformanceVerification = arguments.contains("--performance-verification")
         seedRequest = VerificationHistorySeedRequest.parse(arguments: arguments)
@@ -682,7 +690,7 @@ final class AppModel {
             // The previewed owner is checked against exclusions too: the target may have left every later snapshot.
             await store?.recordAction(ActionRecord(operation: "gracefulStop", result: result.message, targetID: result.targetID),
                                       applicationID: preview.process.applicationID, projectPath: preview.process.projectPath)
-            await refresh()
+            if !quitting { await refresh() }
         }
         return result
     }
@@ -755,21 +763,30 @@ final class AppModel {
         } else { await refresh() }
     }
     /// Whether a relaunch for an update may quit the app now: never during a Clear, a settings import or save, or a Stop.
-    var readyToRelaunchForUpdate: Bool { !clearingHistory && !settingsLoading && !savingSettings && stopsInFlight == 0 }
+    /// Once quit begins, a held relaunch never runs; Sparkle installs the update as Amid exits instead.
+    var readyToRelaunchForUpdate: Bool { !quitting && !clearingHistory && !settingsLoading && !savingSettings && stopsInFlight == 0 }
     private func updaterForUse() -> (any UpdateService)? {
         if let updater { return updater }
         guard let made = makeUpdater?() else { return nil }
-        made.onStatus = { [weak self] status in self?.updateStatus = status }
+        made.onStatus = { [weak self] status in self?.updateStatusChanged(status) }
         made.readyToRelaunch = { [weak self] in self?.readyToRelaunchForUpdate ?? true }
         updater = made
         return made
     }
-    /// A check from Settings, or the weekly check once it is due. Reads only the signed update feed.
-    func checkForUpdates(now: Date = Date()) {
+    private func updateStatusChanged(_ status: UpdateStatus) {
+        updateStatus = status
+        switch status {
+        case let .available(version, build): updateDefaults.set(["version": version, "build": build], forKey: Self.offeredUpdateKey)
+        case .upToDate, .skipped, .incompatible: updateDefaults.removeObject(forKey: Self.offeredUpdateKey)
+        case .unavailable, .idle, .checking, .failed: break
+        }
+    }
+    /// Check Now, or the weekly check once it is due. Reads only the signed update feed.
+    func checkForUpdates(now: Date = Date(), userInitiated: Bool = true) {
         guard !quitting, let updater = updaterForUse() else { return }
         updateDefaults.set(now, forKey: Self.lastUpdateAttemptKey)
         updateStatus = .checking
-        updater.probe()
+        updater.probe(userInitiated: userInitiated)
     }
     /// The weekly check: only when chosen, at most once a week across launches, and never while monitoring is paused,
     /// the screen is locked, the Mac sleeps, history is being cleared, settings are loading or the app quits.
@@ -778,11 +795,11 @@ final class AppModel {
         let last = updateDefaults.object(forKey: Self.lastUpdateAttemptKey) as? Date
         guard UpdateSchedule.isDue(enabled: settings.updateChecks, lastAttempt: last, now: now,
                                    blocked: paused || locked || sleeping || clearingHistory || quitting || settingsLoading) else { return }
-        checkForUpdates(now: now)
+        checkForUpdates(now: now, userInitiated: false)
     }
     /// Starts an install session after the person clicked Install; the updater asks again before relaunching.
     func installUpdate() {
-        guard !quitting, case .available = updateStatus, let updater else { return }
+        guard !quitting, case .available = updateStatus, let updater = updaterForUse() else { return }
         updater.install()
     }
     private func resumeHeldRelaunch() { if readyToRelaunchForUpdate { updater?.resumeIfReady() } }
@@ -791,6 +808,9 @@ final class AppModel {
         // Captured before the first suspension: a Retry import or a Clear in progress decides preferences, so a pre-import
         // draft is never committed over the saved ones.
         let finalSettings = settings, importPending = settingsLoading || clearingHistory
+        // A confirmed Stop may still be waiting for its target to exit. Let it finish and record its audit entry before
+        // observation is invalidated, for at most 15 seconds (its own verification ends after 10).
+        for _ in 0..<150 where stopsInFlight > 0 { try? await Task.sleep(for: .milliseconds(100)) }
         invalidateHistoryPresentation()
         overviewSourceCleared = true
         overviewPresentation = OverviewPresentation()

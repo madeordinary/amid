@@ -973,10 +973,12 @@
 
 /* Added 2026-12-01 refresh */
 "Not available in this build" = "Not available in this build";
-"A check downloads Amid's signed update feed from raw.githubusercontent.com. It sends your IP address and the Amid, Sparkle and macOS versions; never history, processes or projects." = "A check downloads Amid's signed update feed from raw.githubusercontent.com. It sends your IP address and the Amid, Sparkle and macOS versions; never history, processes or projects.";
-"Install downloads the update from GitHub only after you click, verifies its signature, and asks before restarting Amid." = "Install downloads the update from GitHub only after you click, verifies its signature, and asks before restarting Amid.";
+"A check downloads Amid's signed update feed from raw.githubusercontent.com. It sends your IP address and the Amid and Sparkle versions; never history, processes or projects." = "A check downloads Amid's signed update feed from raw.githubusercontent.com. It sends your IP address and the Amid and Sparkle versions; never history, processes or projects.";
+"Install downloads the update from GitHub (github.com and its release-asset servers) only after you click, verifies its signature, and asks before restarting Amid." = "Install downloads the update from GitHub (github.com and its release-asset servers) only after you click, verifies its signature, and asks before restarting Amid.";
 "Not checked yet" = "Not checked yet";
 "Checking…" = "Checking…";
 "Amid is up to date" = "Amid is up to date";
 "Amid %@ (%@) is available" = "Amid %@ (%@) is available";
 "Couldn't check for updates" = "Couldn't check for updates";
+"Skipped Amid %@ (%@). Check Now shows it again." = "Skipped Amid %@ (%@). Check Now shows it again.";
+"A newer Amid needs a different version of macOS" = "A newer Amid needs a different version of macOS";

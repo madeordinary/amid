@@ -40,6 +40,8 @@ for key, value in {
 }.items():
     require(info.get(key) == value and type(info.get(key)) is type(value), f"Unexpected {key}: {info.get(key)!r}")
 require(re.fullmatch(r"[A-Za-z0-9+/]{43}=", info.get("SUPublicEDKey", "")), "Missing or malformed SUPublicEDKey")
+# Stable builds omit the key and read Sparkle's default channel; any other value would match no feed item.
+require(info.get("AmidReleaseChannel") in (None, "preview"), f"AmidReleaseChannel must be absent or preview: {info.get('AmidReleaseChannel')!r}")
 
 contents = app / "Contents"
 main = contents / "MacOS/Amid"

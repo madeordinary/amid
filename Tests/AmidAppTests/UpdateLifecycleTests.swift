@@ -8,13 +8,15 @@ final class UpdateLifecycleTests: XCTestCase {
     @MainActor
     private final class FakeUpdater: UpdateService {
         var probes = 0, installs = 0, resumes = 0
+        var userInitiated: [Bool] = []
         var onStatus: ((UpdateStatus) -> Void)?
         var readyToRelaunch: (() -> Bool)?
-        func probe() { probes += 1 }
+        func probe(userInitiated: Bool) { probes += 1; self.userInitiated.append(userInitiated) }
         func install() { installs += 1 }
         func resumeIfReady() { if readyToRelaunch?() ?? true { resumes += 1 } }
     }
     @MainActor private final class Count { var value = 0 }
+    @MainActor private final class Gate { var continuation: CheckedContinuation<Void, Never>? }
     private func defaults() -> UserDefaults {
         let name = "amid-owned-update-tests-" + UUID().uuidString
         let suite = UserDefaults(suiteName: name)!
@@ -96,5 +98,82 @@ final class UpdateLifecycleTests: XCTestCase {
         XCTAssertEqual(readyDuringStop, false, "No relaunch while a Stop is being confirmed.")
         XCTAssertTrue(model.readyToRelaunchForUpdate)
         XCTAssertEqual(fake.resumes, 1, "A held relaunch resumes once the Stop ends.")
+    }
+
+    @MainActor
+    func testTheWeeklyCheckRespectsSkipsAndCheckNowDoesNot() {
+        let fake = FakeUpdater(), store = defaults()
+        let model = AppModel(arguments: ["Amid"], updateService: { fake }, updateDefaults: store)
+        model.settings.updateChecks = true
+        model.checkForUpdatesIfDue(now: Date(timeIntervalSince1970: 1_800_000_000))
+        model.checkForUpdates()
+        XCTAssertEqual(fake.userInitiated, [false, true])
+    }
+
+    @MainActor
+    func testAFoundUpdateStaysOfferedAcrossLaunchesUntilInstalledOrSkipped() {
+        let fake = FakeUpdater(), store = defaults(), created = Count()
+        let factory: @MainActor () -> (any UpdateService)? = { created.value += 1; return fake }
+        let first = AppModel(arguments: ["Amid"], updateService: factory, updateDefaults: store, currentBuild: "3")
+        first.checkForUpdates()
+        fake.onStatus?(.available(version: "0.1.0", build: "4"))
+        created.value = 0
+        let relaunched = AppModel(arguments: ["Amid"], updateService: factory, updateDefaults: store, currentBuild: "3")
+        XCTAssertEqual(relaunched.updateStatus, .available(version: "0.1.0", build: "4"), "Offered again without a new check.")
+        XCTAssertEqual(created.value, 0, "Restoring the offer creates no updater and makes no request.")
+        relaunched.installUpdate()
+        XCTAssertEqual(created.value, 1); XCTAssertEqual(fake.installs, 1)
+        let updated = AppModel(arguments: ["Amid"], updateService: factory, updateDefaults: store, currentBuild: "4")
+        XCTAssertEqual(updated.updateStatus, .idle, "Once that build runs, it is no longer offered.")
+        XCTAssertNil(store.object(forKey: AppModel.offeredUpdateKey))
+        let again = AppModel(arguments: ["Amid"], updateService: factory, updateDefaults: store, currentBuild: "3")
+        again.checkForUpdates()
+        fake.onStatus?(.available(version: "0.1.0", build: "4"))
+        fake.onStatus?(.skipped(version: "0.1.0", build: "4"))
+        XCTAssertEqual(AppModel(arguments: ["Amid"], updateService: factory, updateDefaults: store, currentBuild: "3").updateStatus, .idle,
+                       "A skipped build is not offered again after a restart.")
+        let verification = AppModel(arguments: ["Amid", "--verification"], updateService: factory, updateDefaults: store, currentBuild: "3")
+        XCTAssertEqual(verification.updateStatus, .unavailable)
+    }
+
+    @MainActor
+    func testNoHeldRelaunchRunsOnceQuitBegins() async {
+        let fake = FakeUpdater()
+        let model = AppModel(arguments: ["Amid"], updateService: { fake }, updateDefaults: defaults())
+        model.checkForUpdates()
+        XCTAssertTrue(model.readyToRelaunchForUpdate)
+        await model.prepareToQuit()
+        XCTAssertFalse(model.readyToRelaunchForUpdate, "Quit owns termination; the update installs as Amid exits.")
+    }
+
+    @MainActor
+    func testQuitWaitsForAConfirmedStopAndKeepsItsRecord() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("amid-owned-update-quit-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let provider = EphemeralHistoryKeyProvider()
+        let store = HistoryStore(directory: directory, keyProvider: provider)
+        await store.updateSettings(.init(retention: .week))
+        let model = AppModel(store: store, arguments: ["Amid"], updateDefaults: defaults())
+        await model.retryStore()
+        let preview = StopPreview.unavailable(process: ProcessSample(identity: .init(bootID: "owned-update", pid: 1, uid: 501, startSeconds: 1, startMicroseconds: 0),
+                                                                     executable: "/owned/fixture", name: "fixture", applicationID: "owned.fixture",
+                                                                     applicationName: "Owned", groupingReason: "fixture"), reason: "fixture")
+        let gate = Gate()
+        let stop = Task { @MainActor in
+            await model.finishStop(preview, confirmed: true) {
+                await withCheckedContinuation { gate.continuation = $0 }
+                return ActionSafety.confirm(preview: preview, current: .empty, confirmed: true)
+            }
+        }
+        while gate.continuation == nil { await Task.yield() }
+        // Quit begins while the Stop waits for its target to exit, then the Stop finishes.
+        let quit = Task { @MainActor in await model.prepareToQuit() }
+        try await Task.sleep(for: .milliseconds(300))
+        gate.continuation?.resume()
+        _ = await stop.value
+        await quit.value
+        let reloaded = HistoryStore(directory: directory, keyProvider: provider); await reloaded.load()
+        let actions = await reloaded.metadata().actions
+        XCTAssertEqual(actions.map(\.operation), ["gracefulStop"], "The Stop's audit record survives a quit during its verification.")
     }
 }

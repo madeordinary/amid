@@ -15,9 +15,9 @@
 ## What it does
 
 - **Menu bar panel.** CPU, memory used, swap, free space on the startup disk and the memory pressure macOS reports, with the busiest and largest apps right now. One click opens the full window.
-- **Applications.** Processes grouped into the apps they belong to, with CPU and memory. CPU is per core, so a busy app can pass 100%.
+- **Applications.** Processes grouped into the apps they belong to, with CPU and memory. CPU is shown as a share of your whole Mac (all cores together are 100%) and as cores in use (one fully busy core is 1.00).
 - **Projects.** Node.js, Python and other development processes grouped by the project folder they run in, found from their working directory and project files such as `package.json`. Amid checks whether those files exist; it never opens them.
-- **Ports.** Every listening TCP port on your Mac and the process that owns it. Amid never scans, connects or reads traffic.
+- **Ports.** Listening TCP ports and the process that owns each one. Amid sees the sockets macOS lets it read without admin rights, so a port owned by another user or a protected process can appear without an owner or not at all. It never scans, connects or reads traffic.
 - **History, if you want it.** Choose Off, 24 hours, 7 days or 30 days when you start. Off keeps only the last 15 minutes in memory. Kept history is encrypted on this Mac, and a text table sits beside every chart. Gaps, such as while the Mac slept, are shown, not filled in.
 - **Alerts.** Sustained CPU, growing memory or swap, memory pressure, a nearly full startup disk, and servers that have sat idle. Notifications stay off until you turn them on.
 - **Stop a development server.** For a Node.js or Python server you declare as your own, Amid can send one graceful stop signal after checking it is still the exact process you reviewed. It never force-quits, and other apps stay read-only. See [action safety](docs/action-safety.md).
@@ -27,7 +27,7 @@
 - Amid never reads command arguments, environment variables, source files, the clipboard, passwords or network traffic.
 - No account, analytics, telemetry or crash uploads. No admin helper and no Full Disk Access.
 - History, preferences and names you give to apps are encrypted with a key kept in your Keychain. If the key or the data is unreadable, Amid shows that rather than falling back to unencrypted storage. **Clear History** removes recorded activity and keeps your preferences.
-- **Network:** Amid makes no network requests until you turn on weekly update checks or click **Check Now**. A check downloads Amid's signed update feed from `raw.githubusercontent.com`, which sends your IP address and the Amid, Sparkle and macOS versions, never history, processes or projects. **Install Update…** downloads the update from GitHub only after you click.
+- **Network:** Amid makes no network requests until you turn on weekly update checks or click **Check Now**. A check downloads Amid's signed update feed from `raw.githubusercontent.com`, which sends your IP address and the Amid and Sparkle versions, never history, processes or projects. **Install Update…** downloads the update from GitHub (`github.com` and its release-asset servers) only after you click.
 - **Diagnostics** shows you the exact file before you save it, and saves it only to your Mac. Amid has no upload.
 
 ## Install
@@ -41,7 +41,7 @@
 Updates are off until you choose them, during setup or in Settings:
 
 - **Check for updates weekly** looks at most once a week, and never while monitoring is paused or the screen is locked.
-- **Check Now** looks right away. When a newer build is found, Settings and the menu panel show it with an install button.
+- **Check Now** looks right away. When a newer build is found, Settings and the menu panel show it with an install button, and it stays offered after a restart until you install or skip it.
 - **Install Update…** downloads the update, checks its signature against Amid's update key, and asks before restarting Amid. If you are clearing history or stopping a server, the restart waits until that finishes.
 
 Preview builds receive preview releases.
@@ -78,7 +78,7 @@ To try the graceful stop safely, `bash scripts/start-demo-server.sh` starts a sm
 
 - [Product requirements](PRD.md) and the [requirement-to-evidence matrix](docs/requirements.md)
 - [Release gates](docs/release-gates.md), [beta plan](docs/beta-plan.md) and [what remains](docs/handoff.md#what-remains)
-- [December 2026 refresh evidence](docs/evidence/refresh-2026-12.md), including the signed build and its 30-minute CPU and memory run
+- [December 2026 refresh evidence](docs/evidence/refresh-2026-12.md): the signed builds, their checks, and the 30-minute CPU and memory runs
 - [Update checks and installs](docs/updater-plan.md)
 - [Storage design](docs/storage-design.md), [collectors](docs/phase0-collectors.md) and [action safety](docs/action-safety.md)
 - [Dependencies and licenses](docs/dependencies.md) and [localization](docs/localization.md)

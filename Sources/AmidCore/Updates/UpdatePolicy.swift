@@ -8,7 +8,23 @@ public enum UpdateStatus: Equatable, Sendable {
     case checking
     case upToDate
     case available(version: String, build: String)
+    /// The person chose Skip This Version in the install window. Check Now shows it again.
+    case skipped(version: String, build: String)
+    /// A newer build exists but cannot run on this Mac.
+    case incompatible
     case failed
+}
+
+/// The update a check found, kept across launches so a found update stays offered until it is installed or skipped.
+public struct UpdateOffer: Equatable, Sendable {
+    public let version: String
+    public let build: String
+    public init(version: String, build: String) { self.version = version; self.build = build }
+    /// Offered only while it is newer than the running build; builds are whole numbers.
+    public func isNewer(than currentBuild: String?) -> Bool {
+        guard let offered = Int(build), let current = currentBuild.flatMap({ Int($0) }) else { return false }
+        return offered > current
+    }
 }
 
 /// When Amid may look for an update on its own. Nothing runs unless the person chose weekly checks, and the app blocks

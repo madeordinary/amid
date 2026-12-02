@@ -5,10 +5,13 @@ Usage: make-appcast.py <release directory from finish.sh> --notes "Plain-text no
 
 Signs the release ZIP with Amid's own update key (Keychain account com.madeordinary.amid, never Sparkle's default),
 adds or replaces this build's item at the top of the feed, then signs and verifies the whole feed. Earlier items are
-kept. --download-base and --feed exist for local end-to-end tests over loopback; a release uses the defaults.
+kept only if the existing feed still verifies, so an unreviewed edit to an older item is never re-signed. Only preview
+builds tag their item with a channel; stable builds use Sparkle's default channel. --download-base and --feed exist
+for local end-to-end tests over loopback; a release uses the defaults.
 """
 import argparse
-from email.utils import formatdate
+from datetime import datetime, timezone
+from email.utils import format_datetime
 import os
 from pathlib import Path
 import plistlib
@@ -34,6 +37,9 @@ def main():
     if info != plistlib.loads((root / "Resources/Info.plist").read_bytes()):
         raise SystemExit("The release's Info.plist differs from Resources/Info.plist")
     version, build = info["CFBundleShortVersionString"], info["CFBundleVersion"]
+    channel_name = info.get("AmidReleaseChannel")
+    if channel_name not in (None, "preview"):
+        raise SystemExit(f"AmidReleaseChannel must be absent (stable) or preview, not {channel_name!r}")
     tag = f"v{version}-build{build}"
     archive = release / f"Amid-{version}-build{build}-macOS-arm64.zip"
     base = args.download_base or f"https://github.com/madeordinary/amid/releases/download/{tag}"
@@ -50,6 +56,8 @@ def main():
 
     ET.register_namespace("sparkle", SPARKLE)
     if args.feed.exists():
+        # Older items are re-signed below, so the feed as it stands must carry Amid's valid signature first.
+        subprocess.run([*signer, "--verify", args.feed], check=True)
         rss = ET.parse(args.feed).getroot()  # The parser drops the old signature comment; the feed is re-signed below.
         channel = rss.find("channel")
     else:
@@ -61,13 +69,13 @@ def main():
             channel.remove(old)
     item = ET.Element("item")
     ET.SubElement(item, "title").text = f"Amid {version} (build {build})"
-    ET.SubElement(item, "pubDate").text = formatdate(usegmt=True)
+    ET.SubElement(item, "pubDate").text = format_datetime(datetime.now(timezone.utc))
     ET.SubElement(item, f"{{{SPARKLE}}}version").text = build
     ET.SubElement(item, f"{{{SPARKLE}}}shortVersionString").text = version
     ET.SubElement(item, f"{{{SPARKLE}}}minimumSystemVersion").text = info["LSMinimumSystemVersion"]
-    if info.get("AmidReleaseChannel"):
-        ET.SubElement(item, f"{{{SPARKLE}}}channel").text = info["AmidReleaseChannel"]
-    ET.SubElement(item, "description", {f"{{{SPARKLE}}}format": "plain-text"}).text = args.notes
+    if channel_name == "preview":
+        ET.SubElement(item, f"{{{SPARKLE}}}channel").text = "preview"
+    ET.SubElement(item, "description", {f"{{{SPARKLE}}}descriptionFormat": "plain-text"}).text = args.notes
     ET.SubElement(item, "enclosure", {
         "url": f"{base}/{archive.name}", "length": str(archive.stat().st_size),
         "type": "application/octet-stream", f"{{{SPARKLE}}}edSignature": signature,
@@ -75,7 +83,7 @@ def main():
     position = list(channel).index(channel.find("title")) + 1
     channel.insert(position, item)
 
-    with tempfile.TemporaryDirectory(dir=release) as scratch:
+    with tempfile.TemporaryDirectory(dir=args.feed.resolve().parent) as scratch:
         feed = Path(scratch) / "appcast.xml"
         ET.indent(rss)
         ET.ElementTree(rss).write(feed, encoding="utf-8", xml_declaration=True)
