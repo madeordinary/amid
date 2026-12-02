@@ -43,7 +43,10 @@ def main():
     tag = f"v{version}-build{build}"
     archive = release / f"Amid-{version}-build{build}-macOS-arm64.zip"
     base = args.download_base or f"https://github.com/madeordinary/amid/releases/download/{tag}"
-    tools = root / ".build/artifacts/amid/Sparkle/bin"
+    tools = list(root.glob(".build/artifacts/*/Sparkle/bin"))  # SwiftPM names this folder after the checkout
+    if len(tools) != 1:
+        raise SystemExit("Build once so SwiftPM downloads Sparkle's tools into .build/artifacts")
+    tools = tools[0]
 
     public_key = subprocess.check_output([tools / "generate_keys", *ACCOUNT, "-p"], text=True).strip()
     if public_key != info["SUPublicEDKey"]:

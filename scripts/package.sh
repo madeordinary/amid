@@ -20,7 +20,10 @@ if [ -d .build/release/Amid_AmidApp.bundle ]; then cp -R .build/release/Amid_Ami
 # Sparkle, pinned in Package.swift. Amid is not sandboxed, so Sparkle's XPC services are unused and removed (Sparkle's
 # sandboxing guide allows this); Autoupdate and Updater.app stay. Helpers are signed inside-out without entitlements,
 # as Sparkle's code-signing guide shows; release signing repeats this with Developer ID.
-sparkle_root="$PWD/.build/artifacts/amid/Sparkle"
+# SwiftPM names the artifacts folder after the checkout's directory, so find the one Sparkle download.
+sparkle_roots=("$PWD"/.build/artifacts/*/Sparkle)
+test "${#sparkle_roots[@]}" -eq 1 && test -d "${sparkle_roots[0]}/Sparkle.xcframework"
+sparkle_root="${sparkle_roots[0]}"
 framework="$app/Contents/Frameworks/Sparkle.framework"
 rm -rf "$app/Contents/Frameworks"
 mkdir -p "$app/Contents/Frameworks"
