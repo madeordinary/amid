@@ -130,8 +130,9 @@ final class UpdateLifecycleTests: XCTestCase {
         again.checkForUpdates()
         fake.onStatus?(.available(version: "0.1.0", build: "4"))
         fake.onStatus?(.skipped(version: "0.1.0", build: "4"))
-        XCTAssertEqual(AppModel(arguments: ["Amid"], updateService: factory, updateDefaults: store, currentBuild: "3").updateStatus, .idle,
-                       "A skipped build is not offered again after a restart.")
+        let afterSkip = AppModel(arguments: ["Amid"], updateService: factory, updateDefaults: store, currentBuild: "3")
+        XCTAssertEqual(afterSkip.updateStatus, .skipped(version: "0.1.0", build: "4"), "A skipped build is not offered again after a restart.")
+        XCTAssertNil(afterSkip.updateOffer)
         let verification = AppModel(arguments: ["Amid", "--verification"], updateService: factory, updateDefaults: store, currentBuild: "3")
         XCTAssertEqual(verification.updateStatus, .unavailable)
     }
@@ -175,5 +176,71 @@ final class UpdateLifecycleTests: XCTestCase {
         let reloaded = HistoryStore(directory: directory, keyProvider: provider); await reloaded.load()
         let actions = await reloaded.metadata().actions
         XCTAssertEqual(actions.map(\.operation), ["gracefulStop"], "The Stop's audit record survives a quit during its verification.")
+    }
+
+    @MainActor
+    func testAFailedOrCancelledOperationNeverHidesAFoundUpdate() {
+        let fake = FakeUpdater(), store = defaults()
+        let first = AppModel(arguments: ["Amid"], updateService: { fake }, updateDefaults: store, currentBuild: "3")
+        first.checkForUpdates()
+        fake.onStatus?(.available(version: "0.1.0", build: "4"))
+        let model = AppModel(arguments: ["Amid"], updateService: { fake }, updateDefaults: store, currentBuild: "3")
+        model.installUpdate()
+        fake.onStatus?(.idle)
+        XCTAssertEqual(model.updateStatus, .available(version: "0.1.0", build: "4"), "Cancelling the install window keeps the offer.")
+        fake.onStatus?(.failed)
+        XCTAssertEqual(model.updateStatus, .failed)
+        XCTAssertEqual(model.updateOffer, UpdateOffer(version: "0.1.0", build: "4"), "An offline check keeps the install button.")
+        model.installUpdate()
+        XCTAssertEqual(fake.installs, 2)
+    }
+
+    @MainActor
+    func testTheWeeklyCheckReportsASkippedBuildAsSkippedAndCheckNowClearsIt() {
+        let fake = FakeUpdater(), store = defaults(), start = Date(timeIntervalSince1970: 1_800_000_000)
+        let first = AppModel(arguments: ["Amid"], updateService: { fake }, updateDefaults: store, currentBuild: "3")
+        first.checkForUpdates()
+        fake.onStatus?(.available(version: "0.1.0", build: "4"))
+        fake.onStatus?(.skipped(version: "0.1.0", build: "4"))
+        let model = AppModel(arguments: ["Amid"], updateService: { fake }, updateDefaults: store, currentBuild: "3")
+        model.settings.updateChecks = true
+        model.checkForUpdatesIfDue(now: start.addingTimeInterval(8 * 86_400))
+        fake.onStatus?(.upToDate)
+        XCTAssertEqual(model.updateStatus, .skipped(version: "0.1.0", build: "4"), "Sparkle hides the skipped build from the weekly check.")
+        model.checkForUpdates()
+        fake.onStatus?(.upToDate)
+        XCTAssertEqual(model.updateStatus, .upToDate, "Check Now sees skipped builds, so up to date means none is newer.")
+        XCTAssertEqual(AppModel(arguments: ["Amid"], updateService: { fake }, updateDefaults: store, currentBuild: "3").updateStatus, .idle)
+    }
+
+    @MainActor
+    func testAnOfferFoundOnAnotherChannelIsNotRestored() {
+        let fake = FakeUpdater(), store = defaults()
+        let preview = AppModel(arguments: ["Amid"], updateService: { fake }, updateDefaults: store, currentBuild: "5", releaseChannel: "preview")
+        preview.checkForUpdates()
+        fake.onStatus?(.available(version: "0.2.0", build: "6"))
+        let stable = AppModel(arguments: ["Amid"], updateService: { fake }, updateDefaults: store, currentBuild: "5", releaseChannel: nil)
+        XCTAssertNil(stable.updateOffer, "A stable build's feed may not offer a preview build.")
+        XCTAssertEqual(stable.updateStatus, .idle)
+    }
+
+    @MainActor
+    func testQuitWaitsForAClearInProgressAndNothingStartsAfterIt() async {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("amid-owned-update-clear-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = HistoryStore(directory: directory, keyProvider: EphemeralHistoryKeyProvider())
+        await store.updateSettings(.init(retention: .week))
+        let model = AppModel(store: store, arguments: ["Amid"], updateDefaults: defaults())
+        await model.retryStore()
+        let clear = Task { @MainActor in await model.clearHistory() }
+        while !model.clearingHistory { await Task.yield() }
+        await model.prepareToQuit()
+        // In tests the Clear usually reaches the store before quit's flush anyway; the interleaving cannot be forced
+        // here, so this checks the result (quit returns after the Clear) rather than reproducing the race.
+        XCTAssertFalse(model.clearingHistory, "Quit replies only after the Clear has reached the store.")
+        await clear.value
+        let paused = model.settings.paused
+        model.togglePause()
+        XCTAssertEqual(model.settings.paused, paused, "Pause does not change once quit begins.")
     }
 }

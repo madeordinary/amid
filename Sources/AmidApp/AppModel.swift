@@ -104,7 +104,7 @@ final class AppModel {
     private var savingSettings = false
     // True while saved settings load; the draft holds only defaults until importSavedSettings().
     private(set) var settingsLoading = false
-    private var clearingHistory = false
+    private(set) var clearingHistory = false
     var sleeping = false
     var locked: Bool { sessionInactive || screenLocked }
     var busy = false
@@ -146,22 +146,29 @@ final class AppModel {
     private let updateDefaults: UserDefaults
     static let lastUpdateAttemptKey = "AmidLastUpdateCheckAttempt"
     static let offeredUpdateKey = "AmidOfferedUpdate"
+    static let skippedUpdateKey = "AmidSkippedUpdate"
+    /// The update a check found, kept apart from the latest check's status: a failed or cancelled operation never hides it.
+    private(set) var updateOffer: UpdateOffer?
+    /// The build the person skipped. The weekly check cannot see it, so it is not reported as "up to date".
+    private var skippedUpdate: UpdateOffer?
+    private let currentBuild: String?
+    private let releaseChannel: String?
+    private var lastCheckUserInitiated = true
     private var stopsInFlight = 0
+    /// The observation generation a quit replaced, so a Stop already under way can still record its result.
+    private var quitFromGeneration: Int?
     var updatesSupported: Bool { makeUpdater != nil }
     init(store: HistoryStore? = nil, arguments: [String] = CommandLine.arguments,
          updateService: (@MainActor () -> (any UpdateService)?)? = nil, updateDefaults: UserDefaults = .standard,
-         currentBuild: String? = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) {
+         currentBuild: String? = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
+         releaseChannel: String? = Bundle.main.object(forInfoDictionaryKey: "AmidReleaseChannel") as? String) {
         self.store = store
         let verification = arguments.contains("--verification") || arguments.contains("--performance-verification")
         makeUpdater = verification ? nil : updateService
         updateStatus = verification || updateService == nil ? .unavailable : .idle
         self.updateDefaults = updateDefaults
-        // An update found before a restart stays offered until it is installed or skipped; nothing is fetched for it.
-        if makeUpdater != nil, let saved = updateDefaults.dictionary(forKey: Self.offeredUpdateKey) as? [String: String],
-           let version = saved["version"], let build = saved["build"] {
-            if UpdateOffer(version: version, build: build).isNewer(than: currentBuild) { updateStatus = .available(version: version, build: build) }
-            else { updateDefaults.removeObject(forKey: Self.offeredUpdateKey) }
-        }
+        self.currentBuild = currentBuild
+        self.releaseChannel = releaseChannel
         isVerification = arguments.contains("--verification") || arguments.contains("--performance-verification")
         isPerformanceVerification = arguments.contains("--performance-verification")
         seedRequest = VerificationHistorySeedRequest.parse(arguments: arguments)
@@ -170,6 +177,14 @@ final class AppModel {
            let requested = Destination(rawValue: arguments[index + 1]) { destination = requested }
         if isVerification, let index = arguments.firstIndex(of: "--verification-render-panel"), arguments.indices.contains(index + 1),
            arguments[index + 1].hasPrefix("/") { panelRenderPath = arguments[index + 1] }
+        // A found or skipped update is remembered across restarts, offline, until this build reaches it. One saved by a
+        // build on another channel is dropped: this build's feed might not offer it.
+        if makeUpdater != nil {
+            updateOffer = restoredOffer(Self.offeredUpdateKey)
+            skippedUpdate = restoredOffer(Self.skippedUpdateKey)
+            if let offer = updateOffer { updateStatus = .available(version: offer.version, build: offer.build) }
+            else if let skipped = skippedUpdate { updateStatus = .skipped(version: skipped.version, build: skipped.build) }
+        }
     }
     /// Verification-only: an absolute PNG path the menu panel is rendered to after a few samples.
     private(set) var panelRenderPath: String?
@@ -601,7 +616,7 @@ final class AppModel {
         return points
     }
     func togglePause() {
-        guard !settingsLoading else { return }
+        guard !settingsLoading, !quitting else { return }
         benchmarkSession?.invalidate("Monitoring pause changed during the run.")
         generation += 1
         settings.paused.toggle()
@@ -627,6 +642,7 @@ final class AppModel {
         Task { await saveSettings() }
     }
     func clearHistory() async {
+        guard !quitting else { return }
         benchmarkSession?.invalidate("History was cleared during the run.")
         generation += 1
         clearingHistory = true
@@ -685,7 +701,9 @@ final class AppModel {
             return ActionSafety.confirm(preview: refused, current: .empty, confirmed: confirmed)
         }
         let result = await operation()
-        guard activeGeneration == generation, !paused, !sleeping, !locked, !clearingHistory else { return result }
+        // Only quit may have replaced the generation since this Stop began; then it still records what it did.
+        guard activeGeneration == generation || (quitting && activeGeneration == quitFromGeneration),
+              !paused, !sleeping, !locked, !clearingHistory else { return result }
         if confirmed {
             // The previewed owner is checked against exclusions too: the target may have left every later snapshot.
             await store?.recordAction(ActionRecord(operation: "gracefulStop", result: result.message, targetID: result.targetID),
@@ -773,18 +791,47 @@ final class AppModel {
         updater = made
         return made
     }
+    private func restoredOffer(_ key: String) -> UpdateOffer? {
+        guard let saved = updateDefaults.dictionary(forKey: key) as? [String: String], let version = saved["version"],
+              let build = saved["build"], saved["channel"] == (releaseChannel ?? ""),
+              UpdateOffer(version: version, build: build).isNewer(than: currentBuild) else {
+            updateDefaults.removeObject(forKey: key)
+            return nil
+        }
+        return UpdateOffer(version: version, build: build)
+    }
+    private func remember(_ offer: UpdateOffer?, _ key: String) {
+        if let offer { updateDefaults.set(["version": offer.version, "build": offer.build, "channel": releaseChannel ?? ""], forKey: key) }
+        else { updateDefaults.removeObject(forKey: key) }
+    }
     private func updateStatusChanged(_ status: UpdateStatus) {
-        updateStatus = status
         switch status {
-        case let .available(version, build): updateDefaults.set(["version": version, "build": build], forKey: Self.offeredUpdateKey)
-        case .upToDate, .skipped, .incompatible: updateDefaults.removeObject(forKey: Self.offeredUpdateKey)
+        case let .available(version, build):
+            updateOffer = UpdateOffer(version: version, build: build); skippedUpdate = nil
+        case let .skipped(version, build):
+            updateOffer = nil; skippedUpdate = UpdateOffer(version: version, build: build)
+        case .upToDate:
+            updateOffer = nil
+            // Check Now also sees skipped builds, so "up to date" there means none is newer. The weekly check does not.
+            if lastCheckUserInitiated { skippedUpdate = nil }
+            if let skipped = skippedUpdate {
+                remember(nil, Self.offeredUpdateKey)
+                updateStatus = .skipped(version: skipped.version, build: skipped.build)
+                return
+            }
+        case .incompatible:
+            updateOffer = nil
         case .unavailable, .idle, .checking, .failed: break
         }
+        remember(updateOffer, Self.offeredUpdateKey); remember(skippedUpdate, Self.skippedUpdateKey)
+        if status == .idle, let offer = updateOffer { updateStatus = .available(version: offer.version, build: offer.build) }
+        else { updateStatus = status }
     }
     /// Check Now, or the weekly check once it is due. Reads only the signed update feed.
     func checkForUpdates(now: Date = Date(), userInitiated: Bool = true) {
         guard !quitting, let updater = updaterForUse() else { return }
         updateDefaults.set(now, forKey: Self.lastUpdateAttemptKey)
+        lastCheckUserInitiated = userInitiated
         updateStatus = .checking
         updater.probe(userInitiated: userInitiated)
     }
@@ -799,7 +846,7 @@ final class AppModel {
     }
     /// Starts an install session after the person clicked Install; the updater asks again before relaunching.
     func installUpdate() {
-        guard !quitting, case .available = updateStatus, let updater = updaterForUse() else { return }
+        guard !quitting, updateOffer != nil, let updater = updaterForUse() else { return }
         updater.install()
     }
     private func resumeHeldRelaunch() { if readyToRelaunchForUpdate { updater?.resumeIfReady() } }
@@ -808,18 +855,19 @@ final class AppModel {
         // Captured before the first suspension: a Retry import or a Clear in progress decides preferences, so a pre-import
         // draft is never committed over the saved ones.
         let finalSettings = settings, importPending = settingsLoading || clearingHistory
-        // A confirmed Stop may still be waiting for its target to exit. Let it finish and record its audit entry before
-        // observation is invalidated, for at most 15 seconds (its own verification ends after 10).
-        for _ in 0..<150 where stopsInFlight > 0 { try? await Task.sleep(for: .milliseconds(100)) }
         invalidateHistoryPresentation()
         overviewSourceCleared = true
         overviewPresentation = OverviewPresentation()
         benchmarkSession?.invalidate("The application quit before benchmark completion.")
         benchmarkSession?.finish(active: false)
         if let phase = benchmarkSession?.evidence.phase { pipelineProfile?.finish(benchmarkPhase:phase.rawValue) }
+        quitFromGeneration = generation
         generation += 1; loop?.cancel(); benchmarkTask?.cancel()
         selectedProcess = nil; selectedGroupID = nil
         historyEntity = "system"
+        // A confirmed Clear or Stop already under way finishes first: the Clear must reach the store before the final
+        // flush, and a Stop records its audit entry. At most 15 seconds; a Stop's own verification ends after 10.
+        for _ in 0..<150 where stopsInFlight > 0 || clearingHistory { try? await Task.sleep(for: .milliseconds(100)) }
         await actions.resetObservation()
         // A preference change whose save had not reached the store yet is committed with the final flush; later saves stop.
         if !importPending, !settingsLoading, let saved = await store?.metadata().settings, saved != finalSettings { await store?.updateSettings(finalSettings) }

@@ -78,7 +78,7 @@ struct SettingsScreen: View {
                     HStack {
                         Text(UpdateDisclosure.status(model.updateStatus)).foregroundStyle(.secondary)
                         Spacer()
-                        if case .available = model.updateStatus { Button("Install Update…") { model.installUpdate() } }
+                        if model.updateOffer != nil { Button("Install Update…") { model.installUpdate() } }
                         Button("Check Now") { model.checkForUpdates() }.disabled(model.updateStatus == .checking)
                     }
                     Text(UpdateDisclosure.check + " " + UpdateDisclosure.install).font(.caption).foregroundStyle(.secondary)

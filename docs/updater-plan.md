@@ -7,8 +7,11 @@ Decisions made during implementation:
 - **XPC services removed.** Amid is not sandboxed, so Sparkle's Installer and Downloader services are unused; Sparkle's sandboxing guide allows removing them. Packaging deletes `XPCServices`; Autoupdate and Updater.app stay.
 - **Helpers signed without entitlements.** Sparkle's code-signing guide preserves entitlements only for Downloader.xpc. Autoupdate's bundled `com.apple.application-identifier` entitlement is therefore dropped, and the bundle check requires no entitlements on any signed item.
 - **Scheduled checks refused in code.** Besides the Info.plist keys and `automaticallyChecksForUpdates = false`, the updater delegate rejects Sparkle's background checks outright.
-- **Release notes as plain text** (`<description sparkle:format="plain-text">`).
-- **Local feed override for testing.** Sparkle reads `SUFeedURL` from Amid's user defaults before Info.plist. The loopback test sets it and removes it afterwards; any feed still has to carry Amid's signature.
+- **Release notes as plain text** (`<description sparkle:descriptionFormat="plain-text">`); Sparkle never fetches a notes page.
+- **The bundled feed always wins.** Sparkle would read a `SUFeedURL` saved in user defaults before Info.plist; Amid clears any saved URL and supplies the bundled one itself. The only override is a launch argument for local tests, `--update-feed http://127.0.0.1:<port>/appcast.xml`, which accepts plain HTTP on 127.0.0.1 only; that feed still has to carry Amid's signature.
+- **Found and skipped updates are remembered** across restarts, offline, with the channel of the build that found them; a build on another channel drops them. Check Now also shows a build the person skipped; the weekly check does not, and reports it as skipped rather than up to date.
+- **Quit waits** up to 15 seconds for a Clear or a confirmed Stop already under way, so the Clear reaches the store and the Stop records its result. No held relaunch runs once quit begins.
+- **The update key trusts generate_keys only.** The first `sign_update` run from a checkout asks for the login password; choose Always Allow.
 
 ## Goal
 
@@ -29,7 +32,7 @@ Sparkle 2 does both the check and the install, from **one signed feed at a fixed
 
 Published before any traffic and shown with the onboarding and Settings choices:
 
-- **Check:** one HTTPS GET of the feed URL. The request carries Sparkle's user agent (Amid version, Sparkle version, macOS version) and the IP address; no identifiers, history, process or project data.
+- **Check:** one HTTPS GET of the feed URL. The request carries Sparkle's user agent (`Amid/<version> Sparkle/<version>`) and the IP address; no identifiers, history, process or project data.
 - **Install (only after a click):** the archive from `github.com/madeordinary/amid/releases/download/<tag>/…`, which GitHub redirects to its release-asset servers (`release-assets.githubusercontent.com`, historically `objects.githubusercontent.com`). Same user agent and IP address.
 - **Local writes:** Sparkle's preferences in Amid's user defaults (update-session state, no measurements) and temporary update files.
 

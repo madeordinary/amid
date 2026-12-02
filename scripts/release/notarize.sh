@@ -10,15 +10,23 @@ export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Develope
 key=(--key "$AMID_NOTARY_KEY_PATH" --key-id "$AMID_NOTARY_KEY_ID" --issuer "$AMID_NOTARY_ISSUER")
 zip=("$work"/Amid-*-submission.zip)
 test "${#zip[@]}" -eq 1 && test -f "${zip[0]}"
-# The submission ID is saved only once Apple returns one, so a rerun after a dropped connection or a timeout resumes
-# waiting on the same submission instead of uploading again or refusing to start.
+# The submission ID is saved with the ZIP's SHA-256 only once Apple returns one, so a rerun after a dropped connection
+# or a timeout resumes waiting on that submission. A different ZIP in the same directory is refused, never resumed.
+digest="$(/usr/bin/shasum -a 256 "${zip[0]}" | awk '{print $1}')"
 if [ ! -s "$work/submission-id.txt" ]; then
     xcrun notarytool submit "${zip[0]}" "${key[@]}" --output-format json > "$work/submit.json.partial"
-    python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["id"])' "$work/submit.json.partial" > "$work/submission-id.txt.partial"
+    python3 -c 'import json, re, sys
+i = json.load(open(sys.argv[1])).get("id") or ""
+if not re.fullmatch(r"[0-9a-f-]{36}", i): raise SystemExit("notarytool returned no submission ID")
+print(i, sys.argv[2])' "$work/submit.json.partial" "$digest" > "$work/submission-id.txt.partial"
     mv "$work/submission-id.txt.partial" "$work/submission-id.txt"
     rm -f "$work/submit.json.partial"
 fi
-id="$(cat "$work/submission-id.txt")"
+read -r id saved_digest < "$work/submission-id.txt"
+if [ "$saved_digest" != "$digest" ]; then
+    echo "submission-id.txt belongs to a different ZIP; use a new work directory." >&2
+    exit 1
+fi
 xcrun notarytool wait "$id" "${key[@]}" --timeout 45m --output-format json > "$work/submission.json.partial"
 mv "$work/submission.json.partial" "$work/submission.json"
 cat "$work/submission.json"; echo

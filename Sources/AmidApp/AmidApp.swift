@@ -59,7 +59,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let model else { return }
         Task { await model.start() }
     }
+    private var terminating = false
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // A second Quit (or an update restart) while the first is still saving waits for that one's reply.
+        guard !terminating else { return .terminateLater }
+        terminating = true
         Task { await model?.prepareToQuit(); sender.reply(toApplicationShouldTerminate: true) }
         return .terminateLater
     }

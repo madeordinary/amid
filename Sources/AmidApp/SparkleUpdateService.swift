@@ -13,7 +13,6 @@ final class SparkleUpdateService: NSObject, UpdateService, SPUUpdaterDelegate {
     private let feed: String?
     private var last: UpdateStatus = .idle
     private var found: UpdateStatus?
-    private var weeklyProbe = false
     private var heldRelaunch: (() -> Void)?
     private var started = false
     private lazy var controller = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: self, userDriverDelegate: nil)
@@ -40,20 +39,19 @@ final class SparkleUpdateService: NSObject, UpdateService, SPUUpdaterDelegate {
     func probe(userInitiated: Bool) {
         guard let updater = startedUpdater() else { return emit(.failed) }
         // A probe during an install session would do nothing; keep showing what is known.
-        guard !updater.sessionInProgress else { return emit(last) }
+        guard !updater.sessionInProgress else { return emit(found ?? last) }
         // Sparkle's probe hides skipped builds. A check the person started shows them again, as Sparkle's own does.
         if userInitiated {
             for key in ["SUSkippedVersion", "SUSkippedMajorVersion", "SUSkippedMajorSubreleaseVersion"] { UserDefaults.standard.removeObject(forKey: key) }
         }
         found = nil
-        weeklyProbe = !userInitiated
         updater.checkForUpdateInformation()
     }
 
     func install() {
-        guard startedUpdater() != nil else { return emit(.failed) }
-        found = nil
-        weeklyProbe = false
+        guard let updater = startedUpdater() else { return emit(.failed) }
+        // A second click only brings the open install window forward; what that session found still stands.
+        if !updater.sessionInProgress { found = nil }
         NSApplication.shared.activate(ignoringOtherApps: true)
         controller.checkForUpdates(nil)
     }
@@ -122,12 +120,8 @@ final class SparkleUpdateService: NSObject, UpdateService, SPUUpdaterDelegate {
         guard updateCheck != .updatesInBackground else { return }
         guard let error = error as NSError? else { return emit(found ?? last) }
         if found == .incompatible { return emit(.incompatible) }
-        if error.domain == SUSparkleErrorDomain, error.code == Int(SUError.noUpdateError.rawValue) {
-            // The weekly check cannot see a skipped build, so it leaves "Skipped" in place.
-            if weeklyProbe, case .skipped = last { return emit(last) }
-            return emit(.upToDate)
-        }
-        if error.domain == SUSparkleErrorDomain, error.code == Int(SUError.installationCanceledError.rawValue) { return emit(last) }
+        if error.domain == SUSparkleErrorDomain, error.code == Int(SUError.noUpdateError.rawValue) { return emit(.upToDate) }
+        if error.domain == SUSparkleErrorDomain, error.code == Int(SUError.installationCanceledError.rawValue) { return emit(found ?? last) }
         emit(.failed)
     }
 

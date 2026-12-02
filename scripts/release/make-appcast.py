@@ -8,6 +8,9 @@ adds or replaces this build's item at the top of the feed, then signs and verifi
 kept only if the existing feed still verifies, so an unreviewed edit to an older item is never re-signed. Only preview
 builds tag their item with a channel; stable builds use Sparkle's default channel. --download-base and --feed exist
 for local end-to-end tests over loopback; a release uses the defaults.
+
+The Keychain lets only generate_keys, which created the key, use it silently. The first sign_update run from a given
+checkout asks for the login password; choose Always Allow so later runs from that checkout do not ask again.
 """
 import argparse
 from datetime import datetime, timezone
@@ -58,10 +61,15 @@ def main():
     subprocess.run([*signer, "--verify", archive, signature], check=True)
 
     ET.register_namespace("sparkle", SPARKLE)
+    scratch_dir = tempfile.TemporaryDirectory(dir=args.feed.resolve().parent)
+    scratch = Path(scratch_dir.name)
     if args.feed.exists():
-        # Older items are re-signed below, so the feed as it stands must carry Amid's valid signature first.
-        subprocess.run([*signer, "--verify", args.feed], check=True)
-        rss = ET.parse(args.feed).getroot()  # The parser drops the old signature comment; the feed is re-signed below.
+        # Older items are re-signed below, so the feed must carry Amid's valid signature first. One private copy is
+        # both verified and parsed, so a file replaced in between cannot slip unverified items in.
+        previous = scratch / "previous.xml"
+        previous.write_bytes(args.feed.read_bytes())
+        subprocess.run([*signer, "--verify", previous], check=True)
+        rss = ET.parse(previous).getroot()  # The parser drops the old signature comment; the feed is re-signed below.
         channel = rss.find("channel")
     else:
         rss = ET.Element("rss", {"version": "2.0"})
@@ -86,8 +94,8 @@ def main():
     position = list(channel).index(channel.find("title")) + 1
     channel.insert(position, item)
 
-    with tempfile.TemporaryDirectory(dir=args.feed.resolve().parent) as scratch:
-        feed = Path(scratch) / "appcast.xml"
+    with scratch_dir:
+        feed = scratch / "appcast.xml"
         ET.indent(rss)
         ET.ElementTree(rss).write(feed, encoding="utf-8", xml_declaration=True)
         subprocess.run([*signer, feed], check=True)
