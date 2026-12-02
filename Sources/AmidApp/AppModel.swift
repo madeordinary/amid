@@ -139,8 +139,21 @@ final class AppModel {
     private var observers: [NSObjectProtocol] = []
     private var dismissedAlertIDs: Set<UUID> = []
     private var lastRefresh: Date?
-    init(store: HistoryStore? = nil, arguments: [String] = CommandLine.arguments) {
+    /// Update checks and installs. The updater is created on first use and never for verification launches.
+    private(set) var updateStatus: UpdateStatus
+    private let makeUpdater: (@MainActor () -> (any UpdateService)?)?
+    private var updater: (any UpdateService)?
+    private let updateDefaults: UserDefaults
+    static let lastUpdateAttemptKey = "AmidLastUpdateCheckAttempt"
+    private var stopsInFlight = 0
+    var updatesSupported: Bool { makeUpdater != nil }
+    init(store: HistoryStore? = nil, arguments: [String] = CommandLine.arguments,
+         updateService: (@MainActor () -> (any UpdateService)?)? = nil, updateDefaults: UserDefaults = .standard) {
         self.store = store
+        let verification = arguments.contains("--verification") || arguments.contains("--performance-verification")
+        makeUpdater = verification ? nil : updateService
+        updateStatus = verification || updateService == nil ? .unavailable : .idle
+        self.updateDefaults = updateDefaults
         isVerification = arguments.contains("--verification") || arguments.contains("--performance-verification")
         isPerformanceVerification = arguments.contains("--performance-verification")
         seedRequest = VerificationHistorySeedRequest.parse(arguments: arguments)
@@ -284,6 +297,7 @@ final class AppModel {
     func refresh() async {
         // After quit begins the store has been flushed and its RAM cleared; nothing may sample or ingest again.
         guard !verificationStartupFailed, !quitting else { return }
+        checkForUpdatesIfDue()
         let expiryToken = pipelineProfile?.begin(.expiry)
         await expireMemoryHistory()
         await actions.expirePreviews()
@@ -361,9 +375,10 @@ final class AppModel {
             await delivery(event)
         }
     }
-    func acceptHistory(_ retention: HistoryRetention) async {
+    func acceptHistory(_ retention: HistoryRetention, updateChecks: Bool = false) async {
         guard !settingsLoading, !quitting else { return }
         settings.retention = retention
+        if updatesSupported { settings.updateChecks = updateChecks }
         await saveSettings()
         guard !quitting else { return }
         showOnboarding = false
@@ -406,7 +421,7 @@ final class AppModel {
         benchmarkSession?.invalidate("Settings changed during the run.")
         guard !savingSettings else { return }
         savingSettings = true
-        defer { savingSettings = false }
+        defer { savingSettings = false; resumeHeldRelaunch() }
         repeat {
             // Never write a pre-load draft over saved settings; the pending import replaces it. Checked before the store
             // read (which would wait behind a load) and again after it, so nothing suspends between the check and the write.
@@ -470,6 +485,7 @@ final class AppModel {
     private func importSavedSettings() async {
         if let state = await store?.metadata() { settings = state.settings }
         settingsLoading = false
+        resumeHeldRelaunch()
         let migrated = ExclusionMigration.applications(settings.excludedApplications)
         if migrated != settings.excludedApplications, !quitting { settings.excludedApplications = migrated; await saveSettings() }
         await syncStore()
@@ -625,6 +641,7 @@ final class AppModel {
         await alerts.reset(); dismissedAlertIDs.removeAll()
         if recovered != nil { await configureAlerts() }
         clearingHistory = false
+        resumeHeldRelaunch()
         await syncStore()
     }
     func retryStore() async {
@@ -652,6 +669,8 @@ final class AppModel {
         }
     }
     func finishStop(_ preview: StopPreview, confirmed: Bool, operation: () async -> StopResult) async -> StopResult {
+        stopsInFlight += 1
+        defer { stopsInFlight -= 1; resumeHeldRelaunch() }
         let activeGeneration = generation
         guard !paused, !sleeping, !locked, !clearingHistory, !quitting else {
             let refused = StopPreview.unavailable(process: preview.process, reason: localized("Monitoring is suspended; review after resuming."))
@@ -735,6 +754,38 @@ final class AppModel {
             await syncStore()
         } else { await refresh() }
     }
+    /// Whether a relaunch for an update may quit the app now: never during a Clear, a settings import or save, or a Stop.
+    var readyToRelaunchForUpdate: Bool { !clearingHistory && !settingsLoading && !savingSettings && stopsInFlight == 0 }
+    private func updaterForUse() -> (any UpdateService)? {
+        if let updater { return updater }
+        guard let made = makeUpdater?() else { return nil }
+        made.onStatus = { [weak self] status in self?.updateStatus = status }
+        made.readyToRelaunch = { [weak self] in self?.readyToRelaunchForUpdate ?? true }
+        updater = made
+        return made
+    }
+    /// A check from Settings, or the weekly check once it is due. Reads only the signed update feed.
+    func checkForUpdates(now: Date = Date()) {
+        guard !quitting, let updater = updaterForUse() else { return }
+        updateDefaults.set(now, forKey: Self.lastUpdateAttemptKey)
+        updateStatus = .checking
+        updater.probe()
+    }
+    /// The weekly check: only when chosen, at most once a week across launches, and never while monitoring is paused,
+    /// the screen is locked, the Mac sleeps, history is being cleared, settings are loading or the app quits.
+    func checkForUpdatesIfDue(now: Date = Date()) {
+        guard makeUpdater != nil else { return }
+        let last = updateDefaults.object(forKey: Self.lastUpdateAttemptKey) as? Date
+        guard UpdateSchedule.isDue(enabled: settings.updateChecks, lastAttempt: last, now: now,
+                                   blocked: paused || locked || sleeping || clearingHistory || quitting || settingsLoading) else { return }
+        checkForUpdates(now: now)
+    }
+    /// Starts an install session after the person clicked Install; the updater asks again before relaunching.
+    func installUpdate() {
+        guard !quitting, case .available = updateStatus, let updater else { return }
+        updater.install()
+    }
+    private func resumeHeldRelaunch() { if readyToRelaunchForUpdate { updater?.resumeIfReady() } }
     func prepareToQuit() async {
         quitting = true
         // Captured before the first suspension: a Retry import or a Clear in progress decides preferences, so a pre-import

@@ -47,6 +47,13 @@ struct MenuPanel: View {
                     chip(localizedFormat("%ld alerts", model.alertEvents.filter { $0.recoveredAt == nil }.count), symbol: "bell") { open(.alerts) }
                 }
             }
+            if case .available = model.updateStatus {
+                HStack {
+                    Label(UpdateDisclosure.status(model.updateStatus), systemImage: "arrow.down.circle").font(.callout)
+                    Spacer()
+                    Button("Install…") { model.installUpdate() }
+                }
+            }
             HStack {
                 Button("Open Amid") { open(model.destination) }.buttonStyle(.borderedProminent).keyboardShortcut("o")
                 Spacer()

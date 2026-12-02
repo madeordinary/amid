@@ -4,6 +4,7 @@ import AmidCore
 struct OnboardingScreen: View {
     @Bindable var model: AppModel
     @State private var retention: HistoryRetention = .week
+    @State private var updateChecks = false
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
             HStack(spacing: 16) {
@@ -23,12 +24,21 @@ struct OnboardingScreen: View {
                 Text(retention == .off ? "Off keeps a 15-minute memory ring only, cleared on lock or quit. Your preferences and aliases are encrypted locally." : "Only compact aggregates are retained, encrypted with a per-install Keychain key. Change retention or clear history at any time.")
                     .font(.callout).foregroundStyle(.secondary)
             }
-            Text("Notifications, launch at login and update checks start off. You can choose notifications and launch at login in Settings. This local build makes no update requests.")
-                .font(.callout).foregroundStyle(.secondary)
+            if model.updatesSupported {
+                VStack(alignment: .leading, spacing: 6) {
+                    Toggle("Check for updates weekly", isOn: $updateChecks)
+                    Text(UpdateDisclosure.check).font(.callout).foregroundStyle(.secondary)
+                }
+                Text("Notifications and launch at login start off. You can choose them, and change update checks, in Settings.")
+                    .font(.callout).foregroundStyle(.secondary)
+            } else {
+                Text("Notifications, launch at login and update checks start off. You can choose notifications and launch at login in Settings. This build makes no update requests.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
             HStack {
                 Text("Nothing is sampled before you continue.").font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button("Start observing") { Task { await model.acceptHistory(retention) } }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                Button("Start observing") { Task { await model.acceptHistory(retention, updateChecks: updateChecks) } }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
             }
         }.padding(32).frame(width: 680).fixedSize(horizontal: false, vertical: true)
     }
@@ -62,8 +72,20 @@ struct SettingsScreen: View {
                 Toggle("Launch at login", isOn: Binding(get: { model.settings.launchAtLogin }, set: { enabled in Task { await model.launchAtLogin(enabled) } }))
                 Toggle("Deliver macOS notifications", isOn: Binding(get: { model.settings.notificationsEnabled }, set: { enabled in Task { await model.notifications(enabled) } }))
                 Text("In-app alerts work without notification permission. Denying permission does not disable monitoring.").font(.caption).foregroundStyle(.secondary)
-                LabeledContent("Update checks", value: "Off · no update endpoint in this local build")
-                Text("The app makes no update requests. A release updater requires a published domain and field list plus a separate choice before any traffic.").font(.caption).foregroundStyle(.secondary)
+                if model.updatesSupported {
+                    Toggle("Check for updates weekly", isOn: Binding(get: { model.settings.updateChecks }, set: { model.settings.updateChecks = $0; save() }))
+                        .disabled(model.settingsLoading)
+                    HStack {
+                        Text(UpdateDisclosure.status(model.updateStatus)).foregroundStyle(.secondary)
+                        Spacer()
+                        if case .available = model.updateStatus { Button("Install Update…") { model.installUpdate() } }
+                        Button("Check Now") { model.checkForUpdates() }.disabled(model.updateStatus == .checking)
+                    }
+                    Text(UpdateDisclosure.check + " " + UpdateDisclosure.install).font(.caption).foregroundStyle(.secondary)
+                } else {
+                    LabeledContent("Update checks", value: localized("Not available in this build"))
+                    Text("This build makes no update requests.").font(.caption).foregroundStyle(.secondary)
+                }
             }
             Section("Alert rules") {
                 ForEach(AlertCategory.allCases, id: \.rawValue) { category in
