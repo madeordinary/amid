@@ -68,8 +68,8 @@ final class HistoryCatalogTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(described.buckets.map(\.count).reduce(0, +), expected.aggregates.count)
         XCTAssertEqual(Set(described.entities.map(\.id)), Set(names.map(\.id)))
         let reloaded = HistoryStore(directory: dir, keyProvider: provider); await reloaded.load()
-        let reads = await reloaded.pagingDiagnostics().bucketReads
-        XCTAssertEqual(reads, 0, "Digest-matched generations are not decoded at launch.")
+        let reads = await reloaded.pagingDiagnostics().bucketReads, decodes = await reloaded.launchDecodeCount()
+        XCTAssertEqual(reads, 0); XCTAssertEqual(decodes, 0, "Digest-matched generations are not decoded at launch.")
         let metadata = await reloaded.metadata(); XCTAssertNil(metadata.error); XCTAssertEqual(metadata.aggregateCount, expected.aggregates.count)
         let reloadedNames = await reloaded.entities(); XCTAssertEqual(reloadedNames, names)
         let state = await reloaded.state(); XCTAssertEqual(try encoded(state), try encoded(expected))
@@ -107,11 +107,13 @@ final class HistoryCatalogTests: XCTestCase, @unchecked Sendable {
         }
         let files = try HistoryFormatFixtures.writeVersionThree(dir, key: key, groups: [[row("system", start.addingTimeInterval(-300)), row("app:legacy", start.addingTimeInterval(-300))], [row("system", start.addingTimeInterval(-240))]])
         let first = HistoryStore(directory: dir, keyProvider: provider); await first.load()
+        let firstDecodes = await first.launchDecodeCount(); XCTAssertEqual(firstDecodes, files.count, "Without a catalog every generation is decoded.")
         let expected = await first.state(); XCTAssertNil(expected.error); XCTAssertEqual(expected.aggregates.count, 3)
         XCTAssertEqual(try manifest(dir, key: key).version, 4)
         XCTAssertEqual(try catalog(dir, key: key).buckets.map(\.path).sorted(), files.sorted(), "The upgrade load writes a catalog.")
         let second = HistoryStore(directory: dir, keyProvider: provider); await second.load()
-        let reads = await second.pagingDiagnostics().bucketReads; XCTAssertEqual(reads, 0)
+        let reads = await second.pagingDiagnostics().bucketReads, decodes = await second.launchDecodeCount()
+        XCTAssertEqual(reads, 0); XCTAssertEqual(decodes, 0)
         let state = await second.state(); XCTAssertNil(state.error); XCTAssertEqual(try encoded(state), try encoded(expected))
         let names = await second.entities(); XCTAssertEqual(names.map(\.name), ["Owned system", "Owned app:legacy"])
     }
@@ -131,6 +133,16 @@ final class HistoryCatalogTests: XCTestCase, @unchecked Sendable {
                 var buckets = object["buckets"] as! [[String: Any]]
                 for field in ["first", "last", "end"] { buckets[0][field] = (buckets[0][field] as! Double) + 86400 }
                 object["buckets"] = buckets }),
+            // Minute generations are uniform: one start and resolution per row, one row per member.
+            ("uniform with a short end", { object in
+                var buckets = object["buckets"] as! [[String: Any]]; precondition(buckets[0]["uniform"] as! Bool)
+                buckets[0]["end"] = (buckets[0]["first"] as! Double) + 1; object["buckets"] = buckets }),
+            ("uniform with more rows than members", { object in
+                var buckets = object["buckets"] as! [[String: Any]]; precondition(buckets[0]["uniform"] as! Bool)
+                buckets[0]["count"] = (buckets[0]["count"] as! Int) + 1; object["buckets"] = buckets }),
+            ("uniform spanning two starts", { object in
+                var buckets = object["buckets"] as! [[String: Any]]; precondition(buckets[0]["uniform"] as! Bool)
+                buckets[0]["last"] = (buckets[0]["first"] as! Double) + 30; object["buckets"] = buckets }),
         ]
         for (label, change) in cases {
             let dir = location(); defer { try? FileManager.default.removeItem(at: dir) }
@@ -141,6 +153,56 @@ final class HistoryCatalogTests: XCTestCase, @unchecked Sendable {
             let store = HistoryStore(directory: dir, keyProvider: provider); await store.load()
             let metadata = await store.metadata(); XCTAssertNotNil(metadata.error, label)
             XCTAssertEqual(try Data(contentsOf: dir.appendingPathComponent("history.aesgcm")), before, label)
+        }
+    }
+
+    func testIncludeKeepsProjectRowsRecordedWhileTheAppWasExcluded() async throws {
+        let dir = location(); defer { try? FileManager.default.removeItem(at: dir) }
+        let provider = EphemeralHistoryKeyProvider()
+        let store = HistoryStore(directory: dir, keyProvider: provider)
+        let start = minute(-4)
+        await store.updateSettings(.init(retention: .week, excludedApplications: ["owned.a"]), now: start)
+        for offset in 0..<3 {
+            await store.ingest(snapshot(start.addingTimeInterval(Double(offset) * 60 + 1), [process(10, "owned.a", project: "/owned/project-a"), process(11, "owned.b", project: "/owned/project-b")]))
+        }
+        await store.flush()
+        func projectRows(_ state: HistoryState) -> Int { state.aggregates.filter { $0.entityID.hasPrefix("project:") }.count }
+        let before = projectRows(await store.state())
+        XCTAssertEqual(before, 3)
+        await store.updateSettings(.init(retention: .week), now: start.addingTimeInterval(200))
+        let after = projectRows(await store.state())
+        XCTAssertEqual(after, before, "Removing an app exclusion keeps project rows recorded without that app.")
+        let reloaded = HistoryStore(directory: dir, keyProvider: provider); await reloaded.load()
+        let reloadedRows = projectRows(await reloaded.state())
+        XCTAssertEqual(reloadedRows, before)
+    }
+
+    func testClearInterruptedOnEitherSideOfTheManifestAndRetriedKeepsSettingsAndAConsistentStore() async throws {
+        for stage in [HistoryCommitStage.generationsDurable, .manifestDurable] {
+            let dir = location(); defer { try? FileManager.default.removeItem(at: dir) }
+            let provider = EphemeralHistoryKeyProvider(), interruption = Interruption(stage)
+            let store = HistoryStore(directory: dir, keyProvider: provider, commitObserver: { try interruption.observe($0) })
+            let start = minute(-3)
+            await store.updateSettings(.init(retention: .week, excludedApplications: ["owned.x"]), now: start)
+            for offset in 0..<2 { await store.ingest(snapshot(start.addingTimeInterval(Double(offset) * 60 + 1), [process(10, "owned.a", project: "/owned/project-a")])) }
+            await store.flush()
+            let rows = await store.metadata().aggregateCount
+            XCTAssertGreaterThan(rows, 0)
+            interruption.arm(); await store.clear()
+            // Retrying on the same actor (whose failed commit set `failure`) still commits before deleting anything.
+            await store.clear()
+            let reloaded = HistoryStore(directory: dir, keyProvider: provider); await reloaded.load()
+            let metadata = await reloaded.metadata()
+            XCTAssertNil(metadata.error, "\(stage)")
+            XCTAssertEqual(metadata.settings.excludedApplications, ["owned.x"], "Clear never loses saved preferences (\(stage)).")
+            XCTAssertEqual(metadata.settings.retention, .week)
+            if stage == .generationsDurable {
+                XCTAssertEqual(metadata.aggregateCount, rows, "Interrupted before its manifest, Clear leaves the old store intact.")
+            } else {
+                XCTAssertEqual(metadata.aggregateCount, 0, "Interrupted after its manifest, Clear has committed.")
+                let leftovers = try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasPrefix("bucket-") }
+                XCTAssertTrue(leftovers.isEmpty, "The next load's directory scan deletes the old generations.")
+            }
         }
     }
 

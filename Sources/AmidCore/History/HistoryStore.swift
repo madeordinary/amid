@@ -23,7 +23,11 @@ public actor HistoryStore {
     private let commitObserver: @Sendable (HistoryCommitStage) throws -> Void
     private let memoryObserver: (@Sendable (HistoryMemoryStage, Int, Int) -> Void)?
     private let loadReferenceDate: Date?
-    private var settings = HistorySettings()
+    private var settings = HistorySettings() {
+        didSet { if settings.excludedApplications != oldValue.excludedApplications { simulatorExclusions = settings.excludedApplications.filter { $0.hasPrefix("simruntime:") } } }
+    }
+    /// Simulator runtime exclusions, so rows and alerts recorded under legacy per-app IDs inside a runtime match them too.
+    private var simulatorExclusions = Set<String>()
     private var aggregates: [HistoryAggregate] = []
     private var alerts: [AlertEvent] = []
     private var actions: [ActionRecord] = []
@@ -69,6 +73,8 @@ public actor HistoryStore {
     private struct QueryCache { var entity: String; var buckets: [String:CachedBucket] }
     private var queryCaches: [QueryCache] = []
     private var bucketReads = 0
+    /// Generations decoded at launch because no digest-matched catalog summary described them.
+    private var launchDecodes = 0
     private var stagedWrites = 0
     private var dirtySegments = Set<String>()
     private var excludedAlertIDs = Set<String>()
@@ -111,7 +117,7 @@ public actor HistoryStore {
     }
     private func unavailable() {
         failure = "Encrypted history unavailable. Unlock Keychain or clear the app-owned store to recover. No plaintext fallback."
-        clearQueryCache()
+        clearQueryCache(); rolledHour = nil
     }
     private func readBucket(_ bucket: Bucket, using key: SymmetricKey) throws -> [HistoryAggregate] {
         let url = directory.appendingPathComponent(bucket.path)
@@ -184,6 +190,7 @@ public actor HistoryStore {
                         entry = try catalogued(summary,remap:remap); matched += 1
                     } else {
                         let rows = try JSONDecoder().decode([HistoryAggregate].self,from:decrypt(data,using:loadKey))
+                        launchDecodes += 1
                         entry = try describe(rows,path:name,bytes:data.count,digest:digest)
                     }
                     // A generation copied into another listed path cannot pass: its rows name a different logical bucket.
@@ -208,6 +215,8 @@ public actor HistoryStore {
         memoryObserver?(.decoded, candidate.values.reduce(0) { $0 + $1.count } + archive.aggregates.count, 0)
         memoryObserver?(.validated, candidate.values.reduce(0) { $0 + $1.count } + archive.aggregates.count, 0)
         settings = archive.settings; alerts = archive.alerts; actions = archive.actions
+        // App-keyed alerts follow current exclusions on load too (including legacy Simulator IDs under a runtime exclusion).
+        alerts.removeAll { applicationExcluded($0.entityID) }
         for (logical,entry) in candidate { setCatalog(logical,entry) }
         shortened = archive.shortenedByCap; bytes = encrypted.count + catalogBytes + candidate.values.reduce(0) { $0 + $1.bytes }; failure = nil
         for (logical,rows) in inlineGroups {
@@ -269,7 +278,7 @@ public actor HistoryStore {
     private func setCatalog(_ logical: String, _ entry: Bucket?) {
         let old = catalog[logical]
         if let entry { for token in entry.members { retainMember(token) }; catalog[logical] = entry } else { catalog.removeValue(forKey:logical) }
-        if let old { for token in old.members { releaseMember(token) }; if old.path != entry?.path { superseded.insert(old.path) } }
+        if let old { for token in old.members { releaseMember(token) }; if old.path != entry?.path { superseded.insert(old.path); if old.path == rolledHour?.path { rolledHour = nil } } }
     }
     private func resetDirectory() {
         catalog.removeAll(); tokens.removeAll(); entityRecords.removeAll(); memberRefs.removeAll(); workingMembers.removeAll(); entityListCache = nil
@@ -287,7 +296,12 @@ public actor HistoryStore {
         }
         members.sort()
         guard !members.isEmpty, summary.count >= members.count, zip(members,members.dropFirst()).allSatisfy({ $0 < $1 }) else { throw HistoryStorageError.invalidEnvelope }
-        return Bucket(path:summary.path,bytes:summary.bytes,count:summary.count,first:summary.first,last:summary.last,end:summary.end,resolution:summary.resolution,members:members,memberText:Self.memberText(members),migration:false,noncanonical:summary.noncanonical,digest:summary.sha256,uniform:summary.uniform && summary.first == summary.last)
+        // A uniform summary claims one start and resolution for every row, so each member has exactly one row ending at
+        // first + resolution; retention skips decoding it on that claim.
+        if summary.uniform {
+            guard summary.first == summary.last, summary.end == summary.first.addingTimeInterval(summary.resolution), summary.count == members.count else { throw HistoryStorageError.invalidEnvelope }
+        }
+        return Bucket(path:summary.path,bytes:summary.bytes,count:summary.count,first:summary.first,last:summary.last,end:summary.end,resolution:summary.resolution,members:members,memberText:Self.memberText(members),migration:false,noncanonical:summary.noncanonical,digest:summary.sha256,uniform:summary.uniform)
     }
     /// The launch catalog, or nil when absent or of a format this build does not use. An unauthenticated or malformed
     /// catalog (including one missing either table) fails closed like any other store file.
@@ -352,6 +366,7 @@ public actor HistoryStore {
         }
         return HistoryState(settings:settings,aggregates:values,alerts:alerts,actions:actions,recentSnapshots:recent,storageBytes:bytes,shortenedByCap:shortened,error:failure)
     }
+    func launchDecodeCount() -> Int { launchDecodes }
     func pagingDiagnostics() -> (residentRows: Int, bucketReads: Int, cachedPoints: Int, buckets: Int, committedIDs: Int, entityDirectoryCount: Int) { (aggregates.count,bucketReads,queryCaches.reduce(0) { $0 + $1.buckets.values.reduce(0) { $0 + $1.points.count } },catalog.count,workingCommittedIDs.count,entityRecords.count) }
     public func updateSettings(_ value: HistorySettings, now: Date = Date()) {
         let changedApps = settings.excludedApplications != value.excludedApplications
@@ -364,7 +379,8 @@ public actor HistoryStore {
         if changedApps || changedProjects { promoted = promoted.filter { !excluded($0.key) }; entityListCache = nil }
         if failure == nil && (changedApps || changedProjects) {
             // Folded Other sums cannot subtract a newly excluded contribution, so any exclusion change purges them.
-            func purged(_ id: String) -> Bool { excluded(id) || id == HistoryEntityID.other || (changedApps && id.hasPrefix("project:")) || (changedProjects && id.hasPrefix("app:")) }
+            // Only an added app exclusion taints project sums; rows recorded while an app was excluded stay valid after Include.
+            func purged(_ id: String) -> Bool { excluded(id) || id == HistoryEntityID.other || (addedApps && id.hasPrefix("project:")) || (changedProjects && id.hasPrefix("app:")) }
             let affected = Set(tokens.filter { purged($0.key) }.map(\.value))
             do {
                 var key: SymmetricKey?
@@ -376,15 +392,22 @@ public actor HistoryStore {
                 aggregates.removeAll { purged($0.entityID) }; rebuildAggregateIndex()
             } catch { unavailable() }
         }
-        // Process-keyed records (low-activity alerts, Stop records) keep their owner only while some snapshot in the RAM
-        // ring shows that process in a permitted application. After a new app exclusion, unproven ownership is purged.
-        func provablyPermitted(_ id: String) -> Bool {
-            recent.contains { snapshot in snapshot.processes.contains { process in
-                (id == process.id || id.hasPrefix(process.id + ":")) && !settings.excludedApplications.contains(process.applicationID) && !(process.projectPath.map { settings.excludedProjects.contains($0) } ?? false)
-            } }
+        // Process-keyed records (low-activity alerts, Stop records) keep their owner only while the RAM ring covers the record's
+        // whole lifetime and shows that process in a permitted application and never in an excluded one (a pid can exec into
+        // another app). After a new app exclusion, unproven ownership is purged; a still-active alert is recorded again.
+        func provablyPermitted(_ id: String, since: Date) -> Bool {
+            guard let oldest = recent.first?.timestamp, oldest <= since else { return false }
+            var sighted = false
+            for snapshot in recent {
+                for process in snapshot.processes where id == process.id || id.hasPrefix(process.id + ":") {
+                    if applicationExcluded(process.applicationID) || (process.projectPath.map { settings.excludedProjects.contains($0) } ?? false) { return false }
+                    sighted = true
+                }
+            }
+            return sighted
         }
-        alerts.removeAll { settings.excludedApplications.contains($0.entityID) || isExcludedEntity($0.entityID) || (changedProjects && [.appCPU,.appMemoryGrowth,.lowActivityServer].contains($0.category)) || (addedApps && $0.category == .lowActivityServer && !provablyPermitted($0.entityID)) }
-        actions.removeAll { isExcludedEntity($0.targetID) || (changedProjects && !settings.excludedProjects.isEmpty) || (addedApps && !provablyPermitted($0.targetID)) }
+        alerts.removeAll { applicationExcluded($0.entityID) || isExcludedEntity($0.entityID) || (changedProjects && [.appCPU,.appMemoryGrowth,.lowActivityServer].contains($0.category)) || (addedApps && $0.category == .lowActivityServer && !provablyPermitted($0.entityID, since: $0.startedAt)) }
+        actions.removeAll { isExcludedEntity($0.targetID) || (changedProjects && !settings.excludedProjects.isEmpty) || (addedApps && !provablyPermitted($0.targetID, since: $0.timestamp)) }
         revision &+= 1
         enforce(now:now); save()
     }
@@ -401,7 +424,12 @@ public actor HistoryStore {
         let raw = id.hasPrefix("app:") ? id.dropFirst(4) : id.hasPrefix("project:") ? id.dropFirst(8) : nil
         return raw.flatMap { settings.aliases[String($0)] } ?? name
     }
-    private func excluded(_ id: String) -> Bool { (id.hasPrefix("app:") && settings.excludedApplications.contains(String(id.dropFirst(4)))) || (id.hasPrefix("project:") && settings.excludedProjects.contains(String(id.dropFirst(8)))) }
+    /// An exact application exclusion, or a Simulator runtime exclusion covering a per-app ID recorded inside that runtime
+    /// before runtimes were grouped.
+    private func applicationExcluded(_ applicationID: String) -> Bool {
+        settings.excludedApplications.contains(applicationID) || (!simulatorExclusions.isEmpty && ExclusionMigration.runtimeID(applicationID).map(simulatorExclusions.contains) == true)
+    }
+    private func excluded(_ id: String) -> Bool { (id.hasPrefix("app:") && applicationExcluded(String(id.dropFirst(4)))) || (id.hasPrefix("project:") && settings.excludedProjects.contains(String(id.dropFirst(8)))) }
     private func excludedEntities(in snapshot: Snapshot) -> Set<String> {
         Set(snapshot.processes.filter { settings.excludedApplications.contains($0.applicationID) || ($0.projectPath.map { settings.excludedProjects.contains($0) } ?? false) }.flatMap { [$0.applicationID,$0.id] })
     }
@@ -590,8 +618,13 @@ public actor HistoryStore {
         recentEntitiesCache = result
         return result
     }
-    public func recordAction(_ record: ActionRecord) { guard !settings.paused, !excludedAlertIDs.contains(record.targetID), !settings.excludedApplications.contains(record.targetID), !settings.excludedProjects.contains(record.targetID) else { return }; actions.append(record); enforce(now:record.timestamp); if settings.retention != .off && settings.retention != nil && !settings.paused { save() } }
-    public func recordAlerts(_ values: [AlertEvent]) { guard !settings.paused, !values.isEmpty else { return }; let isImportant = values.contains { $0.notificationEligible || $0.recoveredAt != nil }; for value in values where !settings.excludedApplications.contains(value.entityID) && !excludedAlertIDs.contains(value.entityID) && !excludedAlertIDs.contains(where: { value.entityID.hasPrefix($0 + ":") }) { if let i = alerts.firstIndex(where: { $0.id == value.id }) { alerts[i] = value } else { alerts.append(value) } }
+    /// `applicationID`/`projectPath` are the previewed owner of the target, checked against exclusions but never stored.
+    public func recordAction(_ record: ActionRecord, applicationID: String? = nil, projectPath: String? = nil) {
+        guard !settings.paused, !excludedAlertIDs.contains(record.targetID), !settings.excludedApplications.contains(record.targetID), !settings.excludedProjects.contains(record.targetID),
+              !(applicationID.map(applicationExcluded) ?? false), !(projectPath.map { settings.excludedProjects.contains($0) } ?? false) else { return }
+        actions.append(record); enforce(now:record.timestamp); if settings.retention != .off && settings.retention != nil && !settings.paused { save() }
+    }
+    public func recordAlerts(_ values: [AlertEvent]) { guard !settings.paused, !values.isEmpty else { return }; let isImportant = values.contains { $0.notificationEligible || $0.recoveredAt != nil }; for value in values where !applicationExcluded(value.entityID) && !excludedAlertIDs.contains(value.entityID) && !excludedAlertIDs.contains(where: { value.entityID.hasPrefix($0 + ":") }) { if let i = alerts.firstIndex(where: { $0.id == value.id }) { alerts[i] = value } else { alerts.append(value) } }
         if let now = values.map(\.updatedAt).max() {
             let writes = settings.retention != .off && settings.retention != nil && (isImportant || lastAlertWrite.map { now.timeIntervalSince($0) >= 60 } ?? true)
             // Bucket ends, the retention cutoff and the 24-hour rollup boundary are all minute-aligned, so a full pass made
@@ -620,19 +653,34 @@ public actor HistoryStore {
         return true
     }
     public func suspendObservation() { observationInterrupted = true; clearQueryCache() }
-    public func clearMemory() { clearQueryCache(); recent.removeAll(); recentIntervals.removeAll(); recentHistoryCache = nil; recentEntitiesCache = nil; excludedAlertIDs.removeAll(); promoted.removeAll(); observationInterrupted = true; if settings.retention == .off || settings.retention == nil { alerts.removeAll(); actions.removeAll() } }
+    public func clearMemory() { clearQueryCache(); rolledHour = nil; recent.removeAll(); recentIntervals.removeAll(); recentHistoryCache = nil; recentEntitiesCache = nil; excludedAlertIDs.removeAll(); promoted.removeAll(); observationInterrupted = true; if settings.retention == .off || settings.retention == nil { alerts.removeAll(); actions.removeAll() } }
+    /// Whether the committed manifest authenticates with the current key. Such a store is re-committed empty before anything
+    /// is deleted, whatever an earlier failed save or interrupted Clear left in `failure`.
+    private func manifestReadable() -> Bool {
+        guard let data = try? Data(contentsOf:file), HistoryEnvelope.hasKnownMagic(data), let key = try? keyProvider.existingKey() else { return false }
+        return (try? decrypt(data,using:key)) != nil
+    }
     public func clear() {
+        let readable = (try? validateDirectory()) != nil && manifestReadable()
         aggregates.removeAll(); resetDirectory(); workingName = nil; workingCommittedIDs.removeAll(); clearQueryCache(); revision &+= 1
         alerts.removeAll(); actions.removeAll(); recent.removeAll(); recentIntervals.removeAll(); recentHistoryCache = nil; recentEntitiesCache = nil; excludedAlertIDs.removeAll(); promoted.removeAll(); previous = nil; observationInterrupted = false; shortened = false; failure = nil
         catalogDue = true; catalogBytes = 0; catalogWrittenAt = nil
         do {
             try validateDirectory()
-            if FileManager.default.fileExists(atPath:directory.path) {
-                for name in try FileManager.default.contentsOfDirectory(atPath:directory.path) where name == "history.aesgcm" || name == "catalog.aesgcm" || name.hasPrefix("bucket-") || name.hasPrefix(".cipher-") {
-                    try autoreleasepool { try FileManager.default.removeItem(at:directory.appendingPathComponent(name)) }
+            aggregateIndex.removeAll(); dirtySegments.removeAll(); stagedWrites = 0; bytes = 0
+            if readable && settings.retention != nil {
+                // Commit the empty manifest (settings kept) first; its full directory scan then deletes the old generations and
+                // staging files, and the catalog is replaced or removed. An interruption leaves the old store or the cleared one.
+                try persist()
+            } else {
+                // An unreadable store cannot be re-committed with its key, so Clear (its recovery path) deletes first.
+                if FileManager.default.fileExists(atPath:directory.path) {
+                    for name in try FileManager.default.contentsOfDirectory(atPath:directory.path) where name == "history.aesgcm" || name == "catalog.aesgcm" || name.hasPrefix("bucket-") || name.hasPrefix(".cipher-") {
+                        try autoreleasepool { try FileManager.default.removeItem(at:directory.appendingPathComponent(name)) }
+                    }
                 }
+                if settings.retention != nil { try persist() }
             }
-            aggregateIndex.removeAll(); dirtySegments.removeAll(); stagedWrites = 0; bytes = 0; if settings.retention != nil { try persist() }
         } catch { failure = "Could not clear the encrypted history store." }
     }
     /// Lifecycle commits (lock, quit) also refresh the launch catalog.
@@ -786,6 +834,8 @@ public actor HistoryStore {
         var manifest = try encodedManifest()
         var size = next.values.reduce(0) { $0 + $1.bytes }
         func total() -> Int { manifest.count + size + (catalogData?.count ?? (enabled ? catalogBytes : 0)) }
+        // Without a catalog due, sizing assumes the previous catalog; measure the current one before evicting anything for it.
+        if total() > maxBytes, enabled, catalogData == nil { catalogData = try encodedCatalog() }
         if total() > maxBytes {
             shortened = true
             // Evict whole oldest generations in batches that cover the overflow, re-encoding once per batch: the manifest and

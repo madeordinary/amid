@@ -77,6 +77,8 @@ public actor Sampler {
         var name: String; var executable: String; var workingDirectory: String?; var project: String?
         var application: (String, String, String); var runtime: String?
         var endpoints: [Endpoint]; var portAvailability: Availability; var refreshed: Double
+        /// rusage's executable image UUID from the read that produced this metadata; (0, 0) when unknown.
+        var imageHigh: UInt64 = 0; var imageLow: UInt64 = 0
     }
     private let mode: CollectionMode
     private var metadata: [ProcessKey: Metadata] = [:]
@@ -164,8 +166,10 @@ public actor Sampler {
                 // Byte-identical kernel name: reuse the cached String instead of decoding a new one.
                 let name = cachedMetadata.flatMap { cStringHasBytes(&counters.name, of: $0.name) ? $0.name : nil } ?? cString(counters.name)
                 let seen = firstSeen[key] ?? date
-                // A changed name suggests exec; new, young and stale processes also get a full metadata read.
-                if let cached = cachedMetadata, cached.name == name, start - cached.refreshed < policy.metadataRefresh,
+                // A changed name or executable image (rusage's Mach-O UUID, replaced by exec) means new metadata; new, young
+                // and stale processes also get a full metadata read.
+                if let cached = cachedMetadata, cached.name == name, cached.imageHigh == counters.image_hi, cached.imageLow == counters.image_lo,
+                   start - cached.refreshed < policy.metadataRefresh,
                    date.timeIntervalSince1970 - Double(counters.seconds) >= policy.youngProcessAge {
                     var cpu: Double?
                     if counters.cpu_known == 1 {
@@ -236,7 +240,8 @@ public actor Sampler {
                 // First reads are backdated by a per-process fraction so cached processes do not all refresh together.
                 let refreshed = metadata[key] == nil ? start - Self.refreshStagger(pid: pid, interval: policy.metadataRefresh) : start
                 nextMetadata[key] = Metadata(name: name, executable: executable, workingDirectory: cwd, project: project, application: app,
-                                                  runtime: runtime, endpoints: endpoints, portAvailability: portAvailability, refreshed: refreshed)
+                                                  runtime: runtime, endpoints: endpoints, portAvailability: portAvailability, refreshed: refreshed,
+                                                  imageHigh: refreshCounters?.image_hi ?? 0, imageLow: refreshCounters?.image_lo ?? 0)
             }
             processes.append(ProcessSample(identity: identity, parentPID: raw.parent, executable: executable, name: name, runtime: runtime, cpuPercent: cpu, memoryBytes: raw.memory_method == 0 ? nil : raw.memory, memoryMethod: raw.memory_method == 1 ? .footprint : raw.memory_method == 2 ? .rss : .unavailable, workingDirectory: cwd, projectPath: project, applicationID: app.0, applicationName: app.1, groupingReason: app.2, endpoints: endpoints, portAvailability: portAvailability, observedSince: seen))
             profile?.endFine(.construction)

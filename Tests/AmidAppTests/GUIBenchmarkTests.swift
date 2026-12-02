@@ -54,6 +54,22 @@ final class GUIBenchmarkTests: XCTestCase {
         XCTAssertEqual(run.phase, .invalid)
     }
     @MainActor
+    func testThreadProfileIsOmittedUnlessRequested() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("amid-benchmark-\(UUID())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let output = directory.appendingPathComponent("result.json")
+        // The initializer's default: xctest is not launched with --profile-threads.
+        let run = GUIBenchmarkSession(seconds: 0, output: output, retention: "week")
+        for _ in 0..<2 { run.observe(available: true, cadence: 5, processCount: 10) }
+        run.begin(active: true)
+        for _ in 0..<2 { run.observe(available: true, cadence: 5, processCount: 10) }
+        run.finish(active: true)
+        let artifact = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: output)) as? [String: Any])
+        XCTAssertNil(artifact["threadCPU"], "Ordinary benchmark runs carry no per-thread profiling cost or output.")
+        XCTAssertNotNil(artifact["measurement"])
+    }
+    @MainActor
     func testCompletedArtifactIsFrozenAcrossQuitAndRepeatedFinish() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("amid-benchmark-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

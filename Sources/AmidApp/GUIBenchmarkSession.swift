@@ -154,7 +154,7 @@ final class GUIBenchmarkSession {
         }
         let report = measurement?.report(notes: ["Full GUI with accessible process metadata; 30-second warmup. Temporary encrypted storage obeys monitoring.retention."])
         drainQueueProbes()
-        let threadCPU = ThreadCPUSnapshot.capture().flatMap { finish in threadProfile?.report(finish: finish, samples: evidence.acceptedSamples) }
+        let threadCPU = threadProfile.flatMap { profile in ThreadCPUSnapshot.capture().flatMap { profile.report(finish: $0, samples: evidence.acceptedSamples) } }
         if report?.meanCPUPercentOneCore == nil { evidence.invalidate("Own-process CPU counters were unavailable.") }
         evidence.finish(elapsed: report?.elapsedSeconds ?? elapsed, active: active)
         writeStatus()

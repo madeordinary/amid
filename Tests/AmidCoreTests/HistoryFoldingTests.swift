@@ -167,6 +167,81 @@ final class HistoryFoldingTests: XCTestCase, @unchecked Sendable {
         check(await reloaded.state())
     }
 
+    func testAppExclusionPurgesRecordsOfAProcessEverSeenInTheExcludedApp() async throws {
+        let dir = location(); defer { try? FileManager.default.removeItem(at: dir) }
+        let key = EphemeralHistoryKeyProvider()
+        let store = HistoryStore(directory: dir, keyProvider: key)
+        let start = minute(-5)
+        await store.updateSettings(.init(retention: .week), now: start)
+        // The same process (same identity) first runs in a permitted launcher, then execs into the app excluded later.
+        let launcher = process(70, "owned.launcher", cpu: 0.1, memory: mebibyte), execed = process(70, "owned.private", cpu: 0.1, memory: mebibyte)
+        XCTAssertEqual(launcher.id, execed.id)
+        await store.ingest(snapshot(start, [launcher], cadence: 60))
+        await store.recordAction(.init(timestamp: start.addingTimeInterval(1), operation: "stop", result: "done", targetID: launcher.id))
+        await store.ingest(snapshot(start.addingTimeInterval(60), [execed], cadence: 60))
+        await store.ingest(snapshot(start.addingTimeInterval(120), [], cadence: 60))
+        await store.updateSettings(.init(retention: .week, excludedApplications: ["owned.private"]), now: start.addingTimeInterval(121))
+        let state = await store.state()
+        XCTAssertTrue(state.actions.isEmpty, "One permitted sighting does not prove ownership once the process was also seen in the excluded app.")
+    }
+
+    func testRecordsOlderThanTheRAMRingLoseTheirOwnerOnANewAppExclusion() async throws {
+        let dir = location(); defer { try? FileManager.default.removeItem(at: dir) }
+        let store = HistoryStore(directory: dir, keyProvider: EphemeralHistoryKeyProvider())
+        let start = minute(-30)
+        await store.updateSettings(.init(retention: .week), now: start)
+        // The process runs in the app excluded later, then execs into a permitted app; the excluded sighting leaves the ring.
+        let before = process(73, "owned.private", cpu: 0.1, memory: mebibyte), after = process(73, "owned.launcher", cpu: 0.1, memory: mebibyte)
+        await store.ingest(snapshot(start, [before], cadence: 60))
+        await store.recordAction(.init(timestamp: start.addingTimeInterval(1), operation: "stop", result: "done", targetID: before.id))
+        for step in 1...20 { await store.ingest(snapshot(start.addingTimeInterval(Double(step) * 60), [after], cadence: 60)) }
+        await store.updateSettings(.init(retention: .week, excludedApplications: ["owned.private"]), now: start.addingTimeInterval(1201))
+        let state = await store.state()
+        XCTAssertTrue(state.actions.isEmpty, "A record older than every RAM-ring snapshot has no provable owner.")
+    }
+
+    func testStopRecordIsCheckedAgainstItsPreviewedOwner() async throws {
+        let dir = location(); defer { try? FileManager.default.removeItem(at: dir) }
+        let store = HistoryStore(directory: dir, keyProvider: EphemeralHistoryKeyProvider())
+        let start = minute(-2)
+        await store.updateSettings(.init(retention: .week, excludedApplications: ["owned.private"]), now: start)
+        // Neither target is in the newest snapshot, so only the previewed owner can identify the excluded one.
+        await store.ingest(snapshot(start, [], cadence: 60))
+        let hidden = "owned-folding:501:71:1:0", shown = "owned-folding:501:72:1:0"
+        await store.recordAction(.init(timestamp: start.addingTimeInterval(1), operation: "stop", result: "done", targetID: hidden), applicationID: "owned.private")
+        await store.recordAction(.init(timestamp: start.addingTimeInterval(2), operation: "stop", result: "done", targetID: shown), applicationID: "owned.public")
+        let state = await store.state()
+        XCTAssertEqual(state.actions.map(\.targetID), [shown])
+    }
+
+    func testRuntimeExclusionPurgesRowsRecordedUnderLegacySimulatorAppIDs() async throws {
+        let dir = location(); defer { try? FileManager.default.removeItem(at: dir) }
+        let key = EphemeralHistoryKeyProvider()
+        let store = HistoryStore(directory: dir, keyProvider: key)
+        let start = minute(-3)
+        await store.updateSettings(.init(retention: .week), now: start)
+        let runtime = "/Library/Developer/CoreSimulator/Volumes/iOS/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.2.simruntime"
+        let legacy = ["bundle:\(runtime)/Contents/Resources/RuntimeRoot/Applications/Owned.app", "bundle:\(runtime)/Contents/Resources/RuntimeRoot/Applications/Sibling.app"]
+        let unrelated = "bundle:/Applications/Owned Editor.app"
+        await store.ingest(snapshot(start.addingTimeInterval(1), [process(80, legacy[0], cpu: 2, memory: mebibyte), process(81, legacy[1], cpu: 2, memory: mebibyte), process(82, unrelated, cpu: 2, memory: mebibyte)], cadence: 60))
+        await store.flush()
+        let before = Set(await store.state().aggregates.map(\.entityID))
+        XCTAssertTrue(before.isSuperset(of: (legacy + [unrelated]).map { "app:" + $0 }))
+        // Settings migration widens a legacy per-app exclusion to the runtime; stored legacy rows follow it.
+        let migrated = ExclusionMigration.applications([legacy[0]])
+        XCTAssertEqual(migrated, ["simruntime:iOS 27.2.simruntime"])
+        await store.updateSettings(.init(retention: .week, excludedApplications: migrated), now: start.addingTimeInterval(90))
+        func check(_ state: HistoryState) {
+            let ids = Set(state.aggregates.map(\.entityID))
+            XCTAssertTrue(ids.isDisjoint(with: legacy.map { "app:" + $0 }), "Legacy rows inside an excluded runtime are purged.")
+            XCTAssertTrue(ids.contains("app:" + unrelated))
+        }
+        check(await store.state())
+        await store.flush()
+        let reloaded = HistoryStore(directory: dir, keyProvider: key); await reloaded.load()
+        check(await reloaded.state())
+    }
+
     func testAnyExclusionChangePurgesOtherRowsAndExcludedPromotions() async throws {
         for projects in [false, true] {
             let dir = location(); defer { try? FileManager.default.removeItem(at: dir) }

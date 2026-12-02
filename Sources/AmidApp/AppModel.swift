@@ -282,12 +282,14 @@ final class AppModel {
         }
     }
     func refresh() async {
-        guard !verificationStartupFailed else { return }
+        // After quit begins the store has been flushed and its RAM cleared; nothing may sample or ingest again.
+        guard !verificationStartupFailed, !quitting else { return }
         let expiryToken = pipelineProfile?.begin(.expiry)
         await expireMemoryHistory()
         await actions.expirePreviews()
         pipelineProfile?.end(expiryToken)
-        guard settings.retention != nil, !paused, !sleeping, !locked, !busy, !clearingHistory else { return }
+        // Quit may have begun during the expiry awaits; from here to the generation capture nothing suspends.
+        guard settings.retention != nil, !quitting, !paused, !sleeping, !locked, !busy, !clearingHistory else { return }
         let activeGeneration = generation
         busy = true
         defer { busy = false }
@@ -360,16 +362,17 @@ final class AppModel {
         }
     }
     func acceptHistory(_ retention: HistoryRetention) async {
-        guard !settingsLoading else { return }
+        guard !settingsLoading, !quitting else { return }
         settings.retention = retention
         await saveSettings()
+        guard !quitting else { return }
         showOnboarding = false
         await refresh()
         startRequestedBenchmark()
     }
     private func startRequestedBenchmark() {
         let args = CommandLine.arguments
-        guard isPerformanceVerification, benchmarkTask == nil,
+        guard isPerformanceVerification, benchmarkTask == nil, !quitting,
               let i = args.firstIndex(of: "--benchmark"), args.indices.contains(i + 1),
               let seconds = Double(args[i + 1]), seconds.isFinite, seconds >= 30,
               let p = args.firstIndex(of: "--benchmark-output"), args.indices.contains(p + 1) else { return }
@@ -459,7 +462,7 @@ final class AppModel {
         if let state = await store?.metadata() { settings = state.settings }
         settingsLoading = false
         let migrated = ExclusionMigration.applications(settings.excludedApplications)
-        if migrated != settings.excludedApplications { settings.excludedApplications = migrated; await saveSettings() }
+        if migrated != settings.excludedApplications, !quitting { settings.excludedApplications = migrated; await saveSettings() }
         await syncStore()
     }
     private func syncStore() async {
@@ -641,7 +644,9 @@ final class AppModel {
         let result = await operation()
         guard activeGeneration == generation, !paused, !sleeping, !locked, !clearingHistory else { return result }
         if confirmed {
-            await store?.recordAction(ActionRecord(operation: "gracefulStop", result: result.message, targetID: result.targetID))
+            // The previewed owner is checked against exclusions too: the target may have left every later snapshot.
+            await store?.recordAction(ActionRecord(operation: "gracefulStop", result: result.message, targetID: result.targetID),
+                                      applicationID: preview.process.applicationID, projectPath: preview.process.projectPath)
             await refresh()
         }
         return result

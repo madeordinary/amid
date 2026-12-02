@@ -264,12 +264,18 @@ extension ResourceGroup {
 /// the whole runtime (privacy errs toward excluding more), and no legacy ID is left to re-exclude it after the user
 /// includes it again. Other IDs are unchanged, so a second migration is a no-op.
 public enum ExclusionMigration {
+    /// The Simulator runtime group that replaced a legacy per-app ID inside a `.simruntime` bundle, or nil for any other ID.
+    public static func runtimeID(_ applicationID: String) -> String? {
+        guard applicationID.hasPrefix("bundle:") || applicationID.hasPrefix("executable:"),
+              let runtime = applicationID.split(separator: "/").first(where: { $0.hasSuffix(".simruntime") }) else { return nil }
+        return "simruntime:" + runtime
+    }
     public static func applications(_ excluded: Set<String>) -> Set<String> {
         var result = excluded
-        for id in excluded where id.hasPrefix("bundle:") || id.hasPrefix("executable:") {
-            guard let runtime = id.split(separator: "/").first(where: { $0.hasSuffix(".simruntime") }) else { continue }
+        for id in excluded {
+            guard let runtime = runtimeID(id) else { continue }
             result.remove(id)
-            result.insert("simruntime:" + runtime)
+            result.insert(runtime)
         }
         return result
     }
