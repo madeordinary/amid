@@ -1,27 +1,61 @@
-# Amid by Made Ordinary
+# Amid, by Made Ordinary
 
-Amid is a native, offline Mac activity monitor for applications, development projects and listening TCP ports. It requires Apple silicon and targets macOS 15 or later. Local verification covers macOS 27.0.1 and 27.2.1. Minimum-OS compatibility remains open.
+<p align="center">
+  A quiet activity monitor for the Mac menu bar. See which apps, development projects and local servers are using your CPU, memory and ports.<br>
+  Everything is measured and kept on your Mac. No account, no analytics, and no network requests unless you ask for updates.
+</p>
 
-The December 2026 refresh, 0.1.0 build 2 from `2ba6a9b`, is Developer ID signed, notarized and stapled; Gatekeeper accepted a fresh extraction on the build Mac. A 30-minute hidden run of an earlier ad-hoc build (`fc5a967`) on the 16 GB M1 Mac mini met both budgets: 0.451% of one core and 103.9 MiB peak RSS. [Refresh evidence](docs/evidence/refresh-2026-12.md). The October signed build exceeded the CPU target: [its record](docs/evidence/m1-mini-signed-performance.md).
+<p align="center">
+  <a href="https://github.com/madeordinary/amid/releases"><strong>Releases</strong></a>
+  · Apple silicon · macOS 15 or later · Free and open source (MIT)
+</p>
 
-For the current candidate and a short list of remaining work, see [What remains](docs/handoff.md#what-remains).
+**Development preview.** Builds are signed with Developer ID and notarized by Apple. Testing on macOS 15, on an 8 GB Mac and in a two-week beta is still open; see [release gates](docs/release-gates.md).
 
-<details>
-<summary>Earlier verification checkpoints</summary>
+## What it does
 
-Previous HistoryRefresh checkpoint: 182 passing release tests, 10 opt-in skips and 27 C cases; strict ad-hoc packaging passed. Native selection was unobserved after the UI-tool timeout; its numeric short report is not a History-render comparison or saving. [Preserved exact scope](docs/evidence/history-refresh-candidate.md). Earlier Counters observations retain their original executable scope.
+- **Menu bar panel.** CPU, memory used, swap, free space on the startup disk and the memory pressure macOS reports, with the busiest and largest apps right now. One click opens the full window.
+- **Applications.** Processes grouped into the apps they belong to, with CPU and memory. CPU is per core, so a busy app can pass 100%.
+- **Projects.** Node.js, Python and other development processes grouped by the project folder they run in, found from their working directory and project files such as `package.json`. Amid checks whether those files exist; it never opens them.
+- **Ports.** Every listening TCP port on your Mac and the process that owns it. Amid never scans, connects or reads traffic.
+- **History, if you want it.** Choose Off, 24 hours, 7 days or 30 days when you start. Off keeps only the last 15 minutes in memory. Kept history is encrypted on this Mac, and a text table sits beside every chart. Gaps, such as while the Mac slept, are shown, not filled in.
+- **Alerts.** Sustained CPU, growing memory or swap, memory pressure, a nearly full startup disk, and servers that have sat idle. Notifications stay off until you turn them on.
+- **Stop a development server.** For a Node.js or Python server you declare as your own, Amid can send one graceful stop signal after checking it is still the exact process you reviewed. It never force-quits, and other apps stay read-only. See [action safety](docs/action-safety.md).
 
-Previous Counters checkpoint: `build/AmidCounters.app` has **180 passing release tests and nine opt-in skips**, plus 18 interface and nine system C cases, with 103 inputs unchanged through strict ad-hoc packaging. [Counter evidence](docs/evidence/interface-counter-followup.md) and [exact manifest](docs/evidence/interface-counter-candidate-source.json) record the frozen runtime at `8432b3a`. Scoped native Overview/network/pause and [network-denied workflows with exact diagnostic export](docs/evidence/offline-and-traffic.md) were observed; complete GUI acceptance remains open. The test/docs update `8cafd9a` adds a separate [one-test sampler diagnostic](docs/evidence/sampler-instrumentation-overhead.md), which passed with opt-in enabled without changing the runtime or bundle. Menu p95, uninterrupted default-five-second performance and public-release gates remain open.
+## Privacy
 
-A scoped [30-day synthetic-history observation](docs/evidence/month-history-native.md) on the unchanged Counters bundle rendered app/project history, preserved selection across Settings and showed a reduced window after retention changed to 24 hours. Loading spinner and responsiveness during pending queries were not observed; an initial empty state resolved after Raise/range selection without a traced cause. This is not a CPU/RSS or sustained-performance pass.
+- Amid never reads command arguments, environment variables, source files, the clipboard, passwords or network traffic.
+- No account, analytics, telemetry or crash uploads. No admin helper and no Full Disk Access.
+- History, preferences and names you give to apps are encrypted with a key kept in your Keychain. If the key or the data is unreadable, Amid shows that rather than falling back to unencrypted storage. **Clear History** removes recorded activity and keeps your preferences.
+- **Network:** Amid makes no network requests until you turn on weekly update checks or click **Check Now**. A check downloads Amid's signed update feed from `raw.githubusercontent.com`, which sends your IP address and the Amid, Sparkle and macOS versions, never history, processes or projects. **Install Update…** downloads the update from GitHub only after you click.
+- **Diagnostics** shows you the exact file before you save it, and saves it only to your Mac. Amid has no upload.
 
-</details>
+## Install
 
-Source is published as a development preview under MIT. See [repository hygiene](docs/repository-hygiene.md) for tracked files and the clean public history boundary.
+1. Download the newest `Amid-…-macOS-arm64.zip` from [Releases](https://github.com/madeordinary/amid/releases). Until the first release is posted there, build from source below.
+2. Open the ZIP and move **Amid** to your **Applications** folder.
+3. Open Amid. It appears in the menu bar and asks how much history to keep. Nothing is measured until you choose.
 
-## Build and run
+## Updates
 
-Use Xcode 27.0 (27A266a), Swift 6.4 and SDK 27.0 for the recorded build. Scripts select this installed Xcode per command without changing the machine's global toolchain selection. No third-party runtime packages, Python or Node are needed to run Amid.
+Updates are off until you choose them, during setup or in Settings:
+
+- **Check for updates weekly** looks at most once a week, and never while monitoring is paused or the screen is locked.
+- **Check Now** looks right away. When a newer build is found, Settings and the menu panel show it with an install button.
+- **Install Update…** downloads the update, checks its signature against Amid's update key, and asks before restarting Amid. If you are clearing history or stopping a server, the restart waits until that finishes.
+
+Preview builds receive preview releases.
+
+## Using Amid
+
+- **Command-1** to **Command-7** switch between Overview, Applications, Projects, Ports, History, Alerts and Settings.
+- **Command-R** refreshes now; **Command-Shift-P** pauses or resumes monitoring.
+- Rename or exclude an app or project from its inspector. Add a project root in Settings when Amid groups a nested workspace too broadly.
+- Closing the window keeps Amid in the menu bar. **Quit** in the menu panel exits.
+
+## Build from source
+
+You need an Apple silicon Mac with Xcode 27 (Swift 6.4). The first build downloads Sparkle 2.10.1, Amid's only third-party runtime component, pinned by checksum in [Package.swift](Package.swift).
 
 ```sh
 git clone https://github.com/madeordinary/amid.git
@@ -32,82 +66,23 @@ bash scripts/package.sh
 open build/Amid.app
 ```
 
-This command builds an ad-hoc signed development package. The separately notarized build remains local. The native SwiftPM build engine is selected because the default engine's dSYM step failed in the agent's tool sandbox; the native-engine option is deprecated in this Swift toolchain.
-
-Choose Off, 24 hours, 7 days or 30 days at onboarding. No sampling starts before that choice. Off keeps a 15-minute RAM ring; lock and quit clear it. Notifications and launch at login start off and require your choice. This build has no updater and makes no update requests.
-
-For disposable UI verification, use:
+`package.sh` makes a local build with an ad-hoc signature, which is not notarized. To try Amid without touching your real history, open it in verification mode, which uses temporary storage and a throwaway key:
 
 ```sh
 open -n build/Amid.app --args --verification
 ```
 
-This mode uses temporary encrypted storage with an ephemeral key. It filters the displayed process list to Amid-owned executable names. It does not prove production Keychain persistence or full-workload storage overhead. Normal mode stores encrypted app data in `~/Library/Application Support/Amid` and uses an app-specific Keychain key.
+To try the graceful stop safely, `bash scripts/start-demo-server.sh` starts a small test server that exits on its own after five minutes. Find **AmidFixture** in Ports and review its stop preview.
 
-## Find applications, projects and ports
+## Project documents
 
-Use Overview or Applications to inspect observed CPU and memory. CPU is 100% per logical core and may exceed 100%; normalized capacity is shown in the inspector. Physical footprint is preferred, with RSS fallback or mixed methods labeled. App and project totals overlap and must not be added together.
+- [Product requirements](PRD.md) and the [requirement-to-evidence matrix](docs/requirements.md)
+- [Release gates](docs/release-gates.md), [beta plan](docs/beta-plan.md) and [what remains](docs/handoff.md#what-remains)
+- [December 2026 refresh evidence](docs/evidence/refresh-2026-12.md), including the signed build and its 30-minute CPU and memory run
+- [Update checks and installs](docs/updater-plan.md)
+- [Storage design](docs/storage-design.md), [collectors](docs/phase0-collectors.md) and [action safety](docs/action-safety.md)
+- [Dependencies and licenses](docs/dependencies.md) and [localization](docs/localization.md)
 
-Projects use accessible working directories, bounded ancestor traversal and project-marker existence. Amid does not open source or config contents. Add an explicit root boundary in Settings for a nested workspace; rename or exclude a group in its inspector. Separate worktree paths remain separate projects.
+## License
 
-Ports shows observed listening TCP endpoints, address scope, protocol family and exact process ownership. It does not scan, connect to services or inspect network payloads. Missing or protected ownership stays outside coverage. Generic Node/Python processes remain generic when identifying a tool would require reading its arguments.
-
-Command-1 through Command-7 switch destinations. Command-R refreshes; Command-Shift-P pauses or resumes. The menu-bar panel opens the full window. History includes a text table beside the chart; coverage, missing values and gaps are explicit.
-
-## Graceful-stop scope
-
-The source supports the bundled development fixture, one independently pinned, corrected darkhttpd v1.17 build, and your own Node.js and Python development servers. A Node.js or Python listener in a detected project offers a graceful stop after you declare it as your development server. Amid checks that exact process and its running code, then sends one SIGTERM and never force-quits. Amid does not read launch arguments, so it cannot tell a model server or notebook from a development server; your declaration decides. Terminals, databases, model runtimes, containers and other applications remain read-only. See [stage 3](docs/action-safety.md#user-declared-development-servers-stage-3); native UI checks of declared stops are still pending. Owned integration tests and native UI checks observed the real-server declaration, cancellation, fresh-preview reset, expired-preview refusal and one confirmed stop. See [native observations](docs/evidence/acceptance-ui-observations.md); this evidence covers only the reviewed adapter and owned test server.
-
-```sh
-bash scripts/start-demo-server.sh
-```
-
-The disposable loopback server exits naturally after five minutes. In Amid, find `AmidFixture` in Ports or its project, inspect it, and review the graceful-stop preview. Only your confirmation permits one audit-token-bound SIGTERM after identity, ownership, running-code hash, project and endpoint validation. Changed or expired previews are refused. There is no retry, group signal or force kill. Verification reports remaining identities/endpoints without promising that a port will stay free.
-
-To build the optional external server with the tested toolchain:
-
-```sh
-bash scripts/build-supported-darkhttpd.sh
-```
-
-The script verifies upstream source, the cleanup patch and the resulting binary identity, then prints its temporary location. It does not install or launch anything. Keep the executable name `darkhttpd`; different builds remain read-only. Supported use is foreground static-file serving as the current user, on IPv4 `127.0.0.1`, without daemon, chroot, user/group switching, PID-file, syslog or redirect options. Start it yourself from the intended development project; Amid does not infer the served directory from the working directory.
-
-Every reviewed real-server stop requires a fresh declaration of that supported development use, then confirmation of the exact target. The declaration supplies user intent; Amid does not read launch arguments. Active transfers may be interrupted. [Source, patch and owned shutdown evidence](docs/evidence/darkhttpd-corrected-build.md) and [controller safety evidence](docs/action-safety.md) define the tested boundary.
-
-The automated native fixture tests create only their own Node, Python and Swift workloads:
-
-```sh
-bash scripts/test-fixtures.sh
-```
-
-The test needs local Node/Python plus the pinned Swift toolchain. See [action safety](docs/action-safety.md) for exact adapter scope and identity-race evidence.
-
-## Privacy and recovery
-
-Amid never reads monitored command arguments, environments, prompts, source contents, editor buffers, clipboard, credentials or network payloads. It has no account, analytics, cloud storage, automatic crash uploads, root helper, Full Disk Access requirement or Docker-socket adapter.
-
-Retained aggregates, preferences, aliases and retained event/action records are encrypted with CryptoKit AES-GCM. Temporary files follow the same rule. A missing key or damaged store fails closed; there is no plaintext fallback. Retry history access after a transient Keychain/storage problem. Clear History removes app-managed records and caches while preserving preferences and aliases. It does not erase exports, backups or OS crash dumps, and does not promise forensic SSD erasure.
-
-Diagnostics shows a frozen preview of the exact JSON before a local save. Default fields omit full project paths, usernames, command arguments, remote endpoints and process payloads. User-chosen aliases can still identify something; review them before exporting. There is no upload action.
-
-## Evidence and release status
-
-The subsequent sustained attempt was [invalidated by screen suspension](docs/evidence/history-loading-sustained-invalid.json) after about 21 minutes. Its totals include suspended time and later host test activity; they do not establish performance acceptance.
-
-The [historical completed short loaded-app run](docs/evidence/history-loading-gui-short.json) completed 188.208 seconds at 0.404334% of one CPU core and 106.031250 MiB lifetime peak RSS. This is a three-minute battery-mode check at a ten-second interval, not the required sustained five-second/reference-hardware pass.
-
-A successful build does not establish all PRD gates. The first CPU benchmark used incorrect Mach-tick units and remains invalid evidence. The optimized collector-only run measured 0.41994% of one core over 1,801 seconds with peak RSS 12,615,680 bytes; it does not establish full-app performance.
-
-The [completed uninterrupted full-GUI run](docs/evidence/gui-benchmark-checkpoint-completed.json) measured 1.559615% of one core and peak RSS 160.265625 MiB over 1,803.225 seconds, exceeding both budgets. A [later short candidate](docs/evidence/gui-profile-candidate-180.json) measured 1.193647% and 129.3125 MiB over 184.331 seconds. Different workloads and duration prevent treating it as a sustained pass or attributing the change to one optimization. Its [numeric phase report](docs/evidence/gui-profile-candidate-phases.json) separates current-thread ingestion work from concurrent whole-process cost.
-
-A separate [21-entity, seven-day retained-history loader](docs/evidence/retained-history-memory-21-week-load.json) reached about 207.89 MiB RSS without the GUI or raw ring. That historical all-row loader has been replaced by authenticated bucket paging; [76/350-entity core results](docs/evidence/paged-history-candidate.md) are separate from full-GUI acceptance. The December refresh's 30-minute hidden-window run on the mini met both budgets; no matched reference-hardware baseline exists. The [handoff](docs/handoff.md) and [historical battery-state manifest](docs/evidence/battery-state-candidate-source.json) distinguish current source from preserved failed runs.
-
-- [Short profiling candidate source and executable hashes](docs/evidence/gui-profile-candidate-source.json)
-- [Native acceptance observations](docs/evidence/acceptance-ui-observations.md)
-- [Requirement-to-evidence matrix](docs/requirements.md)
-- [Collector capabilities](docs/phase0-collectors.md) and [storage design](docs/storage-design.md)
-- [Release gates](docs/release-gates.md) and [two-week beta plan](docs/beta-plan.md)
-- [Dependency/license inventory](docs/dependencies.md) and [localization status](docs/localization.md)
-- [Development handoff](docs/handoff.md)
-
-Original app code is MIT. Serel Memory v0.6.0 and Kit v0.2.0 are installed development workflows, with both Claude and Codex adapters and hooks off. They are not shipped runtime dependencies. Working memory and verification maps are private local files; public clones build and test without them. Contributor instructions and reusable testing/evidence documentation remain public. [Installation provenance](docs/serel-installation.md) records the pins and verification. `PRD.md` defines product scope; `GOAL.md` records the user's work authorization and genuine approval boundaries.
+Amid is MIT licensed; see [LICENSE](LICENSE). Sparkle is MIT licensed, and its license and notices ship inside the app. The Serel Memory and Serel Kit workflow tools used during development are MIT licensed, are not part of the app, and their notices are in [LICENSES](LICENSES).

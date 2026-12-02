@@ -17,6 +17,20 @@ cp Resources/Info.plist "$app/Contents/Info.plist"
 cp LICENSE "$app/Contents/Resources/LICENSE"
 cp docs/dependencies.md "$app/Contents/Resources/DEPENDENCIES.md"
 if [ -d .build/release/Amid_AmidApp.bundle ]; then cp -R .build/release/Amid_AmidApp.bundle "$app/Contents/Resources/"; fi
+# Sparkle, pinned in Package.swift. Amid is not sandboxed, so Sparkle's XPC services are unused and removed (Sparkle's
+# sandboxing guide allows this); Autoupdate and Updater.app stay. Helpers are signed inside-out without entitlements,
+# as Sparkle's code-signing guide shows; release signing repeats this with Developer ID.
+sparkle_root="$PWD/.build/artifacts/amid/Sparkle"
+framework="$app/Contents/Frameworks/Sparkle.framework"
+rm -rf "$app/Contents/Frameworks"
+mkdir -p "$app/Contents/Frameworks"
+ditto "$sparkle_root/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework" "$framework"
+rm -rf "$framework/Versions/B/XPCServices" "$framework/XPCServices"
+cp "$sparkle_root/LICENSE" "$app/Contents/Resources/Sparkle-LICENSE.txt"
+for helper in "$framework/Versions/B/Autoupdate" "$framework/Versions/B/Updater.app"; do
+    codesign --force --sign - "$helper"
+done
+codesign --force --sign - "$framework"
 fixture="$app/Contents/Resources/DevelopmentFixture"
 mkdir -p "$fixture"
 xcrun swiftc -module-cache-path "$CLANG_MODULE_CACHE_PATH" -target arm64-apple-macos15.0 fixtures/swift/server.swift -o "$fixture/AmidFixture"

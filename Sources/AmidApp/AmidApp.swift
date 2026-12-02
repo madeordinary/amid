@@ -7,7 +7,10 @@ struct AmidApplication: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var model: AppModel
     init() {
-        let model = AppModel()
+        // Bundles without Amid's feed and key (`swift run`, test hosts) have no updater and make no update requests.
+        var updates: (@MainActor () -> (any UpdateService)?)?
+        if SparkleUpdateService.isConfigured() { updates = { SparkleUpdateService() } }
+        let model = AppModel(updateService: updates)
         _model = State(initialValue: model)
         // The delegate starts monitoring at launch and flushes history at quit, with or without a window or panel.
         AppDelegate.launchModel = model

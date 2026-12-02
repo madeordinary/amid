@@ -12,5 +12,15 @@
 <key>CFBundleVersion</key><string>2</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>SUFeedURL</key><string>https://raw.githubusercontent.com/madeordinary/amid/main/appcast.xml</string>
+<key>SUPublicEDKey</key><string>Z+IpkdvbOI46of5LBwe46G+vQHIOYj1BSI5qirqSwNw=</string>
+<key>SURequireSignedFeed</key><true/>
+<key>SUVerifyUpdateBeforeExtraction</key><true/>
+<key>SUSignedFeedFailureExpirationInterval</key><integer>0</integer>
+<key>SUEnableAutomaticChecks</key><false/>
+<key>SUAllowsAutomaticUpdates</key><false/>
+<key>SUAutomaticallyUpdate</key><false/>
+<key>SUEnableSystemProfiling</key><false/>
+<key>AmidReleaseChannel</key><string>preview</string>
 <key>NSHumanReadableCopyright</key><string>Copyright © 2026 Made Ordinary. MIT.</string>
 </dict></plist>

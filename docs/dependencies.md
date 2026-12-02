@@ -1,6 +1,6 @@
 # Dependencies and pinned toolchain
 
-Original Amid code is MIT; see [LICENSE](../LICENSE). [Package.swift](../Package.swift) declares only local targets: CAmid, AmidCore, AmidApp and amid-probe. No external Swift packages or network-fetched runtime dependency is declared. The application needs no Python/Node runtime, account, model download or Serel installation.
+Original Amid code is MIT; see [LICENSE](../LICENSE). [Package.swift](../Package.swift) declares local targets (CAmid, AmidCore, AmidApp and amid-probe) and one third-party runtime dependency: **Sparkle 2.10.1** (MIT), a SwiftPM binary target pinned by URL and SHA-256 checksum `4c2e48a3e50ebcc2c88a58a4c7264a1a99c3c31857ce754357afb9cdb323022a`, linked only into AmidApp. SwiftPM downloads it from Sparkle's GitHub release on the first build. Amid uses it to verify and install updates after the person asks; see [update checks and installs](updater-plan.md). The app bundle embeds `Sparkle.framework` with its Autoupdate and Updater helpers; Sparkle's XPC services are removed because Amid is not sandboxed. Sparkle's license and third-party notices ship as `Contents/Resources/Sparkle-LICENSE.txt`. The application needs no Python/Node runtime, account, model download or Serel installation.
 
 Runtime uses Apple SDK facilities: Swift/SwiftUI, AppKit, Foundation, Charts, Compression, CryptoKit, Security, LocalAuthentication, ServiceManagement, UserNotifications, IOKit and public Darwin/libproc/Mach interfaces. Apple supplies these platform components under its SDK/platform terms; Amid does not relicense them. History compression uses Foundation's built-in LZFSE encoder and the Compression framework's stream decoder (bounded at 64 MiB of plaintext); it adds no package or downloaded dependency. XCTest and the owned Node/Python/Swift fixture runtimes are development/test dependencies. Fixtures must record the versions actually run; a missing runtime leaves that fixture gate open rather than installing it silently.
 
@@ -21,7 +21,7 @@ These values reproduce the inspected host, not a claim of macOS 15 runtime compa
 
 Development workflow tooling, never linked or bundled: Serel Memory v0.6.0 at `5f99244d648735db94429bf4e77571325160e5ec`; Serel Kit v0.2.0 at `a4b7b29b9b80e72294e601da2c264f8a9082a795`. Their MIT notices are preserved under LICENSES/. They govern project memory/verification workflows only.
 
-Local packaging currently prepares an app and owned development fixture with ad-hoc signatures. This is neither a Developer ID signature nor notarization. Distribution adds an authorized signing/notarization workflow; it does not add runtime telemetry or update traffic. See [release gates](release-gates.md).
+Local packaging currently prepares an app and owned development fixture with ad-hoc signatures. This is neither a Developer ID signature nor notarization. Distribution uses the signing and notarization scripts in `scripts/release/`. Amid has no telemetry; update traffic happens only when the person checks or installs (see the updater document). See [release gates](release-gates.md).
 
 ## Optional externally built reviewed development server
 
