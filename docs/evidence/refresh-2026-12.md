@@ -1,0 +1,95 @@
+# December 2026 refresh on the M1 Mac mini
+
+Source branch `refresh/2026-12`, built from `main` at `3a45aa9` on 2026-12-01. Host: the 16 GB M1 Mac mini, macOS 27.2. All builds were local ad-hoc builds; nothing was signed for distribution or published.
+
+## What changed
+
+- **Correct top-of-app readings.**
+  - Memory pressure is read from `kern.memorystatus_vm_pressure_level` each sample. Previously the app showed an unknown level while macOS reported warning.
+  - Memory used follows Activity Monitor's definition: app + wired + compressed.
+  - The menu bar shows numbers, never a status word.
+  - Overview shows CPU, memory used (with pressure and swap), startup disk, and power and heat.
+  - "Busiest now" ranks every group by CPU; "Largest now" ranks by memory.
+  - CPU that no readable process accounts for is labelled as an estimate.
+- **One CPU language.** "% of Mac" plus "cores" (raw ÷ 100), both labelled (M-04).
+- **Readable groups.**
+  - Kind badges and a kind filter.
+  - Simulator runtimes form one group keyed by runtime name.
+  - Versioned executables are named after their tool.
+- **Tables.** Sortable tables; Ports shows one row per listener and port, keeps each family's address, and adds CPU and memory columns.
+- **History.**
+  - CPU, memory and swap charts with an "In this range" summary.
+  - Gap, cadence, RSS and coverage badges stay inline.
+  - Pressure is shown by shape as well as color.
+- **Bugs fixed.**
+  - Monitoring starts at launch and saves on quit. Nothing samples, saves or starts a benchmark once quit begins.
+  - Alerts name their subject and format amounts.
+  - CPU averages weight each point over the interval before it, clipped to the rule window.
+  - Store errors and transient errors are separate.
+  - Overview ports are distinct and sorted.
+- **History storage.**
+  - Quiet background entities are folded into one "Other quiet processes" row.
+  - Bucket plaintext is LZFSE-compressed before AES-GCM (envelope `AMZ1`, manifest v4).
+  - Rows keep only minimum and maximum cadence.
+  - The entity directory is maintained incrementally.
+  - A digest-bound catalog (`catalog.aesgcm`, written at most hourly and on lifecycle events) avoids decoding every bucket at launch.
+  - Clear History commits an empty manifest, keeping preferences, before deleting anything.
+  - Removing an app exclusion keeps project history. Process-keyed alert and Stop records keep their owner only while the 15-minute memory window covers them and never shows the process in an excluded app.
+- **Collection and alerts.**
+  - A verified fast path skips one identity re-read per process when the BSD start time, UID and rusage's own Mach start all match an earlier accepted read. It applies only to the caller's own non-root UID.
+  - An exec into a different binary is detected from rusage's executable UUID and refreshes metadata in the same sample.
+  - Metadata refreshes reuse the counters just read.
+  - Alerts use struct keys, open-event gating and head-index windows.
+
+## Verification
+
+- **Full suite** (`scripts/test.sh`): passed at every commit. The latest integrated run (`fc5a967`): 312 run, 26 opt-in skips, 0 failures. The new Include, Clear-retry and memory-window ownership tests were checked to fail with their fix reverted.
+- **Injected C replies.** All pass:
+  - 18 system cases;
+  - 18 interface cases;
+  - 18 process-identity cases: matching start; a replacement between reads; a changed start, microsecond or UID; no expectation; no rusage; a root caller; another user's process; the executable UUID; metadata identity and UID checks.
+- **Collection equivalence.** The opt-in full-versus-incremental audit found 0 metadata differences in 13,089 process comparisons.
+- **History sizing.**
+  - Real snapshots from this host fold 751 groups to 203 rows per minute, about 12 KB stored instead of about 538 KB.
+  - A 30-day simulated soak used 17.1 MB without cap shortening. Loading it took 0.23 s with the catalog, versus 9–15 s without.
+- **Reviews.** Four code-review rounds each by Codex and agy (Gemini), plus plan reviews. Both said REVISE in every round, and every finding was fixed, except these, which were declined with reasons:
+  - A UID change after the kernel authorizes the rusage read can label one sample's counters with the UID from the opening read. This needs a program switching to a saved set-user-ID. The counters still come from the same verified process, and the next sample takes the full path. Closing it would bring back the re-read the fast path removes.
+  - When rusage is unavailable, the executable UUID is unknown, so cached metadata waits for the 30-second refresh, as before.
+  - Restoring both an old catalog and an old generation needs a same-user process, which is outside the encryption guarantee.
+
+## Measurements
+
+Each figure is from a hidden window with a seeded 7-day store, five-second cadence, 30 s warmup and 180 s measurement, with alternating builds. The baseline is `main` with the per-thread profiler added.
+
+| Pair | Build | CPU (% of one core) | Instructions per sample | Peak RSS |
+| --- | --- | ---: | ---: | ---: |
+| Interim 1 | baseline | 0.736 | 159.1 M | 155.0 MiB |
+| Interim 1 | candidate (collection + alerts) | 0.553 | 91.6 M | 105.7 MiB |
+| Interim 2 | baseline | 0.744 | 158.1 M | 146.2 MiB |
+| Interim 2 | candidate | 0.559 | 100.9 M | 102.0 MiB |
+| Final 1 | baseline | 0.752 | 159.3 M | 150.6 MiB |
+| Final 1 | candidate (+ history rework) | 0.575 | 88.0 M | 97.0 MiB |
+
+A per-thread profile showed the main thread at 2–3 ms per sample. The pipeline stages on cooperative-pool threads carry the rest, and more than half of that time runs on efficiency cores on this busy host. Instruction counts vary about ±1.6% run to run; CPU time varies about ±7%.
+
+### 30-minute acceptance runs
+
+The PRD gates are at most 0.5% of one core over 30 minutes and at most 150 MiB resident. Each run used the same hidden setup with a fresh seeded 7-day store, 30 s warmup and 1,800 s measurement. All three completed with no invalid reasons and a longest gap of 5.6 s.
+
+| Build | Host load (1 min, start → end) | Samples | CPU (% of one core) | CPU per sample | Peak RSS |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `d382f81` candidate | 19.2 → 3.6 | 342 | 0.524 | 27.7 ms | 148.5 MiB |
+| baseline (`main` + profiler) | about 2 → 1.5 | 348 | 0.542 | 28.1 ms | 153.9 MiB |
+| **`fc5a967` final** | about 3 → 6.9 | 342 | **0.451** | 23.7 ms | **103.9 MiB** |
+
+- **Host load moves CPU time.** The same baseline measured 0.74–0.81% in 180 s runs on a busy host and 0.542% over 30 minutes on a quiet one. The first candidate run started under load 19, so it is not a fair pair with the baseline.
+- **Comparable pairs.** The 180 s pairs above alternated builds under similar load.
+- **Final run.** The final build meets both gates on this M1 mini.
+- **Memory is bounded.** An RSS trace of the final run, sampled every 30 s, stayed between 52 and 103 MiB with no upward trend. Peak RSS includes the synthetic seed import at startup and varies between runs (148.5 MiB in the first candidate run).
+- **Not a reference-hardware result.** This is one host, ad-hoc signed, with the user's own apps running.
+
+## Known limits
+
+- The first 30-day History query decodes every bucket of the range (about 9 s on a full month). It runs off the main thread, but it delays the next sample.
+- A locally ad-hoc signed build creates the Keychain history key with that build's code signature. A rebuilt ad-hoc binary cannot read it without a prompt, which the app suppresses. A Developer ID build keeps a stable identity across updates.
+- An `exec` of the same binary keeps cached path and project metadata until the 30-second refresh. An exec into a different binary is detected in the same sample from rusage's executable UUID. Stop re-verifies the running code independently.
