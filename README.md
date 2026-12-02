@@ -2,7 +2,7 @@
 
 Amid is a native, offline Mac activity monitor for applications, development projects and listening TCP ports. It requires Apple silicon and targets macOS 15 or later. Local verification covers macOS 27.0.1 and 27.2.1. Minimum-OS compatibility remains open.
 
-The Developer ID build from `2fcd50e` passed Apple notarization, stapling and Gatekeeper assessment on the build Mac. Two 30-minute runs on the 16 GB M1 Mac mini exceeded the CPU target and stayed under the memory limit. The newer memory-pressure preview from `2aa9129` has automated coverage and awaits a visual check. [Build, measurements and next experiment](docs/evidence/m1-mini-signed-performance.md).
+The December 2026 refresh, 0.1.0 build 2 from `2ba6a9b`, is Developer ID signed, notarized and stapled; Gatekeeper accepted a fresh extraction on the build Mac. A 30-minute hidden run of an earlier ad-hoc build (`fc5a967`) on the 16 GB M1 Mac mini met both budgets: 0.451% of one core and 103.9 MiB peak RSS. [Refresh evidence](docs/evidence/refresh-2026-12.md). The October signed build exceeded the CPU target: [its record](docs/evidence/m1-mini-signed-performance.md).
 
 For the current candidate and a short list of remaining work, see [What remains](docs/handoff.md#what-remains).
 
@@ -100,7 +100,7 @@ A successful build does not establish all PRD gates. The first CPU benchmark use
 
 The [completed uninterrupted full-GUI run](docs/evidence/gui-benchmark-checkpoint-completed.json) measured 1.559615% of one core and peak RSS 160.265625 MiB over 1,803.225 seconds, exceeding both budgets. A [later short candidate](docs/evidence/gui-profile-candidate-180.json) measured 1.193647% and 129.3125 MiB over 184.331 seconds. Different workloads and duration prevent treating it as a sustained pass or attributing the change to one optimization. Its [numeric phase report](docs/evidence/gui-profile-candidate-phases.json) separates current-thread ingestion work from concurrent whole-process cost.
 
-A separate [21-entity, seven-day retained-history loader](docs/evidence/retained-history-memory-21-week-load.json) reached about 207.89 MiB RSS without the GUI or raw ring. That historical all-row loader has been replaced by authenticated bucket paging; [76/350-entity core results](docs/evidence/paged-history-candidate.md) are separate from full-GUI acceptance. No passing sustained full-GUI result or matched reference-hardware baseline exists. The [handoff](docs/handoff.md) and [historical battery-state manifest](docs/evidence/battery-state-candidate-source.json) distinguish current source from preserved failed runs.
+A separate [21-entity, seven-day retained-history loader](docs/evidence/retained-history-memory-21-week-load.json) reached about 207.89 MiB RSS without the GUI or raw ring. That historical all-row loader has been replaced by authenticated bucket paging; [76/350-entity core results](docs/evidence/paged-history-candidate.md) are separate from full-GUI acceptance. The December refresh's 30-minute hidden-window run on the mini met both budgets; no matched reference-hardware baseline exists. The [handoff](docs/handoff.md) and [historical battery-state manifest](docs/evidence/battery-state-candidate-source.json) distinguish current source from preserved failed runs.
 
 - [Short profiling candidate source and executable hashes](docs/evidence/gui-profile-candidate-source.json)
 - [Native acceptance observations](docs/evidence/acceptance-ui-observations.md)

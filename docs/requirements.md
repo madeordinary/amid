@@ -1,6 +1,6 @@
 # PRD v1.1 requirement coverage
 
-The Developer ID build from `2fcd50e` passed Apple notarization, stapling and Gatekeeper assessment on the build Mac. Two 30-minute runs on the 16 GB M1 Mac mini exceeded the CPU target and stayed under the memory limit. The newer memory-pressure preview from `2aa9129` has automated coverage and awaits a visual check. [Build, measurements and next experiment](evidence/m1-mini-signed-performance.md).
+The December 2026 refresh, 0.1.0 build 2 from `2ba6a9b`, is Developer ID signed, notarized and stapled; Gatekeeper accepted a fresh extraction on the build Mac. A 30-minute hidden run of an earlier ad-hoc build (`fc5a967`) on the 16 GB M1 Mac mini met both budgets: 0.451% of one core and 103.9 MiB peak RSS. [Refresh evidence](evidence/refresh-2026-12.md). The October signed build exceeded the CPU target: [its record](evidence/m1-mini-signed-performance.md).
 
 The October battery-state candidate preserves unknown power/charging fields; 196 release tests passed with 10 opt-in skips and 27 C cases, followed by strict ad-hoc packaging. [Evidence and source identity](evidence/battery-state-candidate.md) identify source `d9a6e81`. Native verification remains unobserved after an automation timeout; previous [native subset](evidence/collection-status-native.md) and [sustained budget failure](evidence/collection-status-background.md) retain their earlier executable scope. This is the October checkpoint.
 

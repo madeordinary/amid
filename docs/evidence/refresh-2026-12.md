@@ -1,6 +1,6 @@
 # December 2026 refresh on the M1 Mac mini
 
-Source branch `refresh/2026-12`, built from `main` at `3a45aa9` on 2026-12-01. Host: the 16 GB M1 Mac mini, macOS 27.2. All builds were local ad-hoc builds; nothing was signed for distribution or published.
+Source branch `refresh/2026-12`, built from `main` at `3a45aa9` on 2026-12-01. Host: the 16 GB M1 Mac mini, macOS 27.2. Measurement builds were local ad-hoc builds. The final source was Developer ID signed and notarized for local use; nothing was published.
 
 ## What changed
 
@@ -90,6 +90,18 @@ The PRD gates are at most 0.5% of one core over 30 minutes and at most 150 MiB r
 - **Final run.** The final build meets both gates on this M1 mini.
 - **Memory is bounded.** An RSS trace of the final run, sampled every 30 s, stayed between 52 and 103 MiB with no upward trend. Peak RSS includes the synthetic seed import at startup and varies between runs (148.5 MiB in the first candidate run).
 - **Not a reference-hardware result.** This is one host, ad-hoc signed, with the user's own apps running.
+
+## Developer ID build
+
+Source `2ba6a9b` (0.1.0 build 2) was exported clean and packaged with `scripts/package.sh`. The full suite ran on the same source: 327 run, 26 opt-in skips, 0 failures, plus the 54 C cases.
+
+- **Signing.** Developer ID Application, Made Ordinary LLC (team `2GU4BWLR52`): the fixture first, then its SHA-256 and CDHash pins regenerated, then the app. Hardened runtime, secure timestamp, no entitlements. The Xcode toolchain search path was removed from the executable before signing.
+- **Notarization.** Apple accepted the submission with no issues, and the ticket covers both executables. The ticket is stapled and validates.
+- **Distribution checks.** A fresh extraction of the final ZIP passed strict signature verification, staple validation, Gatekeeper (`accepted`, `source=Notarized Developer ID`) and `syspolicy_check distribution`.
+- **Installed copy.** Installed to `/Applications/Amid.app`; Gatekeeper accepted it. The signed fixture check against the installed copy accepted the stored pins, refused a wrong running-code pin with zero signals, sent one confirmed SIGTERM, found the endpoint gone, and sent nothing on a repeated confirmation.
+- **Launch.** A hidden verification launch of the signed app started, wrote its report and quit, but recorded no samples: the screen was locked, and monitoring pauses while it is. Signed sampling, the first launch with the real Keychain key, and a relaunch remain to be observed on the unlocked mini.
+- **Hashes.** ZIP SHA-256 `6f244b6a9f4d6e6e2ed4950d546f248df988a021141917614da67c85bb471a52`; executable SHA-256 `d3e087032b39bfcfd951ec4ad6019d2bc116fa2606997a84855e31bc09681064`. The binary stays local.
+- **Not re-measured.** The 30-minute figures above are from the ad-hoc `fc5a967` build. Review rounds 5–9 changed Clear, exclusion, quit and alert handling, not collection.
 
 ## Known limits
 

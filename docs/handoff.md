@@ -1,16 +1,16 @@
 # Amid by Made Ordinary — local handoff
 
-The public repository contains the development source. The frozen signed build and the newer display preview have different source revisions. [Build and measurement record](evidence/m1-mini-signed-performance.md).
+The public repository contains the development source. The current Developer ID build is 0.1.0 build 2 from `2ba6a9b`. [Refresh evidence](evidence/refresh-2026-12.md); the October build is in its [own record](evidence/m1-mini-signed-performance.md).
 
 ## What remains
 
 | Work | Verified | Next check |
 | --- | --- | --- |
-| Signed build | Apple accepted 0.1.0 build 1 from `2fcd50e`. Staple validation and Gatekeeper passed on the build Mac. | Verify the first launch on a clean Mac before binary distribution. |
-| Memory pressure | The preview from `2aa9129` explains the wait for macOS and shows measured compressed memory and swap. The release suite recorded 213 passes and 24 skips. | Open the preview on the unlocked mini and check the menu and Overview through first sample and a naturally reported pressure change. |
-| CPU and memory | Two signed 30-minute mini runs measured 1.1940% and 1.7466% CPU, with 123.11 and 110.09 MiB peak RSS. The CPU target is 0.50% of one core. | Isolate the cost of one scan on the same mini. Repeat the long benchmark when a candidate shows a repeatable improvement. |
+| Signed build | Apple accepted 0.1.0 build 2 from `2ba6a9b`. Staple validation, Gatekeeper and the pre-distribution check passed on the build Mac, and the signed fixture Stop check passed on the installed copy. | Observe signed sampling, first launch with the real Keychain key and a relaunch on the unlocked mini; then a clean-Mac first launch before binary distribution. |
+| Memory pressure | Read from `kern.memorystatus_vm_pressure_level` every sample, so the menu and Overview show the level macOS reports from the first sample. | Check the menu and Overview through a naturally reported pressure change. |
+| CPU and memory | A 30-minute hidden run of the ad-hoc `fc5a967` build on the mini measured 0.451% of one core and 103.9 MiB peak RSS, inside both budgets (0.50%, 150 MiB). | Repeat on the signed build and on the reference M1 Air 8 GB. |
 | Native behavior | Earlier packages cover subsets of navigation, History, diagnostics, data controls and supported stops. | Verify declared-server stop UI, menu-open p95, History responsiveness, offline operation, lock/relaunch, keyboard and VoiceOver. |
-| Release acceptance | Local signed tests and two mini runs are recorded. | Minimum macOS 15, reference M1 Air 8 GB, external display, actual notification delivery, clean-Mac launch and the real 14-day beta remain open. See the [release ledger](release-gates.md). |
+| Release acceptance | The notarized build, local signed checks and one passing mini run are recorded. | Minimum macOS 15, reference M1 Air 8 GB, external display, actual notification delivery, clean-Mac launch and the real 14-day beta remain open. See the [release ledger](release-gates.md). |
 
 <details>
 <summary>Earlier checkpoints and observations — each retains its original source scope</summary>
