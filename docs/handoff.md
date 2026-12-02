@@ -6,7 +6,7 @@ The public repository contains the development source. The current Developer ID 
 
 | Work | Verified | Next check |
 | --- | --- | --- |
-| Signed build | Apple accepted 0.1.0 build 2 from `2ba6a9b`. Staple validation, Gatekeeper and the pre-distribution check passed on the build Mac, and the signed fixture Stop check and a 30-second sampling run passed on the installed copy. | Observe the first launch with the real Keychain key and a relaunch; then a clean-Mac first launch before binary distribution. |
+| Signed build | Apple accepted 0.1.0 build 2 from `2ba6a9b`. Staple validation, Gatekeeper and the pre-distribution check passed on the build Mac, the signed fixture Stop check and a 30-second sampling run passed on the installed copy, and its Keychain key survived a relaunch. | A clean-Mac first launch before binary distribution. |
 | Memory pressure | Read from `kern.memorystatus_vm_pressure_level` every sample, so the menu and Overview show the level macOS reports from the first sample. | Check the menu and Overview through a naturally reported pressure change. |
 | CPU and memory | A 30-minute hidden run of the ad-hoc `fc5a967` build on the mini measured 0.451% of one core and 103.9 MiB peak RSS, inside both budgets (0.50%, 150 MiB). | Repeat on the signed build and on the reference M1 Air 8 GB. |
 | Native behavior | Earlier packages cover subsets of navigation, History, diagnostics, data controls and supported stops. | Verify declared-server stop UI, menu-open p95, History responsiveness, offline operation, lock/relaunch, keyboard and VoiceOver. |
