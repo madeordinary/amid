@@ -14,6 +14,7 @@ final class HistoryCatalogTests: XCTestCase, @unchecked Sendable {
         let stage: HistoryCommitStage
         init(_ stage: HistoryCommitStage) { self.stage = stage }
         func arm() { lock.withLock { armed = true } }
+        func disarm() { lock.withLock { armed = false } }
         func observe(_ value: HistoryCommitStage) throws { if lock.withLock({ armed }) && value == stage { throw CocoaError(.fileWriteUnknown) } }
     }
     private func location() -> URL { FileManager.default.temporaryDirectory.appendingPathComponent("amid-owned-catalog-" + UUID().uuidString) }
@@ -203,7 +204,81 @@ final class HistoryCatalogTests: XCTestCase, @unchecked Sendable {
                 let leftovers = try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasPrefix("bucket-") }
                 XCTAssertTrue(leftovers.isEmpty, "The next load's directory scan deletes the old generations.")
             }
+            // Once writes succeed again, the same actor finishes the Clear.
+            interruption.disarm(); await store.clear()
+            let cleared = HistoryStore(directory: dir, keyProvider: provider); await cleared.load()
+            let final = await cleared.metadata()
+            XCTAssertNil(final.error, "\(stage)"); XCTAssertEqual(final.aggregateCount, 0, "\(stage)")
+            XCTAssertEqual(final.settings.excludedApplications, ["owned.x"]); XCTAssertEqual(final.settings.retention, .week)
+            let remaining = try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasPrefix("bucket-") }
+            XCTAssertTrue(remaining.isEmpty, "\(stage)")
         }
+    }
+
+    func testACatalogThatDoesNotAuthenticateIsTreatedAsMissing() async throws {
+        let dir = location(); defer { try? FileManager.default.removeItem(at: dir) }
+        let provider = EphemeralHistoryKeyProvider(); let key = try provider.key()
+        let store = await activeStore(dir, provider: provider)
+        let expected = await store.state()
+        let files = try XCTUnwrap(manifest(dir, key: key).segmentFiles)
+        let url = dir.appendingPathComponent("catalog.aesgcm")
+        var bytes = try Data(contentsOf: url); bytes[bytes.count - 1] ^= 1; try bytes.write(to: url)
+        let reloaded = HistoryStore(directory: dir, keyProvider: provider); await reloaded.load()
+        let metadata = await reloaded.metadata(); XCTAssertNil(metadata.error, "The catalog is only a launch cache.")
+        let decodes = await reloaded.launchDecodeCount(); XCTAssertEqual(decodes, files.count, "Every generation is decoded and verified on its own.")
+        let state = await reloaded.state(); XCTAssertEqual(try encoded(state), try encoded(expected))
+        XCTAssertEqual(try catalog(dir, key: key).buckets.map(\.path).sorted(), files.sorted(), "The load writes a fresh catalog.")
+    }
+
+    func testAnAuthenticatedCatalogThatDoesNotDecompressFailsClosed() async throws {
+        let dir = location(); defer { try? FileManager.default.removeItem(at: dir) }
+        let provider = EphemeralHistoryKeyProvider(); let key = try provider.key()
+        _ = await activeStore(dir, provider: provider)
+        // Written with the store's own key, so it authenticates; its payload is not an LZFSE stream.
+        let magic = Data("AMZ1".utf8)
+        let frame = magic + (try XCTUnwrap(AES.GCM.seal(Data(repeating: 7, count: 64), using: key, authenticating: magic).combined))
+        try frame.write(to: dir.appendingPathComponent("catalog.aesgcm"))
+        let reloaded = HistoryStore(directory: dir, keyProvider: provider); await reloaded.load()
+        let metadata = await reloaded.metadata(); XCTAssertNotNil(metadata.error); XCTAssertEqual(metadata.aggregateCount, 0)
+    }
+
+    func testAManifestThatCannotBeLookedUpAtLaunchIsUnavailableAndClearKeepsItsPreferences() async throws {
+        let dir = location(); defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path); try? FileManager.default.removeItem(at: dir) }
+        let provider = EphemeralHistoryKeyProvider()
+        let store = await activeStore(dir, provider: provider)
+        let preferences = HistorySettings(retention: .month, aliases: ["app:owned.a": "Owned alias"], excludedApplications: ["owned.x"])
+        await store.updateSettings(preferences); await store.flush()
+        // Without search permission the manifest looks absent at launch; access returns before Clear.
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: dir.path)
+        let fresh = HistoryStore(directory: dir, keyProvider: provider); await fresh.load()
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+        let hidden = await fresh.metadata()
+        XCTAssertNotNil(hidden.error, "An unreadable manifest is not a new store."); XCTAssertNil(hidden.settings.retention)
+        let recovered = await fresh.clear()
+        XCTAssertEqual(recovered, preferences)
+        let reloaded = HistoryStore(directory: dir, keyProvider: provider); await reloaded.load()
+        let metadata = await reloaded.metadata()
+        XCTAssertNil(metadata.error); XCTAssertEqual(metadata.settings, preferences); XCTAssertEqual(metadata.aggregateCount, 0)
+    }
+
+    func testAGenerationThatFailsToLoadStillShowsSavedPreferencesAndClearKeepsThem() async throws {
+        let dir = location(); defer { try? FileManager.default.removeItem(at: dir) }
+        let provider = EphemeralHistoryKeyProvider(); let key = try provider.key()
+        let store = await activeStore(dir, provider: provider)
+        let preferences = HistorySettings(retention: .month, aliases: ["app:owned.a": "Owned alias"], excludedApplications: ["owned.x"], excludedProjects: ["/owned/hidden"])
+        await store.updateSettings(preferences); await store.flush()
+        let files = try XCTUnwrap(manifest(dir, key: key).segmentFiles)
+        try FileManager.default.removeItem(at: dir.appendingPathComponent(files[0]))
+        // A fresh launch: the manifest authenticates, but a listed generation is missing, so the store is unavailable.
+        let fresh = HistoryStore(directory: dir, keyProvider: provider); await fresh.load()
+        let failed = await fresh.metadata()
+        XCTAssertNotNil(failed.error); XCTAssertEqual(failed.aggregateCount, 0)
+        XCTAssertEqual(failed.settings, preferences, "Saved preferences are shown even though the rows cannot be loaded.")
+        await fresh.clear()
+        let reloaded = HistoryStore(directory: dir, keyProvider: provider); await reloaded.load()
+        let metadata = await reloaded.metadata()
+        XCTAssertNil(metadata.error); XCTAssertEqual(metadata.aggregateCount, 0)
+        XCTAssertEqual(metadata.settings, preferences, "Clear re-commits the saved preferences instead of deleting them.")
     }
 
     func testSubstitutedGenerationFailsClosedWithoutSurfacingRows() async throws {

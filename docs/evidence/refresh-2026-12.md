@@ -22,7 +22,7 @@ Source branch `refresh/2026-12`, built from `main` at `3a45aa9` on 2026-12-01. H
   - Gap, cadence, RSS and coverage badges stay inline.
   - Pressure is shown by shape as well as color.
 - **Bugs fixed.**
-  - Monitoring starts at launch and saves on quit. Nothing samples, saves or starts a benchmark once quit begins.
+  - Monitoring starts at launch and saves on quit. A preference changed just before quit is saved with the final flush. Nothing samples, saves, records a Stop or starts a benchmark once quit begins.
   - Alerts name their subject and format amounts.
   - CPU averages weight each point over the interval before it, clipped to the rule window.
   - Store errors and transient errors are separate.
@@ -32,9 +32,9 @@ Source branch `refresh/2026-12`, built from `main` at `3a45aa9` on 2026-12-01. H
   - Bucket plaintext is LZFSE-compressed before AES-GCM (envelope `AMZ1`, manifest v4).
   - Rows keep only minimum and maximum cadence.
   - The entity directory is maintained incrementally.
-  - A digest-bound catalog (`catalog.aesgcm`, written at most hourly and on lifecycle events) avoids decoding every bucket at launch.
-  - Clear History commits an empty manifest, keeping preferences, before deleting anything.
-  - Removing an app exclusion keeps project history. Process-keyed alert and Stop records keep their owner only while the 15-minute memory window covers them and never shows the process in an excluded app.
+  - A digest-bound catalog (`catalog.aesgcm`, written at most hourly and on lifecycle events) avoids decoding every bucket at launch. A catalog that does not authenticate only costs decoding.
+  - Clear History commits an empty manifest, keeping preferences, before deleting anything. Preferences load from an authenticated manifest even when its rows cannot, so Clear keeps them in that recovery case too.
+  - Removing an app exclusion keeps project history. Process-keyed alert and Stop records keep their owner only while the 15-minute memory window covers them and never shows the process in an excluded app. Stop records also remember, in memory only, the app their target was previewed in. Alerts an exclusion removes are not revived later.
 - **Collection and alerts.**
   - A verified fast path skips one identity re-read per process when the BSD start time, UID and rusage's own Mach start all match an earlier accepted read. It applies only to the caller's own non-root UID.
   - An exec into a different binary is detected from rusage's executable UUID and refreshes metadata in the same sample.
@@ -43,7 +43,7 @@ Source branch `refresh/2026-12`, built from `main` at `3a45aa9` on 2026-12-01. H
 
 ## Verification
 
-- **Full suite** (`scripts/test.sh`): passed at every commit. The latest integrated run (`fc5a967`): 312 run, 26 opt-in skips, 0 failures. The new Include, Clear-retry and memory-window ownership tests were checked to fail with their fix reverted.
+- **Full suite** (`scripts/test.sh`): passed at every commit. The latest integrated run (the review rounds 5–9 commit): 327 run, 26 opt-in skips, 0 failures. Each fix from review rounds 3–9 has a test that was checked to fail with the fix reverted (22 mutation checks for rounds 5–9).
 - **Injected C replies.** All pass:
   - 18 system cases;
   - 18 interface cases;
@@ -52,10 +52,13 @@ Source branch `refresh/2026-12`, built from `main` at `3a45aa9` on 2026-12-01. H
 - **History sizing.**
   - Real snapshots from this host fold 751 groups to 203 rows per minute, about 12 KB stored instead of about 538 KB.
   - A 30-day simulated soak used 17.1 MB without cap shortening. Loading it took 0.23 s with the catalog, versus 9–15 s without.
-- **Reviews.** Four code-review rounds each by Codex and agy (Gemini), plus plan reviews. Both said REVISE in every round, and every finding was fixed, except these, which were declined with reasons:
-  - A UID change after the kernel authorizes the rusage read can label one sample's counters with the UID from the opening read. This needs a program switching to a saved set-user-ID. The counters still come from the same verified process, and the next sample takes the full path. Closing it would bring back the re-read the fast path removes.
+- **Reviews.** Nine code-review rounds each by Codex and agy (Gemini), plus plan reviews. agy approved round 5; otherwise both asked for revisions, from round 6 on mostly for narrow races around Clear, quit and exclusions. Every finding was fixed, except these, which were declined with reasons:
+  - A UID change after the kernel authorizes the rusage read can label one sample's counters with the UID from the opening read. This needs a set-user-ID program changing its effective UID. The counters still come from the same verified process, and the next sample takes the full path. Closing it would bring back the re-read the fast path removes.
   - When rusage is unavailable, the executable UUID is unknown, so cached metadata waits for the 30-second refresh, as before.
   - Restoring both an old catalog and an old generation needs a same-user process, which is outside the encryption guarantee.
+  - A preference change made while Clear is still running can be lost: a Settings edit or Pause right after a Keychain unlock can be replaced by the recovered preferences, and Pause pressed during an ordinary Clear followed at once by Quit is not saved. Each needs a second action within the same sub-second Clear.
+  - While one of an app's processes is in an excluded project, History refuses that app's alerts, so a notification can arrive without an in-app record. This errs toward privacy and predates the refresh.
+  - No test interleaves quit with a refresh suspended in its expiry awaits; there is no injectable suspension point. Both reviewers confirmed the guard by reading it.
 
 ## Measurements
 
@@ -92,4 +95,5 @@ The PRD gates are at most 0.5% of one core over 30 minutes and at most 150 MiB r
 
 - The first 30-day History query decodes every bucket of the range (about 9 s on a full month). It runs off the main thread, but it delays the next sample.
 - A locally ad-hoc signed build creates the Keychain history key with that build's code signature. A rebuilt ad-hoc binary cannot read it without a prompt, which the app suppresses. A Developer ID build keeps a stable identity across updates.
+- A preference change made while Clear is running can be lost (see the declined review items above).
 - An `exec` of the same binary keeps cached path and project metadata until the 30-second refresh. An exec into a different binary is detected in the same sample from rusage's executable UUID. Stop re-verifies the running code independently.

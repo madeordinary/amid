@@ -165,6 +165,17 @@ final class AlertTests: XCTestCase, @unchecked Sendable {
         for t in stride(from:0.0,through:295,by:5) { _ = await missing.evaluate(snapshot(t,capacity:1)) }
         _ = await missing.evaluate(snapshot(300,capacity:nil)); result = await missing.evaluate(snapshot(305,capacity:1)); XCTAssertTrue(result.isEmpty)
     }
+    func testAProcessInAnExcludedProjectDoesNotCountTowardItsAppsCPUAlert() async {
+        let engine = AlertEngine(settings: .init(enabledRules: [.appCPU], excludedProjects: ["/project"]))
+        for t in stride(from: 0.0, through: 400, by: 5) { _ = await engine.evaluate(snapshot(t, server: true)) }
+        let events = await engine.events(); XCTAssertTrue(events.isEmpty, "The app's only busy process is in an excluded project.")
+    }
+    func testListenerInAnExcludedProjectNeverOpensAnAlert() async {
+        // Otherwise its detail would carry the excluded project's name, and a later recovery could reach History.
+        let engine = AlertEngine(settings: .init(enabledRules: [.lowActivityServer], excludedProjects: ["/project"]))
+        for t in stride(from: 0.0, through: 7300, by: 5) { _ = await engine.evaluate(snapshot(t, cpu: 0.1, server: true)) }
+        let events = await engine.events(); XCTAssertTrue(events.isEmpty)
+    }
     func testLowObservedCPURequiresTwoHoursAndIsNeverNotification() async {
         let engine = AlertEngine(settings:.init(enabledRules:[.lowActivityServer])); var result: [AlertEvent] = []
         for t in stride(from:0.0,through:7200,by:5) { result = await engine.evaluate(snapshot(t,cpu:0.1,server:true)); if t < 7200 { XCTAssertTrue(result.isEmpty) } }

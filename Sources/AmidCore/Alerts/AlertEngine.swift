@@ -7,8 +7,9 @@ public enum AlertCategory: String, Codable, Sendable, CaseIterable {
 public struct AlertSettings: Sendable, Equatable {
     public var enabledRules: Set<AlertCategory>
     public var excludedApplications: Set<String>
+    public var excludedProjects: Set<String>
     public var diskThresholdBytes: UInt64
-    public init(enabledRules: Set<AlertCategory> = Set(AlertCategory.allCases), excludedApplications: Set<String> = [], diskThresholdBytes: UInt64 = 10 * 1024 * 1024 * 1024) { self.enabledRules = enabledRules; self.excludedApplications = excludedApplications; self.diskThresholdBytes = diskThresholdBytes }
+    public init(enabledRules: Set<AlertCategory> = Set(AlertCategory.allCases), excludedApplications: Set<String> = [], excludedProjects: Set<String> = [], diskThresholdBytes: UInt64 = 10 * 1024 * 1024 * 1024) { self.enabledRules = enabledRules; self.excludedApplications = excludedApplications; self.excludedProjects = excludedProjects; self.diskThresholdBytes = diskThresholdBytes }
 }
 /// Equatable lets @Observable skip reassigning unchanged alerts, so a sync does not invalidate the window every sample.
 public struct AlertEvent: Codable, Sendable, Identifiable, Equatable {
@@ -79,6 +80,9 @@ public actor AlertEngine {
         }
         suspendObservation()
     }
+    /// Drops events History no longer keeps after an exclusion change purged them, so a later observation opens a new event
+    /// instead of reviving one whose identity and start predate the exclusion.
+    public func forgetEvents(except kept: Set<UUID>) { retained.removeAll { !kept.contains($0.id) } }
     public func reset() { windows.removeAll(); listenerSince.removeAll(); retained.removeAll(); lastNotification.removeAll(); lastSample = nil; normalSince = nil }
     /// `applications` may carry `ResourceGroup.applications(snapshot)` already computed for this same snapshot.
     public func evaluate(_ snapshot: Snapshot, applications: [ResourceGroup]? = nil) -> [AlertEvent] {
@@ -136,17 +140,22 @@ public actor AlertEngine {
         for group in applications ?? ResourceGroup.applications(snapshot, sortedByMemory: false) where !settings.excludedApplications.contains(group.id) {
             // One pass gives the same values as group.cpuPercent/memoryMethod (same summation order); the memory total is
             // computed only when it is used, as before.
-            var cpuSum = 0.0, cpuComplete = true, memoryComplete = true
+            var cpuSum = 0.0, cpuComplete = true, memoryComplete = true, included = 0, skipped = false, memorySum: UInt64 = 0
             var firstMethod: MemoryMethod?, mixedMethods = false
+            // A process in an excluded project never counts toward its app's alerts, as it never counts toward its app's history.
+            let hidesProjects = !settings.excludedProjects.isEmpty
             for process in group.processes {
+                if hidesProjects, let path = process.projectPath, settings.excludedProjects.contains(path) { skipped = true; continue }
+                included += 1
                 if let value = process.cpuPercent { cpuSum += value } else { cpuComplete = false }
-                if process.memoryBytes != nil {
+                if let bytes = process.memoryBytes {
+                    memorySum &+= bytes
                     if let firstMethod { if firstMethod != process.memoryMethod { mixedMethods = true } } else { firstMethod = process.memoryMethod }
                 } else { memoryComplete = false }
             }
             let memoryMethod: MemoryMethod = mixedMethods ? .mixed : firstMethod ?? .unavailable
-            let cpu = cpuComplete && !group.processes.isEmpty ? cpuSum : nil
-            let groupMemory: UInt64? = memoryComplete && memoryMethod != .mixed && memoryMethod != .unavailable ? group.memoryBytes : nil
+            let cpu = cpuComplete && included > 0 ? cpuSum : nil
+            let groupMemory: UInt64? = memoryComplete && memoryMethod != .mixed && memoryMethod != .unavailable ? (skipped ? memorySum : group.memoryBytes) : nil
             appNames[group.id] = group.name
             observe(.appCPU,group.id,cpu,300,name:group.name,condition: { points in
                 guard let average = Self.timeWeightedAverage(points, windowStart: now.addingTimeInterval(-300)) else { return points.first!.value >= Double(snapshot.system.logicalCPUCount) * 25 }
@@ -158,7 +167,8 @@ public actor AlertEngine {
             observe(.diskCapacity,volume.id,volume.available.map { Double($0) },300,name:volume.name,condition: { $0.allSatisfy { $0.value < Double(settings.diskThresholdBytes) } },detail:localizedFormat("%@ has %@ available, below your %@ threshold, for five minutes. %@",volume.name,volume.available.map(Self.bytesText) ?? localized("Unavailable"),Self.bytesText(settings.diskThresholdBytes),volume.definition))
         }
         var listeners = Set<String>()
-        for process in snapshot.processes where process.projectPath != nil && !process.endpoints.isEmpty && process.portAvailability == .available && !settings.excludedApplications.contains(process.applicationID) && ["node", "node.js", "python", "swift"].contains(process.runtime?.lowercased() ?? "") {
+        // A listener in an excluded project never qualifies, so its project name never enters an event's detail.
+        for process in snapshot.processes where process.projectPath != nil && !process.endpoints.isEmpty && process.portAvailability == .available && !settings.excludedApplications.contains(process.applicationID) && !settings.excludedProjects.contains(process.projectPath!) && ["node", "node.js", "python", "swift"].contains(process.runtime?.lowercased() ?? "") {
             guard let cpu = process.cpuPercent else { continue }
             let identity = process.id + ":" + process.endpoints.map(\.id).sorted().joined(separator:",")
             listeners.insert(identity)

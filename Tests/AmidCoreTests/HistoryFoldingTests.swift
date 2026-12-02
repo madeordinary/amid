@@ -214,6 +214,84 @@ final class HistoryFoldingTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(state.actions.map(\.targetID), [shown])
     }
 
+    func testStopRecordIsPurgedWithItsPreviewedOwnerAfterTheTargetExecs() async throws {
+        let dir = location(); defer { try? FileManager.default.removeItem(at: dir) }
+        let store = HistoryStore(directory: dir, keyProvider: EphemeralHistoryKeyProvider())
+        let start = minute(-3)
+        await store.updateSettings(.init(retention: .week), now: start)
+        // Both targets were previewed before they exec'd; the ring covers each record but shows only the permitted successors.
+        let hidden = process(74, "owned.launcher", cpu: 0.1, memory: mebibyte), shown = process(75, "owned.launcher", cpu: 0.1, memory: mebibyte)
+        await store.ingest(snapshot(start, [hidden, shown], cadence: 60))
+        await store.recordAction(.init(timestamp: start.addingTimeInterval(1), operation: "stop", result: "refused", targetID: hidden.id), applicationID: "owned.private")
+        await store.recordAction(.init(timestamp: start.addingTimeInterval(2), operation: "stop", result: "refused", targetID: shown.id), applicationID: "owned.public")
+        await store.ingest(snapshot(start.addingTimeInterval(60), [hidden, shown], cadence: 60))
+        await store.updateSettings(.init(retention: .week, excludedApplications: ["owned.private"]), now: start.addingTimeInterval(61))
+        let state = await store.state()
+        XCTAssertEqual(state.actions.map(\.targetID), [shown.id], "A record previewed in a newly excluded app is purged.")
+    }
+
+    func testAnAlertUpdateEvaluatedBeforeAnExclusionIsRefusedAfterItsPurge() async throws {
+        let dir = location(); defer { try? FileManager.default.removeItem(at: dir) }
+        let store = HistoryStore(directory: dir, keyProvider: EphemeralHistoryKeyProvider())
+        let start = minute(-3)
+        await store.updateSettings(.init(retention: .week), now: start)
+        let server = process(76, "owned.launcher", cpu: 0.1, memory: mebibyte)
+        await store.ingest(snapshot(start, [server], cadence: 60))
+        let event = AlertEvent(id: UUID(), category: .lowActivityServer, entityID: server.id + ":127.0.0.1:3000", title: "Low observed CPU", detail: "Owned",
+                               startedAt: start.addingTimeInterval(-600), updatedAt: start, recoveredAt: nil, notificationEligible: false)
+        await store.recordAlerts([event])
+        // The alert predates the RAM ring, so a new app exclusion cannot prove its owner and purges it.
+        await store.updateSettings(.init(retention: .week, excludedApplications: ["owned.private"]), now: start.addingTimeInterval(1))
+        let purged = await store.metadata().alerts; XCTAssertTrue(purged.isEmpty)
+        // A recovery the engine evaluated before the change, recorded after it, must not bring the old event back.
+        var late = event; late.updatedAt = start.addingTimeInterval(2); late.recoveredAt = start.addingTimeInterval(2)
+        await store.recordAlerts([late])
+        let after = await store.metadata().alerts; XCTAssertTrue(after.isEmpty)
+    }
+
+    func testAFirstAlertWithEvidenceFromBeforeAnAppExclusionMustProveItsOwner() async throws {
+        let dir = location(); defer { try? FileManager.default.removeItem(at: dir) }
+        let store = HistoryStore(directory: dir, keyProvider: EphemeralHistoryKeyProvider())
+        let start = minute(-3)
+        await store.updateSettings(.init(retention: .week), now: start)
+        let server = process(77, "owned.launcher", cpu: 0.1, memory: mebibyte)
+        await store.ingest(snapshot(start, [server], cadence: 60))
+        await store.updateSettings(.init(retention: .week, excludedApplications: ["owned.private"]), now: start.addingTimeInterval(1))
+        func alert(startedAt: Date) -> AlertEvent {
+            AlertEvent(id: UUID(), category: .lowActivityServer, entityID: server.id + ":127.0.0.1:3000", title: "Low observed CPU", detail: "Owned",
+                       startedAt: startedAt, updatedAt: start.addingTimeInterval(2), recoveredAt: nil, notificationEligible: false)
+        }
+        // Evaluated before the exclusion and recorded after it: its evidence predates the RAM ring, so no owner is proven.
+        let early = alert(startedAt: start.addingTimeInterval(-1800)), later = alert(startedAt: start.addingTimeInterval(2))
+        await store.recordAlerts([early, later])
+        let kept = await store.metadata().alerts.map(\.id)
+        XCTAssertEqual(kept, [later.id], "Evidence gathered after the exclusion needs no further proof.")
+    }
+
+    func testLoadDropsLegacySimulatorAlertsUnderAnAlreadyMigratedRuntimeExclusion() async throws {
+        let dir = location(); defer { try? FileManager.default.removeItem(at: dir) }
+        let provider = EphemeralHistoryKeyProvider(); let key = try provider.key()
+        let store = HistoryStore(directory: dir, keyProvider: provider)
+        let start = minute(-3)
+        await store.updateSettings(.init(retention: .week), now: start)
+        let runtime = "/Library/Developer/CoreSimulator/Volumes/iOS/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.2.simruntime"
+        func alert(_ entity: String) -> AlertEvent {
+            AlertEvent(id: UUID(), category: .appCPU, entityID: entity, title: "Sustained CPU", detail: "Owned", startedAt: start, updatedAt: start.addingTimeInterval(1), recoveredAt: nil, notificationEligible: true)
+        }
+        let legacy = alert("bundle:\(runtime)/Contents/Resources/RuntimeRoot/Applications/Sibling.app"), unrelated = alert("bundle:/Applications/Owned Editor.app")
+        await store.recordAlerts([legacy, unrelated]); await store.flush()
+        // A manifest written before the load filter: the runtime exclusion is already migrated, the sibling's alert survived.
+        let url = dir.appendingPathComponent("history.aesgcm")
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: HistoryEnvelope.open(Data(contentsOf: url), using: key)) as? [String: Any])
+        var settings = try XCTUnwrap(object["settings"] as? [String: Any]); settings["excludedApplications"] = ["simruntime:iOS 27.2.simruntime"]; object["settings"] = settings
+        XCTAssertEqual((object["alerts"] as? [Any])?.count, 2)
+        try HistoryEnvelope.seal(JSONSerialization.data(withJSONObject: object), using: key).write(to: url)
+        let reloaded = HistoryStore(directory: dir, keyProvider: provider); await reloaded.load()
+        let metadata = await reloaded.metadata()
+        XCTAssertNil(metadata.error)
+        XCTAssertEqual(metadata.alerts.map(\.id), [unrelated.id], "Legacy app-keyed alerts inside an excluded runtime are dropped on load.")
+    }
+
     func testRuntimeExclusionPurgesRowsRecordedUnderLegacySimulatorAppIDs() async throws {
         let dir = location(); defer { try? FileManager.default.removeItem(at: dir) }
         let key = EphemeralHistoryKeyProvider()

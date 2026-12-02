@@ -12,7 +12,7 @@ public enum HistoryEntityID {
     /// One row per minute summing every permitted, unpromoted system process group.
     public static let other = "other"
 }
-public struct HistorySettings: Codable, Sendable {
+public struct HistorySettings: Codable, Sendable, Equatable {
     public var alertEnabledRules: [String] = AlertCategory.allCases.map(\.rawValue)
     public var diskThresholdBytes: UInt64 = 10 * 1024 * 1024 * 1024
     public var numericMenuMetric: String = "none"

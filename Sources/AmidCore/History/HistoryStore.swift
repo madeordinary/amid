@@ -30,7 +30,9 @@ public actor HistoryStore {
     private var simulatorExclusions = Set<String>()
     private var aggregates: [HistoryAggregate] = []
     private var alerts: [AlertEvent] = []
-    private var actions: [ActionRecord] = []
+    private var actions: [ActionRecord] = [] {
+        didSet { if !actionOwners.isEmpty { let kept = Set(actions.map(\.id)); actionOwners = actionOwners.filter { kept.contains($0.key) } } }
+    }
     private var recent: [Snapshot] = []
     private var recentIntervals: [Date: (seconds: Double, continuous: Bool)] = [:]
     private var recentHistoryCache: (entityID: String, values: [HistoryAggregate])?
@@ -78,6 +80,16 @@ public actor HistoryStore {
     private var stagedWrites = 0
     private var dirtySegments = Set<String>()
     private var excludedAlertIDs = Set<String>()
+    /// The application each Stop record's target was previewed in. RAM only, never stored; cleared with the RAM ring.
+    private var actionOwners: [UUID:String] = [:]
+    /// Alerts removed by an exclusion change; an update evaluated before the change and recorded after it is refused.
+    private var purgedAlertIDs = Set<UUID>()
+    /// When an application exclusion was last added; a first low-activity alert whose evidence started before it must prove
+    /// its owner, since its evaluation may have begun before the exclusion.
+    private var appExclusionAddedAt: Date?
+    /// Whether `settings` reflect disk: an authenticated manifest's, or committed since. Clear recovers preferences from the
+    /// manifest only when this is false (its key was unavailable, or it could not be seen, when the store loaded).
+    private var settingsLoaded = false
     private var lastAlertWrite: Date?
     /// Wall-clock minute of the last full retention pass.
     private var enforcedMinute: Double?
@@ -104,7 +116,10 @@ public actor HistoryStore {
         catalog.reduce(0) { $0 + ($1.key == workingName ? 0 : $1.value.count) } + aggregates.count
     }
     private func loadWithinPool() {
-        guard FileManager.default.fileExists(atPath:file.path) else { return }
+        // Only a manifest that is confirmed absent means a new store; any other lookup failure (say, no search permission)
+        // shows the store unavailable, so a later first save cannot replace a manifest that was merely unreadable.
+        var info = stat()
+        guard lstat(file.path,&info) == 0 else { if errno != ENOENT { unavailable() }; return }
         do {
             let loadKey = try autoreleasepool { try decodeAndAssignArchive() }
             memoryObserver?(.decodeReturned, aggregateCount, 0)
@@ -155,6 +170,9 @@ public actor HistoryStore {
         let loadKey = try keyProvider.existingKey()
         let archive = try JSONDecoder().decode(Archive.self,from:decrypt(encrypted,using:loadKey))
         guard (1...4).contains(archive.version) else { throw HistoryStorageError.unsupportedVersion(archive.version) }
+        // Preferences come from the authenticated manifest even if a generation then fails to load, so the app shows them and
+        // Clear (the recovery path) re-commits them instead of deleting aliases, exclusions and retention.
+        settings = archive.settings; settingsLoaded = true
         // No key or decoded row array is retained by the actor after this synchronous operation.
         resetDirectory(); nextToken = 0
         aggregates.removeAll(); aggregateIndex.removeAll(); workingName = nil; workingCommittedIDs.removeAll(); dirtySegments.removeAll(); stagedWrites = 0
@@ -214,7 +232,7 @@ public actor HistoryStore {
         }
         memoryObserver?(.decoded, candidate.values.reduce(0) { $0 + $1.count } + archive.aggregates.count, 0)
         memoryObserver?(.validated, candidate.values.reduce(0) { $0 + $1.count } + archive.aggregates.count, 0)
-        settings = archive.settings; alerts = archive.alerts; actions = archive.actions
+        alerts = archive.alerts; actions = archive.actions
         // App-keyed alerts follow current exclusions on load too (including legacy Simulator IDs under a runtime exclusion).
         alerts.removeAll { applicationExcluded($0.entityID) }
         for (logical,entry) in candidate { setCatalog(logical,entry) }
@@ -303,8 +321,8 @@ public actor HistoryStore {
         }
         return Bucket(path:summary.path,bytes:summary.bytes,count:summary.count,first:summary.first,last:summary.last,end:summary.end,resolution:summary.resolution,members:members,memberText:Self.memberText(members),migration:false,noncanonical:summary.noncanonical,digest:summary.sha256,uniform:summary.uniform)
     }
-    /// The launch catalog, or nil when absent or of a format this build does not use. An unauthenticated or malformed
-    /// catalog (including one missing either table) fails closed like any other store file.
+    /// The launch catalog, or nil when absent, unauthenticated or of a format this build does not use. An authenticated but
+    /// malformed catalog (including one missing either table) fails closed like any other store file.
     private func readCatalog(using key: SymmetricKey) throws -> CatalogFile? {
         catalogBytes = 0
         guard FileManager.default.fileExists(atPath:catalogFile.path) else { return nil }
@@ -312,7 +330,13 @@ public actor HistoryStore {
         let data = try Data(contentsOf:catalogFile)
         catalogBytes = data.count
         struct Version: Decodable { var version: Int }
-        let plain = try decrypt(data,using:key)
+        // The catalog is only a launch cache: bytes that do not authenticate (corruption, truncation, tampering) are treated
+        // like a missing catalog, so every listed generation is decoded and verified on its own. Deleting the file has the
+        // same effect, so failing here would protect nothing. Authenticated contents that do not decompress or decode, and
+        // malformed summaries, still fail closed.
+        guard HistoryEnvelope.hasKnownMagic(data) else { return nil }
+        let plain: Data
+        do { plain = try decrypt(data,using:key) } catch is CryptoKitError { return nil }
         guard try JSONDecoder().decode(Version.self,from:plain).version == 1 else { return nil }
         return try JSONDecoder().decode(CatalogFile.self,from:plain)
     }
@@ -394,22 +418,28 @@ public actor HistoryStore {
         }
         // Process-keyed records (low-activity alerts, Stop records) keep their owner only while the RAM ring covers the record's
         // whole lifetime and shows that process in a permitted application and never in an excluded one (a pid can exec into
-        // another app). After a new app exclusion, unproven ownership is purged; a still-active alert is recorded again.
-        func provablyPermitted(_ id: String, since: Date) -> Bool {
-            guard let oldest = recent.first?.timestamp, oldest <= since else { return false }
-            var sighted = false
-            for snapshot in recent {
-                for process in snapshot.processes where id == process.id || id.hasPrefix(process.id + ":") {
-                    if applicationExcluded(process.applicationID) || (process.projectPath.map { settings.excludedProjects.contains($0) } ?? false) { return false }
-                    sighted = true
-                }
-            }
-            return sighted
-        }
+        // another app). After a new app exclusion, unproven ownership is purged; the app also drops those open alerts from the alert
+        // engine, so a still-active one starts again as a new alert.
+        if addedApps { appExclusionAddedAt = now }
+        let alertsBefore = Set(alerts.map(\.id))
         alerts.removeAll { applicationExcluded($0.entityID) || isExcludedEntity($0.entityID) || (changedProjects && [.appCPU,.appMemoryGrowth,.lowActivityServer].contains($0.category)) || (addedApps && $0.category == .lowActivityServer && !provablyPermitted($0.entityID, since: $0.startedAt)) }
-        actions.removeAll { isExcludedEntity($0.targetID) || (changedProjects && !settings.excludedProjects.isEmpty) || (addedApps && !provablyPermitted($0.targetID, since: $0.timestamp)) }
+        if changedApps || changedProjects { purgedAlertIDs.formUnion(alertsBefore.subtracting(alerts.map(\.id))) }
+        // A Stop record is also purged when the app it was previewed in becomes excluded, even if the target later exec'd.
+        actions.removeAll { isExcludedEntity($0.targetID) || (changedProjects && !settings.excludedProjects.isEmpty) || (addedApps && ((actionOwners[$0.id].map(applicationExcluded) ?? false) || !provablyPermitted($0.targetID, since: $0.timestamp))) }
         revision &+= 1
         enforce(now:now); save()
+    }
+    /// Whether the RAM ring covers `since` onward and shows process-keyed `id` in a permitted application and project only.
+    private func provablyPermitted(_ id: String, since: Date) -> Bool {
+        guard let oldest = recent.first?.timestamp, oldest <= since else { return false }
+        var sighted = false
+        for snapshot in recent {
+            for process in snapshot.processes where id == process.id || id.hasPrefix(process.id + ":") {
+                if applicationExcluded(process.applicationID) || (process.projectPath.map { settings.excludedProjects.contains($0) } ?? false) { return false }
+                sighted = true
+            }
+        }
+        return sighted
     }
     /// Bundles outside Apple's system support folders are user-facing apps (including /System/Applications built-ins
     /// and Cryptex Safari) and always get their own row; other application groups need promotion.
@@ -622,9 +652,10 @@ public actor HistoryStore {
     public func recordAction(_ record: ActionRecord, applicationID: String? = nil, projectPath: String? = nil) {
         guard !settings.paused, !excludedAlertIDs.contains(record.targetID), !settings.excludedApplications.contains(record.targetID), !settings.excludedProjects.contains(record.targetID),
               !(applicationID.map(applicationExcluded) ?? false), !(projectPath.map { settings.excludedProjects.contains($0) } ?? false) else { return }
+        if let applicationID { actionOwners[record.id] = applicationID }
         actions.append(record); enforce(now:record.timestamp); if settings.retention != .off && settings.retention != nil && !settings.paused { save() }
     }
-    public func recordAlerts(_ values: [AlertEvent]) { guard !settings.paused, !values.isEmpty else { return }; let isImportant = values.contains { $0.notificationEligible || $0.recoveredAt != nil }; for value in values where !applicationExcluded(value.entityID) && !excludedAlertIDs.contains(value.entityID) && !excludedAlertIDs.contains(where: { value.entityID.hasPrefix($0 + ":") }) { if let i = alerts.firstIndex(where: { $0.id == value.id }) { alerts[i] = value } else { alerts.append(value) } }
+    public func recordAlerts(_ values: [AlertEvent]) { guard !settings.paused, !values.isEmpty else { return }; let isImportant = values.contains { $0.notificationEligible || $0.recoveredAt != nil }; for value in values where !purgedAlertIDs.contains(value.id) && !applicationExcluded(value.entityID) && !excludedAlertIDs.contains(value.entityID) && !excludedAlertIDs.contains(where: { value.entityID.hasPrefix($0 + ":") }) { if let i = alerts.firstIndex(where: { $0.id == value.id }) { alerts[i] = value } else if value.category != .lowActivityServer || appExclusionAddedAt.map({ value.startedAt > $0 }) ?? true || provablyPermitted(value.entityID, since: value.startedAt) { alerts.append(value) } }
         if let now = values.map(\.updatedAt).max() {
             let writes = settings.retention != .off && settings.retention != nil && (isImportant || lastAlertWrite.map { now.timeIntervalSince($0) >= 60 } ?? true)
             // Bucket ends, the retention cutoff and the 24-hour rollup boundary are all minute-aligned, so a full pass made
@@ -653,17 +684,26 @@ public actor HistoryStore {
         return true
     }
     public func suspendObservation() { observationInterrupted = true; clearQueryCache() }
-    public func clearMemory() { clearQueryCache(); rolledHour = nil; recent.removeAll(); recentIntervals.removeAll(); recentHistoryCache = nil; recentEntitiesCache = nil; excludedAlertIDs.removeAll(); promoted.removeAll(); observationInterrupted = true; if settings.retention == .off || settings.retention == nil { alerts.removeAll(); actions.removeAll() } }
-    /// Whether the committed manifest authenticates with the current key. Such a store is re-committed empty before anything
-    /// is deleted, whatever an earlier failed save or interrupted Clear left in `failure`.
-    private func manifestReadable() -> Bool {
-        guard let data = try? Data(contentsOf:file), HistoryEnvelope.hasKnownMagic(data), let key = try? keyProvider.existingKey() else { return false }
-        return (try? decrypt(data,using:key)) != nil
+    public func clearMemory() { clearQueryCache(); rolledHour = nil; recent.removeAll(); recentIntervals.removeAll(); recentHistoryCache = nil; recentEntitiesCache = nil; excludedAlertIDs.removeAll(); actionOwners.removeAll(); promoted.removeAll(); observationInterrupted = true; if settings.retention == .off || settings.retention == nil { alerts.removeAll(); actions.removeAll() } }
+    /// The committed manifest's preferences when it authenticates with the current key, else nil. Such a store is re-committed
+    /// empty before anything is deleted, whatever an earlier failed save or interrupted Clear left in `failure`.
+    private func manifestSettings() -> HistorySettings? {
+        guard let data = try? Data(contentsOf:file), HistoryEnvelope.hasKnownMagic(data), let key = try? keyProvider.existingKey(),
+              let plain = try? decrypt(data,using:key) else { return nil }
+        struct Saved: Decodable { var settings: HistorySettings }
+        return (try? JSONDecoder().decode(Saved.self,from:plain))?.settings
     }
-    public func clear() {
-        let readable = (try? validateDirectory()) != nil && manifestReadable()
+    /// Returns the preferences it recovered from the manifest, which the app then adopts, or nil when it kept its own.
+    @discardableResult
+    public func clear() -> HistorySettings? {
+        let saved = (try? validateDirectory()) != nil ? manifestSettings() : nil
+        // Preferences never loaded (the key was unavailable at launch) come from the manifest, migrated as an import would,
+        // instead of committing defaults chosen meanwhile or deleting them. Loaded or since-committed ones stay as they are.
+        var recovered: HistorySettings?
+        if var saved, !settingsLoaded { saved.excludedApplications = ExclusionMigration.applications(saved.excludedApplications); settings = saved; settingsLoaded = true; recovered = saved }
+        let readable = saved != nil
         aggregates.removeAll(); resetDirectory(); workingName = nil; workingCommittedIDs.removeAll(); clearQueryCache(); revision &+= 1
-        alerts.removeAll(); actions.removeAll(); recent.removeAll(); recentIntervals.removeAll(); recentHistoryCache = nil; recentEntitiesCache = nil; excludedAlertIDs.removeAll(); promoted.removeAll(); previous = nil; observationInterrupted = false; shortened = false; failure = nil
+        alerts.removeAll(); actions.removeAll(); actionOwners.removeAll(); purgedAlertIDs.removeAll(); recent.removeAll(); recentIntervals.removeAll(); recentHistoryCache = nil; recentEntitiesCache = nil; excludedAlertIDs.removeAll(); promoted.removeAll(); previous = nil; observationInterrupted = false; shortened = false; failure = nil
         catalogDue = true; catalogBytes = 0; catalogWrittenAt = nil
         do {
             try validateDirectory()
@@ -681,7 +721,9 @@ public actor HistoryStore {
                 }
                 if settings.retention != nil { try persist() }
             }
+            settingsLoaded = true
         } catch { failure = "Could not clear the encrypted history store." }
+        return recovered
     }
     /// Lifecycle commits (lock, quit) also refresh the launch catalog.
     public func flush() { guard settings.retention != nil else { return }; catalogDue = true; save() }
@@ -785,7 +827,7 @@ public actor HistoryStore {
         workingMembers = members
     }
     /// Commits drain their own autorelease pool: a busy actor executor may not, and each commit lists the store directory.
-    private func save() { guard failure == nil, settings.retention != nil else { return }; do { try autoreleasepool { try persist() }; failure = nil } catch { clearQueryCache(); failure = "Encrypted history could not be saved. No plaintext fallback." } }
+    private func save() { guard failure == nil, settings.retention != nil else { return }; do { try autoreleasepool { try persist() }; failure = nil; settingsLoaded = true } catch { clearQueryCache(); failure = "Encrypted history could not be saved. No plaintext fallback." } }
     private func validateDirectory() throws {
         var info = stat()
         if lstat(directory.path,&info) == 0 { guard info.st_mode & S_IFMT == S_IFDIR else { throw HistoryStorageError.unsafePath } }

@@ -131,7 +131,7 @@ final class AppModel {
     private var pipelineProfile: AppPipelineProfile?
     // Counters every sample; path, working directory, project and ports refresh per process. Stop validation keeps full reads.
     private let sampler = Sampler(mode: .incremental())
-    private let alerts = AlertEngine()
+    let alerts = AlertEngine()
     private let actions = ActionController(adapters: bundledFixtureAdapters())
     private var store: HistoryStore?
     private var started = false
@@ -408,18 +408,27 @@ final class AppModel {
         savingSettings = true
         defer { savingSettings = false }
         repeat {
-            // Never write a pre-load draft over saved settings; the pending import replaces it.
-            guard !settingsLoading else { break }
+            // Never write a pre-load draft over saved settings; the pending import replaces it. Checked before the store
+            // read (which would wait behind a load) and again after it, so nothing suspends between the check and the write.
+            guard !settingsLoading, !quitting else { break }
+            let previous = await store?.metadata().settings
+            guard !settingsLoading, !quitting else { break }
             let revision = settingsRevision
             let requested = settings
             await store?.updateSettings(requested)
-            await syncStore()
+            // The engine takes the new exclusions first, so an evaluation that runs meanwhile cannot use the old ones.
             await configureAlerts()
+            // Open alerts History purged for an exclusion change must not be revived by the engine's later observations.
+            if let previous, previous.excludedApplications != requested.excludedApplications || previous.excludedProjects != requested.excludedProjects,
+               let kept = await store?.metadata().alerts {
+                await alerts.forgetEvents(except: Set(kept.map(\.id)))
+            }
+            await syncStore()
             if revision == settingsRevision { break }
         } while true
     }
     private func configureAlerts() async {
-        await alerts.updateSettings(AlertSettings(enabledRules: Set(settings.alertEnabledRules.compactMap(AlertCategory.init(rawValue:))), excludedApplications: settings.excludedApplications, diskThresholdBytes: settings.diskThresholdBytes))
+        await alerts.updateSettings(AlertSettings(enabledRules: Set(settings.alertEnabledRules.compactMap(AlertCategory.init(rawValue:))), excludedApplications: settings.excludedApplications, excludedProjects: settings.excludedProjects, diskThresholdBytes: settings.diskThresholdBytes))
     }
     private func invalidateHistoryPresentation(preserveNames: Bool = false) {
         historyPresentationEpoch += 1
@@ -607,7 +616,14 @@ final class AppModel {
         historyEntity = "system"
         await sampler.resetBaselines(); lastRefresh = nil
         await actions.resetObservation()
-        await store?.clear(); await alerts.reset(); dismissedAlertIDs.removeAll()
+        let recovered = await store?.clear()
+        // Clear restored saved preferences it could not read before (Keychain locked at launch); the window adopts them.
+        if let recovered {
+            if recovered != settings { settings = recovered }
+            if recovered.retention != nil { showOnboarding = false }
+        }
+        await alerts.reset(); dismissedAlertIDs.removeAll()
+        if recovered != nil { await configureAlerts() }
         clearingHistory = false
         await syncStore()
     }
@@ -637,7 +653,7 @@ final class AppModel {
     }
     func finishStop(_ preview: StopPreview, confirmed: Bool, operation: () async -> StopResult) async -> StopResult {
         let activeGeneration = generation
-        guard !paused, !sleeping, !locked, !clearingHistory else {
+        guard !paused, !sleeping, !locked, !clearingHistory, !quitting else {
             let refused = StopPreview.unavailable(process: preview.process, reason: localized("Monitoring is suspended; review after resuming."))
             return ActionSafety.confirm(preview: refused, current: .empty, confirmed: confirmed)
         }
@@ -721,6 +737,9 @@ final class AppModel {
     }
     func prepareToQuit() async {
         quitting = true
+        // Captured before the first suspension: a Retry import or a Clear in progress decides preferences, so a pre-import
+        // draft is never committed over the saved ones.
+        let finalSettings = settings, importPending = settingsLoading || clearingHistory
         invalidateHistoryPresentation()
         overviewSourceCleared = true
         overviewPresentation = OverviewPresentation()
@@ -731,6 +750,8 @@ final class AppModel {
         selectedProcess = nil; selectedGroupID = nil
         historyEntity = "system"
         await actions.resetObservation()
+        // A preference change whose save had not reached the store yet is committed with the final flush; later saves stop.
+        if !importPending, !settingsLoading, let saved = await store?.metadata().settings, saved != finalSettings { await store?.updateSettings(finalSettings) }
         await store?.flush(); await store?.clearMemory(); await alerts.reset()
     }
     var diagnosticPreview: String {
