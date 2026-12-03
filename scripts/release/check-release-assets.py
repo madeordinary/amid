@@ -11,6 +11,7 @@ downloaded from the draft release, so the published feed never points at bytes o
 import argparse
 import hashlib
 from pathlib import Path
+import plistlib
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
@@ -35,6 +36,10 @@ def main():
     if len(tools) != 1:
         raise SystemExit("Build once so SwiftPM downloads Sparkle's tools into .build/artifacts")
     signer = [tools[0] / "sign_update", *ACCOUNT]
+    # Verify with Amid's key, not whatever this Keychain account holds: installed copies check SUPublicEDKey.
+    public_key = subprocess.check_output([tools[0] / "generate_keys", *ACCOUNT, "-p"], text=True).strip()
+    if public_key != plistlib.loads((root / "Resources/Info.plist").read_bytes())["SUPublicEDKey"]:
+        raise SystemExit("The Keychain update key does not match Amid's SUPublicEDKey.")
 
     digest = hashlib.sha256(image.read_bytes()).hexdigest()
     if (downloads / "SHA256SUMS").read_text().splitlines() != [f"{digest}  Amid.dmg"]:

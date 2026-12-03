@@ -121,6 +121,11 @@ def main():
         ET.SubElement(channel, "title").text = "Amid"
     for old in channel.findall("item"):
         if old.findtext(f"{{{SPARKLE}}}version") == build:
+            # Installed copies of this build would never see different bytes under the same build number, so only
+            # the notes may change. Replacing the image needs a new CFBundleVersion.
+            enclosure = old.find("enclosure")
+            if enclosure is None or enclosure.get(f"{{{SPARKLE}}}edSignature") != signature:
+                raise SystemExit(f"Build {build} is already in the feed with a different Amid.dmg; raise CFBundleVersion")
             channel.remove(old)
     item = ET.Element("item")
     ET.SubElement(item, "title").text = f"Amid {version} (build {build})"

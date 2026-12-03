@@ -12,18 +12,47 @@ work="$(cd "$1" && pwd)"
 release="$(cd "$2" && pwd)"
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 bundle="$release/Amid.app"
+state="$work/dmg"
+image="$state/Amid.dmg"
 scratch=""
 mount=""
-locked=""
+locks=()
 cleanup() {
-    if [ -n "$mount" ]; then hdiutil detach -quiet "$mount" 2>/dev/null || hdiutil detach -quiet -force "$mount" 2>/dev/null || true; fi
-    if [ -n "$scratch" ]; then rm -rf "$scratch"; fi
-    if [ -n "$locked" ]; then rm -f "$release/.Amid.dmg.partial" "$release/.SHA256SUMS.partial"; rmdir "$release/.dmg.lock"; fi
+    local detached=1
+    if [ -n "$mount" ]; then
+        hdiutil detach -quiet "$mount" 2>/dev/null || hdiutil detach -quiet -force "$mount" 2>/dev/null || detached=""
+    fi
+    if [ -z "$detached" ]; then
+        echo "Left $scratch in place because $mount is still attached." >&2
+    elif [ -n "$scratch" ]; then
+        rm -rf "$scratch" || true
+    fi
+    if [ "${#locks[@]}" -gt 0 ]; then
+        rm -f "$release/.Amid.dmg.partial" "$release/.SHA256SUMS.partial" || true
+        rm -rf "${locks[@]}" || true
+    fi
 }
 trap cleanup EXIT
-# One run per release directory; two runs could otherwise pair one run's checksum with the other's image.
-mkdir "$release/.dmg.lock" || { echo "Another dmg.sh run holds $release/.dmg.lock." >&2; exit 1; }
-locked=1
+# One run at a time per release directory and per work directory: two runs could otherwise pair one run's checksum
+# with the other's image, or overwrite an image after its notarization ID was saved. A lock whose run no longer
+# exists, after a crash or a restart, is replaced.
+take_lock() {
+    local holder
+    if ! mkdir "$1" 2>/dev/null; then
+        holder="$(cat "$1/pid" 2>/dev/null || true)"
+        if [ -n "$holder" ] && ps -p "$holder" >/dev/null 2>&1; then
+            echo "Another dmg.sh run (process $holder) holds $1." >&2
+            exit 1
+        fi
+        rm -rf "$1"
+        mkdir "$1"
+    fi
+    locks+=("$1")
+    echo $$ > "$1/pid"
+}
+mkdir -p "$state"
+take_lock "$release/.dmg.lock"
+take_lock "$state/.lock"
 test ! -e "$release/Amid.dmg"
 python3 "$here/check-bundle.py" "$bundle" signed
 xcrun stapler validate "$bundle"
@@ -34,9 +63,6 @@ python3 "$here/check-notary-log.py" "$work" "${zip[0]}" "$bundle"
 identifier=com.madeordinary.amid.diskimage
 requirement="identifier \"$identifier\" and anchor apple generic and certificate leaf[subject.OU] = \"$AMID_TEAM_ID\" \
 and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
-state="$work/dmg"
-image="$state/Amid.dmg"
-mkdir -p "$state"
 scratch="$(mktemp -d "$state/.scratch.XXXXXX")"
 
 if [ ! -f "$image" ]; then

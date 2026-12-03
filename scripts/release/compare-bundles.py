@@ -11,8 +11,15 @@ import sys
 from pathlib import Path
 
 
+def bundle(argument):
+    path = Path(argument)
+    if path.is_symlink() or not path.is_dir():
+        raise SystemExit(f"{path} must be an app folder, not a link or a file")
+    return path.resolve(strict=True)
+
+
 def manifest(root):
-    entries = {}
+    entries = {".": ("directory", oct(stat.S_IMODE(root.lstat().st_mode)))}
     for directory, folders, files in os.walk(root, followlinks=False):
         for name in folders + files:
             path = Path(directory) / name
@@ -29,7 +36,7 @@ def manifest(root):
     return entries
 
 
-expected, actual = (Path(argument).resolve(strict=True) for argument in sys.argv[1:3])
+expected, actual = (bundle(argument) for argument in sys.argv[1:3])
 left, right = manifest(expected), manifest(actual)
 differences = sorted(path for path in left.keys() | right.keys() if left.get(path) != right.get(path))
 if differences:
