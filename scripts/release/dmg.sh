@@ -12,9 +12,25 @@ work="$(cd "$1" && pwd)"
 release="$(cd "$2" && pwd)"
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 bundle="$release/Amid.app"
+scratch=""
+mount=""
+locked=""
+cleanup() {
+    if [ -n "$mount" ]; then hdiutil detach -quiet "$mount" 2>/dev/null || hdiutil detach -quiet -force "$mount" 2>/dev/null || true; fi
+    if [ -n "$scratch" ]; then rm -rf "$scratch"; fi
+    if [ -n "$locked" ]; then rm -f "$release/.Amid.dmg.partial" "$release/.SHA256SUMS.partial"; rmdir "$release/.dmg.lock"; fi
+}
+trap cleanup EXIT
+# One run per release directory; two runs could otherwise pair one run's checksum with the other's image.
+mkdir "$release/.dmg.lock" || { echo "Another dmg.sh run holds $release/.dmg.lock." >&2; exit 1; }
+locked=1
 test ! -e "$release/Amid.dmg"
 python3 "$here/check-bundle.py" "$bundle" signed
 xcrun stapler validate "$bundle"
+# The release app must be the one Apple accepted for this work directory, so the image and its evidence stay together.
+zip=("$work"/Amid-*-submission.zip)
+test "${#zip[@]}" -eq 1
+python3 "$here/check-notary-log.py" "$work" "${zip[0]}" "$bundle"
 identifier=com.madeordinary.amid.diskimage
 requirement="identifier \"$identifier\" and anchor apple generic and certificate leaf[subject.OU] = \"$AMID_TEAM_ID\" \
 and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
@@ -22,12 +38,6 @@ state="$work/dmg"
 image="$state/Amid.dmg"
 mkdir -p "$state"
 scratch="$(mktemp -d "$state/.scratch.XXXXXX")"
-mount=""
-cleanup() {
-    if [ -n "$mount" ]; then hdiutil detach -quiet "$mount" 2>/dev/null || hdiutil detach -quiet -force "$mount" 2>/dev/null || true; fi
-    rm -rf "$scratch"
-}
-trap cleanup EXIT
 
 if [ ! -f "$image" ]; then
     version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$bundle/Contents/Info.plist")"
@@ -79,9 +89,11 @@ python3 "$here/check-bundle.py" "$mount/Amid.app" signed
 xcrun stapler validate "$mount/Amid.app"
 /usr/sbin/spctl --assess --type execute --verbose=4 "$mount/Amid.app"
 /usr/bin/syspolicy_check distribution "$mount/Amid.app"
-diff -rq "$bundle" "$mount/Amid.app"
+python3 "$here/compare-bundles.py" "$bundle" "$mount/Amid.app"
 test "$(readlink "$mount/Applications")" = /Applications
-test -s "$mount/Read Me First.txt" && test -s "$mount/.DS_Store" && test -s "$mount/.background/background.tiff"
+test -s "$mount/Read Me First.txt"
+test -s "$mount/.DS_Store"
+test -s "$mount/.background/background.tiff"
 # Spotlight or Gatekeeper can briefly hold the volume after the scans above.
 for attempt in 1 2 3 4 5; do
     if hdiutil detach -quiet "$mount"; then mount=""; break; fi
@@ -89,7 +101,11 @@ for attempt in 1 2 3 4 5; do
     sleep 2
 done
 (cd "$scratch" && /usr/bin/shasum -a 256 Amid.dmg > SHA256SUMS)
-# Amid.dmg goes last: its presence marks a finished release, and an interrupted run can resume until then.
-mv "$scratch/SHA256SUMS" "$release/SHA256SUMS"
-mv "$scratch/Amid.dmg" "$release/Amid.dmg"
+# Copy under temporary names on the release volume and check the copy before renaming. Amid.dmg goes last: its
+# presence marks a finished release, and an interrupted run can resume until then.
+cp "$scratch/SHA256SUMS" "$release/.SHA256SUMS.partial"
+cp "$scratch/Amid.dmg" "$release/.Amid.dmg.partial"
+(cd "$release" && sed 's/  Amid\.dmg$/  .Amid.dmg.partial/' .SHA256SUMS.partial | /usr/bin/shasum -a 256 -c -)
+mv "$release/.SHA256SUMS.partial" "$release/SHA256SUMS"
+mv "$release/.Amid.dmg.partial" "$release/Amid.dmg"
 cat "$release/SHA256SUMS"

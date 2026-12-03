@@ -14,8 +14,10 @@ if [ -e "/Volumes/$volume" ]; then echo "Eject the disk named \"$volume\" first;
 # per-user temporary folder.
 work="$(mktemp -d /tmp/amid-dmg.XXXXXX)"
 mountpoint=""
+device=""
+# Detach by the device this script attached, never by /Volumes/<name>, which another image could occupy by then.
 cleanup() {
-    if [ -n "$mountpoint" ] && [ -d "$mountpoint" ]; then hdiutil detach -quiet "$mountpoint" 2>/dev/null || hdiutil detach -quiet -force "$mountpoint" 2>/dev/null || true; fi
+    if [ -n "$device" ]; then hdiutil detach -quiet "$device" 2>/dev/null || hdiutil detach -quiet -force "$device" 2>/dev/null || true; fi
     rm -rf "$work"
 }
 trap cleanup EXIT
@@ -27,7 +29,16 @@ tiffutil -cathidpicheck "$work/background.png" "$work/background@2x.png" -out "$
 # A writable image with room for Finder's layout file, converted to a compressed one at the end.
 size_mb=$(( $(du -sm "$stage" | cut -f1) + 20 ))
 hdiutil create -quiet -volname "$volume" -srcfolder "$stage" -fs APFS -format UDRW -size "${size_mb}m" "$work/layout.dmg"
-mountpoint="$(hdiutil attach -readwrite -noverify -noautoopen "$work/layout.dmg" | awk -F'\t' '/\/Volumes\// { print $NF }' | tail -1)"
+hdiutil attach -readwrite -noverify -noautoopen -plist "$work/layout.dmg" > "$work/attach.plist"
+# The first entry is the whole image's device; the mounted volume is the entry with a mount point.
+attached="$(python3 -I - "$work/attach.plist" <<'PYTHON'
+import plistlib, sys
+entities = plistlib.load(open(sys.argv[1], "rb"))["system-entities"]
+mounted = [entity["mount-point"] for entity in entities if entity.get("mount-point")]
+print(entities[0]["dev-entry"], mounted[0] if len(mounted) == 1 else "")
+PYTHON
+)"
+read -r device mountpoint <<< "$attached"
 if [ "$mountpoint" != "/Volumes/$volume" ]; then echo "The image mounted at \"$mountpoint\", not /Volumes/$volume."; exit 1; fi
 
 # Positions are icon centers in points, matching make-dmg-background.swift.
@@ -94,7 +105,7 @@ PYTHON
 
 sync
 for attempt in 1 2 3 4 5; do
-    if hdiutil detach -quiet "$mountpoint"; then mountpoint=""; break; fi
+    if hdiutil detach -quiet "$device"; then device=""; break; fi
     [ "$attempt" = 5 ] && { echo "Couldn't eject the layout image."; exit 1; }
     sleep 2
 done

@@ -1,6 +1,6 @@
 """Add a finished release to Amid's signed update feed.
 
-Usage: make-appcast.py <release directory from dmg.sh> --notes "Plain-text notes"
+Usage: AMID_TEAM_ID=<team> make-appcast.py <release directory from dmg.sh> --notes "Plain-text notes"
                        [--feed appcast.xml] [--download-base URL]
 
 Signs the release disk image, Amid.dmg (the file people download), with Amid's own update key (Keychain account
@@ -22,6 +22,7 @@ import os
 from pathlib import Path
 import plistlib
 import subprocess
+import sys
 import tempfile
 import time
 import xml.etree.ElementTree as ET
@@ -31,14 +32,17 @@ ACCOUNT = ["--account", "com.madeordinary.amid"]
 
 
 def verify_image(release, archive):
-    """Amid.dmg must be this release's own image: Amid's Developer ID disk image holding exactly release/Amid.app."""
-    display = subprocess.run(["/usr/bin/codesign", "-d", "--verbose=2", release / "Amid.app"],
-                             capture_output=True, text=True, check=True).stderr
-    team = re.search(r"^TeamIdentifier=([A-Z0-9]{10})$", display, re.M)
-    if not team:
-        raise SystemExit("Couldn't read the release app's Developer ID team")
+    """Amid.dmg must be this release's own image: Amid's Developer ID disk image holding exactly release/Amid.app.
+
+    The team comes from AMID_TEAM_ID, never from the files being signed, so an app and an image signed by another
+    team cannot vouch for each other. check-bundle.py checks both apps against the same team."""
+    team = os.environ.get("AMID_TEAM_ID", "")
+    if not re.fullmatch(r"[A-Z0-9]{10}", team):
+        raise SystemExit("Set AMID_TEAM_ID to Amid's Developer ID team")
+    here = Path(__file__).resolve().parent
+    subprocess.run([sys.executable, here / "check-bundle.py", release / "Amid.app", "signed"], check=True)
     requirement = (f'identifier "com.madeordinary.amid.diskimage" and anchor apple generic and certificate '
-                   f'leaf[subject.OU] = "{team[1]}" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists')
+                   f'leaf[subject.OU] = "{team}" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists')
     subprocess.run(["/usr/bin/codesign", "--verify", "--strict", f"-R={requirement}", archive], check=True)
     with tempfile.TemporaryDirectory() as scratch:
         mount = Path(scratch) / "mount"
@@ -46,7 +50,9 @@ def verify_image(release, archive):
         subprocess.run(["hdiutil", "attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint", mount, archive],
                        check=True, stdout=subprocess.DEVNULL)
         try:
-            subprocess.run(["diff", "-rq", release / "Amid.app", mount / "Amid.app"], check=True)
+            subprocess.run([sys.executable, here / "check-bundle.py", mount / "Amid.app", "signed"], check=True)
+            subprocess.run([sys.executable, here / "compare-bundles.py", release / "Amid.app", mount / "Amid.app"],
+                           check=True)
         finally:
             for attempt in range(5):
                 if subprocess.run(["hdiutil", "detach", "-quiet", mount]).returncode == 0:

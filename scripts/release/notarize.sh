@@ -17,7 +17,8 @@ else
     test "${#zip[@]}" -eq 1
     archive="${zip[0]}"; app="$work/staging/Amid.app"
 fi
-test -f "$archive" && test -d "$app"
+test -f "$archive"
+test -d "$app"
 # The submission ID is saved with the archive's SHA-256 only once Apple returns one, so a rerun after a dropped
 # connection or a timeout resumes waiting on that submission. A different archive in the same directory is refused.
 digest="$(/usr/bin/shasum -a 256 "$archive" | awk '{print $1}')"

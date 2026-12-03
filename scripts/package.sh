@@ -22,7 +22,8 @@ if [ -d .build/release/Amid_AmidApp.bundle ]; then cp -R .build/release/Amid_Ami
 # as Sparkle's code-signing guide shows; release signing repeats this with Developer ID.
 # SwiftPM names the artifacts folder after the checkout's directory, so find the one Sparkle download.
 sparkle_roots=("$PWD"/.build/artifacts/*/Sparkle)
-test "${#sparkle_roots[@]}" -eq 1 && test -d "${sparkle_roots[0]}/Sparkle.xcframework"
+test "${#sparkle_roots[@]}" -eq 1
+test -d "${sparkle_roots[0]}/Sparkle.xcframework"
 sparkle_root="${sparkle_roots[0]}"
 framework="$app/Contents/Frameworks/Sparkle.framework"
 rm -rf "$app/Contents/Frameworks"
