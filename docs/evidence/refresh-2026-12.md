@@ -104,9 +104,38 @@ Source `2ba6a9b` (0.1.0 build 2) was exported clean and packaged with `scripts/p
 - **Hashes.** ZIP SHA-256 `6f244b6a9f4d6e6e2ed4950d546f248df988a021141917614da67c85bb471a52`; executable SHA-256 `d3e087032b39bfcfd951ec4ad6019d2bc116fa2606997a84855e31bc09681064`. The binary stays local.
 - **Not re-measured.** The 30-minute figures above are from the ad-hoc `fc5a967` build. Review rounds 5–9 changed Clear, exclusion, quit and alert handling, not collection.
 
+## Updater build (0.1.0 build 4)
+
+Source `f88f397` adds update checks and installs with Sparkle 2.10.1, pinned by checksum, and ships one `Amid.dmg`. The app source is identical from `7b3969a` to `f88f397`; only release scripts and documents changed, so the update test and the 30-minute run below, made with earlier signed builds of that source, apply to it. The [updater plan](../updater-plan.md) records the design and the owner's decisions. Codex and agy reviewed the change in four rounds, and every finding was fixed. One fix, quit waiting for a Clear already under way, is verified by reading: the store actor always runs the Clear first in tests, so the race cannot be forced.
+
+- **Tests.** The full suite at `f88f397`: 341 run, 26 opt-in skips, 0 failures.
+- **Signing.** Clean export, `scripts/package.sh`, then `scripts/release/`: Sparkle's Autoupdate and Updater, the framework, the fixture (with its pins regenerated) and the app, inside out, with Developer ID, hardened runtime, secure timestamp and no entitlements. Sparkle's XPC services are removed because Amid is not sandboxed.
+- **Two notarizations.** Apple accepted the app with no issues; the app was stapled; then Apple accepted `Amid.dmg`, which holds the stapled app, with no issues. Both tickets cover all five executables: Amid, the fixture, Sparkle, Autoupdate and Updater.
+- **Distribution checks.** The stapled DMG passed `spctl --assess --type open` (`source=Notarized Developer ID`). Mounted read-only, its app passed the bundle check, staple validation, Gatekeeper (`accepted`, `source=Notarized Developer ID`) and `syspolicy_check distribution`, and matched the release app file for file.
+- **Hash.** `Amid.dmg` SHA-256 `a4910ff858cdb2a5f8a64bf887b7fb69855a04b7d0a1f5d32a7741c0631e259b`.
+- **Uploaded assets.** `Amid.dmg` and `SHA256SUMS` were uploaded to a draft release, downloaded again and checked with `check-release-assets.py` against the signed feed: byte-identical to the local release, stapled, and matching the feed item's length and EdDSA signature.
+- **Update key.** The private EdDSA key is in the owner's login Keychain under the account `com.madeordinary.amid` and matches `SUPublicEDKey`. The Keychain trusts only `generate_keys`, which created it, so the first `sign_update` run from a checkout asks for the login password; choose Always Allow. A click on a prompt left behind by a process that has already exited changes nothing.
+- **30-minute run.** The signed `91a7b91` app ran the same hidden setup as above: 339 samples, no invalid reasons, 0.677% of one core (36.0 ms per sample) and 96.3 MiB peak RSS. An RSS trace every 30 s stayed between 13 and 88 MiB and ended at 18 MiB. The host was not quiet: another project's Xcode build and two simulators were running, the 1-minute load went from 114 to 389, memory pressure reached warning and the longest gap was 10.9 s. That CPU figure measures contention, not a regression; collection code is unchanged since the 0.451% run, and Sparkle does not start until the person uses an update control. A quiet-host rerun is still owed.
+
+### In-place update on this Mac
+
+Build 3, the same app source with only the build number changed, was installed over the owner's build 2 with its history kept. It was launched with `--update-feed` pointing at a feed served over loopback. The owner clicked through four rounds:
+
+| Round | Served | Result |
+| --- | --- | --- |
+| 1 | Valid feed with its signature removed | "Couldn't check for updates"; only the feed was requested |
+| 2 | Feed and archive signed with a different key | "Couldn't check for updates"; only the feed was requested |
+| 3 | Amid's signed feed; one byte of `Amid.dmg` flipped | Build 4 offered; Install downloaded the image and Sparkle refused it; build 3 kept running and kept the offer |
+| 4 | Amid's signed feed and the release `Amid.dmg` | Installed and relaunched as build 4 |
+
+- **Requests.** Every request carried the user agent `Amid/0.1.0 Sparkle/2.10.1`, with no macOS version. Only the feed and, after Install, the image were requested.
+- **Installed copy.** After round 4, `/Applications/Amid.app` matched the release app file for file and passed `codesign`, staple validation and Gatekeeper.
+- **History continuity.** Of 1,284 history files from build 2, 1,282 were byte-identical after both replacements. The other two were the catalog and the index, which are rewritten every minute. Build 4 read the existing Keychain history key without a prompt and committed new minutes within a minute of relaunch. The remembered offer cleared itself once build 4 was running.
+
 ## Known limits
 
 - The first 30-day History query decodes every bucket of the range (about 9 s on a full month). It runs off the main thread, but it delays the next sample.
 - A locally ad-hoc signed build creates the Keychain history key with that build's code signature. A rebuilt ad-hoc binary cannot read it without a prompt, which the app suppresses. A Developer ID build keeps a stable identity across updates.
 - A preference change made while Clear is running can be lost (see the declined review items above).
+- Losing the update key means one manual reinstall. Amid requires a signed feed and never lets a feed failure expire, so a feed signed with a replacement key is refused. The encrypted offline backup of the key is the recovery plan.
 - An `exec` of the same binary keeps cached path and project metadata until the 30-second refresh. An exec into a different binary is detected in the same sample from rusage's executable UUID. Stop re-verifies the running code independently.
