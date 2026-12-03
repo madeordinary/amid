@@ -29,8 +29,8 @@ cleanup() {
         rm -rf "$scratch" || true
     fi
     if [ "${#locks[@]}" -gt 0 ]; then
-        rm -f "$release/.Amid.dmg.partial" "$release/.SHA256SUMS.partial" || true
-        rm -rf "${locks[@]}" || true
+        rm -f "$release/.Amid.dmg.partial" "$release/.SHA256SUMS.partial"
+        for lock in "${locks[@]}"; do rm -f "$lock/pid"; rmdir "$lock"; done
     fi
 }
 trap cleanup EXIT
@@ -48,7 +48,9 @@ take_lock() {
             echo "Another dmg.sh run (process $holder) holds $1." >&2
             exit 1
         fi
-        rm -rf "$1"
+        # Reclaim only a lock folder holding nothing but a stale pid file; anything else is left for a person.
+        rm -f "$1/pid"
+        rmdir "$1" 2>/dev/null || { echo "$1 is not a dmg.sh lock; remove it by hand." >&2; exit 1; }
         mkdir "$1"
     fi
     locks+=("$1")

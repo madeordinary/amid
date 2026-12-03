@@ -21,6 +21,7 @@ from email.utils import format_datetime
 import os
 from pathlib import Path
 import plistlib
+import signal
 import subprocess
 import sys
 import tempfile
@@ -65,6 +66,9 @@ def verify_image(release, archive):
 
 
 def main():
+    # Closing the terminal or a TERM signal raises SystemExit, so the finally blocks still detach the image.
+    for number in (signal.SIGHUP, signal.SIGTERM):
+        signal.signal(number, lambda received, frame: sys.exit(128 + received))
     root = Path(__file__).resolve().parents[2]
     parser = argparse.ArgumentParser()
     parser.add_argument("release", type=Path)
