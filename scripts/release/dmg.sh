@@ -32,6 +32,10 @@ trap cleanup EXIT
 if [ ! -f "$image" ]; then
     version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$bundle/Contents/Info.plist")"
     build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$bundle/Contents/Info.plist")"
+    kind="Amid"
+    if /usr/libexec/PlistBuddy -c 'Print :AmidReleaseChannel' "$bundle/Contents/Info.plist" >/dev/null 2>&1; then
+        kind="This development preview"
+    fi
     stage="$scratch/stage"
     mkdir "$stage"
     /usr/bin/ditto "$bundle" "$stage/Amid.app"
@@ -39,7 +43,7 @@ if [ ! -f "$image" ]; then
     cat > "$stage/Read Me First.txt" <<README
 Amid ${version} (build ${build})
 
-This development preview needs an Apple silicon Mac with macOS 15 or later.
+${kind} needs an Apple silicon Mac with macOS 15 or later.
 
 Drag Amid into Applications and open it from there. It appears in the menu bar
 and asks how much history to keep. Nothing is measured until you choose.
@@ -68,8 +72,8 @@ xcrun stapler validate "$scratch/Amid.dmg"
 /usr/bin/codesign --verify --strict --verbose=2 -R="$requirement" "$scratch/Amid.dmg"
 /usr/sbin/spctl --assess --type open --context context:primary-signature --verbose=2 "$scratch/Amid.dmg"
 mkdir "$scratch/mount"
-hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$scratch/mount" "$scratch/Amid.dmg" >/dev/null
-mount="$scratch/mount"
+mount="$scratch/mount"  # Set before attaching, so an interruption during the attach still detaches it.
+hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$mount" "$scratch/Amid.dmg" >/dev/null
 ls -la "$mount"
 python3 "$here/check-bundle.py" "$mount/Amid.app" signed
 xcrun stapler validate "$mount/Amid.app"
@@ -78,7 +82,14 @@ xcrun stapler validate "$mount/Amid.app"
 diff -rq "$bundle" "$mount/Amid.app"
 test "$(readlink "$mount/Applications")" = /Applications
 test -s "$mount/Read Me First.txt" && test -s "$mount/.DS_Store" && test -s "$mount/.background/background.tiff"
-hdiutil detach -quiet "$mount"
-mount=""
+# Spotlight or Gatekeeper can briefly hold the volume after the scans above.
+for attempt in 1 2 3 4 5; do
+    if hdiutil detach -quiet "$mount"; then mount=""; break; fi
+    [ "$attempt" = 5 ] && { echo "Couldn't eject the verified image." >&2; exit 1; }
+    sleep 2
+done
+(cd "$scratch" && /usr/bin/shasum -a 256 Amid.dmg > SHA256SUMS)
+# Amid.dmg goes last: its presence marks a finished release, and an interrupted run can resume until then.
+mv "$scratch/SHA256SUMS" "$release/SHA256SUMS"
 mv "$scratch/Amid.dmg" "$release/Amid.dmg"
-(cd "$release" && /usr/bin/shasum -a 256 Amid.dmg > SHA256SUMS && cat SHA256SUMS)
+cat "$release/SHA256SUMS"

@@ -35,6 +35,11 @@ if ! osascript - "$volume" <<'APPLESCRIPT'
 on run argv
     set volumeName to item 1 of argv
     tell application "Finder"
+        -- Finder learns about a newly attached volume asynchronously.
+        repeat 20 times
+            if exists disk volumeName then exit repeat
+            delay 0.5
+        end repeat
         tell disk volumeName
             open
             set theWindow to container window

@@ -14,6 +14,8 @@ The Keychain lets only generate_keys, which created the key, use it silently. Th
 checkout asks for the login password; choose Always Allow so later runs from that checkout do not ask again.
 """
 import argparse
+import hashlib
+import re
 from datetime import datetime, timezone
 from email.utils import format_datetime
 import os
@@ -21,10 +23,37 @@ from pathlib import Path
 import plistlib
 import subprocess
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 
 SPARKLE = "http://www.andymatuschak.org/xml-namespaces/sparkle"
 ACCOUNT = ["--account", "com.madeordinary.amid"]
+
+
+def verify_image(release, archive):
+    """Amid.dmg must be this release's own image: Amid's Developer ID disk image holding exactly release/Amid.app."""
+    display = subprocess.run(["/usr/bin/codesign", "-d", "--verbose=2", release / "Amid.app"],
+                             capture_output=True, text=True, check=True).stderr
+    team = re.search(r"^TeamIdentifier=([A-Z0-9]{10})$", display, re.M)
+    if not team:
+        raise SystemExit("Couldn't read the release app's Developer ID team")
+    requirement = (f'identifier "com.madeordinary.amid.diskimage" and anchor apple generic and certificate '
+                   f'leaf[subject.OU] = "{team[1]}" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists')
+    subprocess.run(["/usr/bin/codesign", "--verify", "--strict", f"-R={requirement}", archive], check=True)
+    with tempfile.TemporaryDirectory() as scratch:
+        mount = Path(scratch) / "mount"
+        mount.mkdir()
+        subprocess.run(["hdiutil", "attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint", mount, archive],
+                       check=True, stdout=subprocess.DEVNULL)
+        try:
+            subprocess.run(["diff", "-rq", release / "Amid.app", mount / "Amid.app"], check=True)
+        finally:
+            for attempt in range(5):
+                if subprocess.run(["hdiutil", "detach", "-quiet", mount]).returncode == 0:
+                    break
+                if attempt == 4:
+                    raise SystemExit(f"Couldn't eject {mount}")
+                time.sleep(2)
 
 
 def main():
@@ -55,14 +84,19 @@ def main():
     public_key = subprocess.check_output([tools / "generate_keys", *ACCOUNT, "-p"], text=True).strip()
     if public_key != info["SUPublicEDKey"]:
         raise SystemExit("The Keychain update key does not match Amid's SUPublicEDKey.")
-    subprocess.run(["shasum", "-a", "256", "-c", "SHA256SUMS"], cwd=release, check=True)
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    if (release / "SHA256SUMS").read_text().splitlines() != [f"{digest}  Amid.dmg"]:
+        raise SystemExit("SHA256SUMS must hold exactly one entry, for this Amid.dmg")
     for stapled in (release / "Amid.app", archive):
         subprocess.run(["xcrun", "stapler", "validate", stapled], check=True)
     subprocess.run(["/usr/sbin/spctl", "--assess", "--type", "open", "--context", "context:primary-signature", archive],
                    check=True)
+    verify_image(release, archive)
     signer = [tools / "sign_update", *ACCOUNT]
     signature = subprocess.check_output([*signer, "-p", archive], text=True).strip()
     subprocess.run([*signer, "--verify", archive, signature], check=True)
+    if hashlib.sha256(archive.read_bytes()).hexdigest() != digest:
+        raise SystemExit("Amid.dmg changed while it was being signed")
 
     ET.register_namespace("sparkle", SPARKLE)
     scratch_dir = tempfile.TemporaryDirectory(dir=args.feed.resolve().parent)
