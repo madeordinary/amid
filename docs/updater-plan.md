@@ -12,6 +12,7 @@ Decisions made during implementation:
 - **Found and skipped updates are remembered** across restarts, offline, with the channel of the build that found them; a build on another channel drops them. Check Now also shows a build the person skipped; the weekly check does not, and reports it as skipped rather than up to date.
 - **Quit waits** up to 15 seconds for a Clear or a confirmed Stop already under way, so the Clear reaches the store and the Stop records its result. No held relaunch runs once quit begins.
 - **The update key trusts generate_keys only.** The first `sign_update` run from a checkout asks for the login password; choose Always Allow.
+- **One signed DMG instead of a ZIP** (owner decision, 2026-12-02, replacing decision 3). `Amid.dmg` is both the GitHub download and the Sparkle enclosure, as in Within: Finder's drag-to-Applications window with a background and `Read Me First.txt`, signed with Developer ID as `com.madeordinary.amid.diskimage`, notarized and stapled, with the stapled app inside. With `SUVerifyUpdateBeforeExtraction`, Sparkle can accept an update signed with a new EdDSA key only from a Developer ID–signed disk image, so the DMG also keeps a key rotation path open. Release order: `sign.sh`, `notarize.sh` (the app), `finish.sh` (staples the app), `dmg.sh` (builds, signs, notarizes, staples and verifies the image and writes `SHA256SUMS`), then `make-appcast.py`. Building the image needs a logged-in session, and macOS asks once to let the terminal control Finder.
 
 ## Goal
 
@@ -33,7 +34,7 @@ Sparkle 2 does both the check and the install, from **one signed feed at a fixed
 Published before any traffic and shown with the onboarding and Settings choices:
 
 - **Check:** one HTTPS GET of the feed URL. The request carries Sparkle's user agent (`Amid/<version> Sparkle/<version>`) and the IP address; no identifiers, history, process or project data.
-- **Install (only after a click):** the archive from `github.com/madeordinary/amid/releases/download/<tag>/…`, which GitHub redirects to its release-asset servers (`release-assets.githubusercontent.com`, historically `objects.githubusercontent.com`). Same user agent and IP address.
+- **Install (only after a click):** the disk image from `github.com/madeordinary/amid/releases/download/<tag>/Amid.dmg`, which GitHub redirects to its release-asset servers (`release-assets.githubusercontent.com`, historically `objects.githubusercontent.com`). Same user agent and IP address.
 - **Local writes:** Sparkle's preferences in Amid's user defaults (update-session state, no measurements) and temporary update files.
 
 Tests capture actual app and helper traffic: none with checks off through launch, sampling and quit; exactly the feed request during a check; nothing after cancelling; only the listed hosts through an install. A `sandbox-exec` network-deny GUI run confirms monitoring works with no network.
@@ -44,7 +45,7 @@ Tests capture actual app and helper traffic: none with checks off through launch
 - **App:** an `UpdateController` wrapping `SPUStandardUpdaterController` (created on first use, never in verification modes), the weekly scheduler, Settings rows replacing the "no update endpoint" text, the onboarding choice (off by default), the notice UI with VoiceOver labels, and `Localizable.strings` entries.
 - **Info.plist:** `SUFeedURL` (the fixed feed), `SUPublicEDKey`, `SURequireSignedFeed`, `SUVerifyUpdateBeforeExtraction`, `SUSignedFeedFailureExpirationInterval` 0, and `SUEnableAutomaticChecks`, `SUAllowsAutomaticUpdates` and `SUEnableSystemProfiling` false.
 - **Packaging:** `scripts/package.sh` copies `Sparkle.framework` with `ditto` (preserving its symlinks) into `Contents/Frameworks`. Amid is not sandboxed, so Sparkle's `XPCServices` are either removed or re-signed with `--preserve-metadata=entitlements`; decided during implementation against Sparkle's documentation and recorded.
-- **Signing and release script (in the repo):** add the bundle verifier now kept privately (`check-bundle.py`: code inventory, architecture, minimum OS, imported libraries, rpaths, Developer ID, hardened runtime, timestamp, no unexpected entitlements, fixture pins) and extend its inventory to Sparkle's executables. Order: sign Sparkle's nested code inside-out; sign the fixture and regenerate its SHA-256 and CDHash pins; sign the app; verify; notarize; staple the app; create the ZIP with `ditto`; then `SHA256SUMS`, `sign_update --account com.madeordinary.amid` on those exact bytes with verification, the feed item, and a signed and verified `appcast.xml`. When removing the Xcode toolchain rpath, keep `@executable_path/../Frameworks`. Publish only after downloading the uploaded assets and checking their digests.
+- **Signing and release script (in the repo):** add the bundle verifier now kept privately (`check-bundle.py`: code inventory, architecture, minimum OS, imported libraries, rpaths, Developer ID, hardened runtime, timestamp, no unexpected entitlements, fixture pins) and extend its inventory to Sparkle's executables. Order: sign Sparkle's nested code inside-out; sign the fixture and regenerate its SHA-256 and CDHash pins; sign the app; verify; notarize; staple the app; build `Amid.dmg` around it, sign it with Developer ID, notarize and staple it (changed from a ZIP on 2026-12-02; see the decisions above); then `SHA256SUMS`, `sign_update --account com.madeordinary.amid` on those exact bytes with verification, the feed item, and a signed and verified `appcast.xml`. When removing the Xcode toolchain rpath, keep `@executable_path/../Frameworks`. Publish only after downloading the uploaded assets and checking their digests.
 
 ## Verification
 
@@ -65,7 +66,7 @@ Recommendations from both reviews in brackets.
 
 1. Adopt pinned Sparkle (MIT) as Amid's first runtime dependency, for in-app installs. [Yes. The alternative is check-only with a browser download, which needs no dependency but makes users install by hand.]
 2. Generate an Amid-only update key in the login Keychain with an encrypted offline backup. [Yes, with a tested restore.]
-3. ZIP or DMG. [Keep ZIP.]
+3. ZIP or DMG. [Keep ZIP.] Changed by the owner on 2026-12-02: one signed DMG, matching Within.
 4. Preview channel. [Preview builds see previews and stable releases; stable builds see only stable releases.]
 5. Publish the draft 0.1.0 (2) now, or make the first public release the updater build. [Wait for the updater build.]
 6. Where the fixed feed lives: a file on `main` served from `raw.githubusercontent.com`, GitHub Pages, or a fixed release asset.

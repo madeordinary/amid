@@ -1,6 +1,6 @@
 #!/bin/bash
 # Usage: scripts/release/finish.sh <work directory after notarize.sh> <new release directory>
-# Staples the ticket, makes the release ZIP, verifies a fresh extraction with Gatekeeper, and writes SHA256SUMS.
+# Staples the ticket to a copy of the signed app and verifies it with Gatekeeper. dmg.sh then puts it in Amid.dmg.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 work="$(cd "$1" && pwd)"
@@ -13,19 +13,7 @@ bundle="$release/Amid.app"
 python3 "$here/check-bundle.py" "$bundle" signed
 xcrun stapler staple "$bundle"
 xcrun stapler validate "$bundle"
-version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$bundle/Contents/Info.plist")"
-build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$bundle/Contents/Info.plist")"
-name="Amid-$version-build$build-macOS-arm64.zip"
-output="$(mktemp -d "$release/.verify.XXXXXXXX")"
-/usr/bin/ditto -c -k --keepParent "$bundle" "$output/$name"
-mkdir "$output/extraction"
-/usr/bin/ditto -x -k "$output/$name" "$output/extraction"
-extracted="$output/extraction/Amid.app"
-/usr/bin/codesign --verify --deep --strict --verbose=2 "$extracted"
-python3 "$here/check-bundle.py" "$extracted" signed
-xcrun stapler validate "$extracted"
-/usr/sbin/spctl --assess --type execute --verbose=4 "$extracted"
-/usr/bin/syspolicy_check distribution "$extracted"
-mv "$output/$name" "$release/$name"
-rm -rf "$output"
-(cd "$release" && /usr/bin/shasum -a 256 "$name" > SHA256SUMS && cat SHA256SUMS)
+/usr/bin/codesign --verify --deep --strict --verbose=2 "$bundle"
+python3 "$here/check-bundle.py" "$bundle" signed
+/usr/sbin/spctl --assess --type execute --verbose=4 "$bundle"
+/usr/bin/syspolicy_check distribution "$bundle"

@@ -32,9 +32,11 @@
 
 ## Install
 
-1. Download the newest `Amid-…-macOS-arm64.zip` from [Releases](https://github.com/madeordinary/amid/releases). Until the first release is posted there, build from source below.
-2. Open the ZIP and move **Amid** to your **Applications** folder.
-3. Open Amid. It appears in the menu bar and asks how much history to keep. Nothing is measured until you choose.
+1. Download **Amid.dmg** from the newest build on [Releases](https://github.com/madeordinary/amid/releases). Until the first release is posted there, build from source below.
+2. Open the DMG and drag **Amid** onto the **Applications** folder.
+3. Open Amid from Applications. It appears in the menu bar and asks how much history to keep. Nothing is measured until you choose.
+
+To update by hand, quit Amid, then drag the new copy over the one in Applications. History and preferences are stored separately and stay.
 
 ## Updates
 

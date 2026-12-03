@@ -1,13 +1,14 @@
 """Add a finished release to Amid's signed update feed.
 
-Usage: make-appcast.py <release directory from finish.sh> --notes "Plain-text notes"
+Usage: make-appcast.py <release directory from dmg.sh> --notes "Plain-text notes"
                        [--feed appcast.xml] [--download-base URL]
 
-Signs the release ZIP with Amid's own update key (Keychain account com.madeordinary.amid, never Sparkle's default),
-adds or replaces this build's item at the top of the feed, then signs and verifies the whole feed. Earlier items are
-kept only if the existing feed still verifies, so an unreviewed edit to an older item is never re-signed. Only preview
-builds tag their item with a channel; stable builds use Sparkle's default channel. --download-base and --feed exist
-for local end-to-end tests over loopback; a release uses the defaults.
+Signs the release disk image, Amid.dmg (the file people download), with Amid's own update key (Keychain account
+com.madeordinary.amid, never Sparkle's default), adds or replaces this build's item at the top of the feed, then
+signs and verifies the whole feed. Earlier items are kept only if the existing feed still verifies, so an unreviewed
+edit to an older item is never re-signed. Only preview builds tag their item with a channel; stable builds use
+Sparkle's default channel. --download-base and --feed exist for local end-to-end tests over loopback; a release uses
+the defaults.
 
 The Keychain lets only generate_keys, which created the key, use it silently. The first sign_update run from a given
 checkout asks for the login password; choose Always Allow so later runs from that checkout do not ask again.
@@ -44,7 +45,7 @@ def main():
     if channel_name not in (None, "preview"):
         raise SystemExit(f"AmidReleaseChannel must be absent (stable) or preview, not {channel_name!r}")
     tag = f"v{version}-build{build}"
-    archive = release / f"Amid-{version}-build{build}-macOS-arm64.zip"
+    archive = release / "Amid.dmg"  # The same file people download from the release page.
     base = args.download_base or f"https://github.com/madeordinary/amid/releases/download/{tag}"
     tools = list(root.glob(".build/artifacts/*/Sparkle/bin"))  # SwiftPM names this folder after the checkout
     if len(tools) != 1:
@@ -55,7 +56,10 @@ def main():
     if public_key != info["SUPublicEDKey"]:
         raise SystemExit("The Keychain update key does not match Amid's SUPublicEDKey.")
     subprocess.run(["shasum", "-a", "256", "-c", "SHA256SUMS"], cwd=release, check=True)
-    subprocess.run(["xcrun", "stapler", "validate", release / "Amid.app"], check=True)
+    for stapled in (release / "Amid.app", archive):
+        subprocess.run(["xcrun", "stapler", "validate", stapled], check=True)
+    subprocess.run(["/usr/sbin/spctl", "--assess", "--type", "open", "--context", "context:primary-signature", archive],
+                   check=True)
     signer = [tools / "sign_update", *ACCOUNT]
     signature = subprocess.check_output([*signer, "-p", archive], text=True).strip()
     subprocess.run([*signer, "--verify", archive, signature], check=True)

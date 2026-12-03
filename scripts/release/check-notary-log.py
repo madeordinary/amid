@@ -1,6 +1,6 @@
-"""Check that Apple accepted the exact uploaded ZIP and that its ticket covers every signed executable.
+"""Check that Apple accepted the exact uploaded archive and that its ticket covers every signed executable.
 
-Usage: check-notary-log.py <work directory from sign.sh>
+Usage: check-notary-log.py <directory holding submission.json and notary-log.json> <archive> <Amid.app inside it>
 """
 import hashlib
 import json
@@ -14,12 +14,12 @@ submission = json.loads((work / "submission.json").read_text())
 log = json.loads((work / "notary-log.json").read_text())
 if log.get("jobId") != submission["id"] or log.get("status") != "Accepted":
     raise SystemExit(f"Not accepted for the expected submission: {log.get('status')}")
-archives = list(work.glob("Amid-*-submission.zip"))
-if len(archives) != 1 or log.get("sha256", "").lower() != hashlib.sha256(archives[0].read_bytes()).hexdigest():
-    raise SystemExit("The notary log's archive SHA-256 differs from the submitted ZIP")
-print("Apple accepted the exact uploaded ZIP. Issues:", json.dumps(log.get("issues")))
+archive = pathlib.Path(sys.argv[2])
+if log.get("sha256", "").lower() != hashlib.sha256(archive.read_bytes()).hexdigest():
+    raise SystemExit(f"The notary log's archive SHA-256 differs from {archive.name}")
+print(f"Apple accepted the exact uploaded {archive.name}. Issues:", json.dumps(log.get("issues")))
 
-app = work / "staging/Amid.app"
+app = pathlib.Path(sys.argv[3])
 framework = app / "Contents/Frameworks/Sparkle.framework"
 
 
