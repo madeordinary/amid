@@ -18,6 +18,7 @@ scratch=""
 mount=""
 locks=()
 cleanup() {
+    set +e  # Every step below runs even if an earlier one fails.
     local detached=1
     if [ -n "$mount" ]; then
         hdiutil detach -quiet "$mount" 2>/dev/null || hdiutil detach -quiet -force "$mount" 2>/dev/null || detached=""
@@ -33,6 +34,9 @@ cleanup() {
     fi
 }
 trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 # One run at a time per release directory and per work directory: two runs could otherwise pair one run's checksum
 # with the other's image, or overwrite an image after its notarization ID was saved. A lock whose run no longer
 # exists, after a crash or a restart, is replaced.
@@ -59,6 +63,7 @@ xcrun stapler validate "$bundle"
 # The release app must be the one Apple accepted for this work directory, so the image and its evidence stay together.
 zip=("$work"/Amid-*-submission.zip)
 test "${#zip[@]}" -eq 1
+test -f "${zip[0]}"
 python3 "$here/check-notary-log.py" "$work" "${zip[0]}" "$bundle"
 identifier=com.madeordinary.amid.diskimage
 requirement="identifier \"$identifier\" and anchor apple generic and certificate leaf[subject.OU] = \"$AMID_TEAM_ID\" \

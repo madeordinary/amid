@@ -27,12 +27,16 @@ for image in plistlib.loads(sys.stdin.buffer.read()).get("images", []):
 ' "$work/layout.dmg"
 }
 cleanup() {
+    set +e
     local device
     device="$(layout_device 2>/dev/null || true)"
     if [ -n "$device" ]; then hdiutil detach -quiet "$device" 2>/dev/null || hdiutil detach -quiet -force "$device" 2>/dev/null || true; fi
     rm -rf "$work" || true
 }
 trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 mkdir -p "$stage/.background"
 swift "$here/make-dmg-background.swift" "$work"

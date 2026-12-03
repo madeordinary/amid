@@ -60,7 +60,10 @@ def main():
     enclosure = matches[0]
     if enclosure.get("length") != str(image.stat().st_size):
         raise SystemExit(f"The feed's length {enclosure.get('length')} differs from the download's {image.stat().st_size}")
-    subprocess.run([*signer, "--verify", image, enclosure.get(f"{{{SPARKLE}}}edSignature", "")], check=True)
+    signature = enclosure.get(f"{{{SPARKLE}}}edSignature", "")
+    if not signature:
+        raise SystemExit("The feed's item has no EdDSA signature")
+    subprocess.run([*signer, "--verify", image, signature], check=True)
     print(f"{image}: SHA-256 {digest}, stapled, and signed as the feed's item for {base}/Amid.dmg")
 
 

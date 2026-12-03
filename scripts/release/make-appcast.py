@@ -47,18 +47,20 @@ def verify_image(release, archive):
     with tempfile.TemporaryDirectory() as scratch:
         mount = Path(scratch) / "mount"
         mount.mkdir()
-        subprocess.run(["hdiutil", "attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint", mount, archive],
-                       check=True, stdout=subprocess.DEVNULL)
         try:
+            subprocess.run(["hdiutil", "attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint", mount, archive],
+                           check=True, stdout=subprocess.DEVNULL)
             subprocess.run([sys.executable, here / "check-bundle.py", mount / "Amid.app", "signed"], check=True)
             subprocess.run([sys.executable, here / "compare-bundles.py", release / "Amid.app", mount / "Amid.app"],
                            check=True)
         finally:
             for attempt in range(5):
-                if subprocess.run(["hdiutil", "detach", "-quiet", mount]).returncode == 0:
+                if not os.path.ismount(mount) or subprocess.run(["hdiutil", "detach", "-quiet", mount]).returncode == 0:
                     break
                 if attempt == 4:
-                    raise SystemExit(f"Couldn't eject {mount}")
+                    subprocess.run(["hdiutil", "detach", "-quiet", "-force", mount])
+                    if os.path.ismount(mount):
+                        raise SystemExit(f"Couldn't eject {mount}")
                 time.sleep(2)
 
 
