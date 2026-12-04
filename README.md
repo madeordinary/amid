@@ -32,7 +32,7 @@
 
 ## Install
 
-1. Download **Amid.dmg** from the newest build on [Releases](https://github.com/madeordinary/amid/releases). Until the first release is posted there, build from source below.
+1. Download **[Amid.dmg](https://github.com/madeordinary/amid/releases/latest/download/Amid.dmg)**, the newest build on [Releases](https://github.com/madeordinary/amid/releases).
 2. Open the DMG and drag **Amid** onto the **Applications** folder.
 3. Open Amid from Applications. It appears in the menu bar and asks how much history to keep. Nothing is measured until you choose.
 

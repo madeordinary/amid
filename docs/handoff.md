@@ -1,6 +1,6 @@
 # Amid by Made Ordinary — local handoff
 
-The public repository contains the development source. The current Developer ID build is 0.1.0 build 4 from `f88f397`, shipped as one notarized `Amid.dmg` with in-app updates. [Refresh evidence](evidence/refresh-2026-12.md); the October build is in its [own record](evidence/m1-mini-signed-performance.md).
+The public repository contains the development source. The current Developer ID build is 0.1.0 build 4 from `f88f397`, published on 2026-12-03 as the GitHub release `v0.1.0-build4`: one notarized `Amid.dmg` with in-app updates. [Refresh evidence](evidence/refresh-2026-12.md); the October build is in its [own record](evidence/m1-mini-signed-performance.md).
 
 ## What remains
 
@@ -9,7 +9,7 @@ The public repository contains the development source. The current Developer ID 
 | Signed build | Apple accepted 0.1.0 build 4 from `f88f397` twice: the app, then `Amid.dmg` holding the stapled app. Both are stapled; Gatekeeper and the pre-distribution check passed on the image and the app inside it. | A clean-Mac first launch of the browser-downloaded DMG. |
 | Updates | Sparkle 2.10.1 with a signed feed, an Amid-only key and nothing automatic. On this Mac, build 3 refused an unsigned feed, a feed signed with another key and a tampered image, then updated in place to build 4 with its history and Keychain key intact. | The first real update from the published feed (build 4 to the next build). |
 | Memory pressure | Read from `kern.memorystatus_vm_pressure_level` every sample, so the menu and Overview show the level macOS reports from the first sample. | Check the menu and Overview through a naturally reported pressure change. |
-| CPU and memory | A 30-minute hidden run of the ad-hoc `fc5a967` build on the mini measured 0.451% of one core and 103.9 MiB peak RSS, inside both budgets (0.50%, 150 MiB). The signed updater build measured 0.677% and 96.3 MiB with another project's Xcode build and two simulators running (load 114 to 389), which measures contention. | Repeat the signed build on a quiet host, then on the reference M1 Air 8 GB. |
+| CPU and memory | A 30-minute hidden run of the ad-hoc `fc5a967` build on the mini measured 0.451% of one core and 103.9 MiB peak RSS, inside both budgets (0.50%, 150 MiB). The signed updater build measured 0.677% and 96.3 MiB with another project's Xcode build and two simulators running (load 114 to 389), which measures contention. In paired 180 s runs on 2026-12-03, build 4 averaged 0.478% and build 2, which has no updater, 0.470%, a gap smaller than the run-to-run spread. | Repeat the signed build on a quiet host, then on the reference M1 Air 8 GB. |
 | Native behavior | Earlier packages cover subsets of navigation, History, diagnostics, data controls and supported stops. | Verify declared-server stop UI, menu-open p95, History responsiveness, offline operation, lock/relaunch, keyboard and VoiceOver. |
 | Release acceptance | The notarized build, local signed checks and one passing mini run are recorded. | Minimum macOS 15, reference M1 Air 8 GB, external display, actual notification delivery, clean-Mac launch and the real 14-day beta remain open. See the [release ledger](release-gates.md). |
 
