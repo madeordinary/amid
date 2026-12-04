@@ -10,7 +10,6 @@
 
 ## Gotchas
 - A GUI app launched from the sandboxed agent shell gets no window server connection (zero windows; start() never runs). Launch owned verification instances with open -n and track the exact executable PID.
-- A display wake assertion (caffeinate -d) still permits screen locking. Keep interrupted GUI benchmarks separate and check the completed monitoring interval before using totals.
 - @Observable skips notifications only when an Equatable property is set to an equal value; a non-Equatable stored type, such as an array of non-Equatable structs, invalidates every observer on each assignment.
 - swift build -c release --build-tests lacks testability. Build release tests with swift test -c release --filter <Test>, then run xctest directly.
 - Profiled sampling (profiledSample or --profile-pipeline-output) adds roughly 10 ms per sample; compare collection cost from unprofiled runs.
@@ -28,12 +27,12 @@
 - Host load shifts measured CPU time by roughly 40% (busy P-cores push work to E-cores): the same baseline read 0.75% busy and 0.54% quiet. Log load at start and end and judge gates only from alternating or same-conditions runs; instructions per sample (±1.6%) are steadier than CPU time (±7%).
 - SwiftUI Table accepts at most ten columns per builder block; an eleventh shows up as "unable to type-check in reasonable time". Group the extras.
 - Run mutation checks in a separate copy of the repo, never in the tree reviewers are reading (agy once reviewed a temporarily reverted fix). Delete the copy's .build first: SwiftPM module caches are bound to their absolute path.
-- Amid pauses sampling while the screen is locked (`CGSSessionScreenIsLocked` appears in `ioreg -n Root -d1 -a` IOConsoleUsers only while locked), so signed launch and benchmark checks need an unlocked desktop.
+- Amid pauses sampling while the screen is locked (`CGSSessionScreenIsLocked` appears in `ioreg -n Root -d1 -a` IOConsoleUsers only while locked), so signed launch and benchmark checks need an unlocked desktop; a display wake assertion (caffeinate -d) still permits locking. The private bench runs.sh refuses to launch while locked; check the lock before any other long GUI run, and keep interrupted runs separate.
+- `set -e` ignores a failing command anywhere in an `&&` list except the last. Put each release check on its own line.
 - An encrypted manifest commits generation membership. Sync directory metadata before deleting superseded generations; never import orphan bucket files.
 
 ## Workflow
-- Pause must stop collection without stopping RAM-retention expiry. Clear logical sample references in inspectors, action previews and sampler identity caches as well as the history ring.
-- Actor awaits can return stale settings. Keep the UI draft authoritative and serialize/coalesce saves of its latest revision. The draft is authoritative only after saved settings are imported: during startup/retry load it holds defaults, so refuse settings writers and let the import replace it.
 - Source may be ahead of the packaged binary. Record exact build/test exit and observations; never let a source correction imply a passed UI or performance gate.
-- Headless agy (`agy -p … --mode plan --output-format stream-json`) ends its turn when any shell command is denied and cannot read outside the workspace. Put review diffs under artifacts/private/, tell it not to use run_command, and read the `result` event. Never pass `--dangerously-skip-permissions`.
+- Headless agy (`agy -p … --mode plan --output-format stream-json`) ends its turn when any shell command is denied and cannot read outside the workspace. Put review diffs, and copies of any outside files it must compare (for example Within's scripts, as .txt), under artifacts/private/; tell it to use only its file-reading tools, and read the `result` event. Never pass `--dangerously-skip-permissions`.
+- Publish GitHub releases as regular releases (Latest), never prereleases: README's `releases/latest/download/Amid.dmg` resolves only to the latest non-prerelease. Preview status lives in the feed's `sparkle:channel`.
 - Serel Memory is primary for private local project memory; Kit verify-map records real runs separately from recipes. Keep all memory-bank files and backup branches/bundles out of public commits and pushes; publish only curated reusable docs. Hooks remain off.
