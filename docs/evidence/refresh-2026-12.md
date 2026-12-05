@@ -1,6 +1,6 @@
 # December 2026 refresh on the M1 Mac mini
 
-Source branch `refresh/2026-12`, built from `main` at `3a45aa9` on 2026-12-01. Host: the 16 GB M1 Mac mini, macOS 27.2. Measurement builds were local ad-hoc builds. Build 2 was Developer ID signed and notarized for local use. Build 4, which adds updates, was published on 2026-12-03 as the GitHub release `v0.1.0-build4`.
+Source branch `refresh/2026-12`, built from `main` at `3a45aa9` on 2026-12-01. Host: the 16 GB M1 Mac mini, macOS 27.2. Measurement builds were local ad-hoc builds. Build 2 was Developer ID signed and notarized for local use. Build 4, which adds updates, was published on 2026-12-03 as the GitHub release `v0.1.0-build4`. Build 5, which shows the Dock icon only while an Amid window is open, was published on 2026-12-05 as `v0.1.0-build5` and reached build 4 through the signed feed.
 
 ## What changed
 
@@ -133,6 +133,20 @@ Build 3, the same app source with only the build number changed, was installed o
 - **Requests.** Every request carried the user agent `Amid/0.1.0 Sparkle/2.10.1`, with no macOS version. Only the feed and, after Install, the image were requested.
 - **Installed copy.** After round 4, `/Applications/Amid.app` matched the release app file for file and passed `codesign`, staple validation and Gatekeeper.
 - **History continuity.** Of 1,284 history files from build 2, 1,282 were byte-identical after both replacements. The other two were the catalog and the index, which are rewritten every minute. Build 4 read the existing Keychain history key without a prompt and committed new minutes within a minute of relaunch. The remembered offer cleared itself once build 4 was running.
+
+## Menu-bar-first build (0.1.0 build 5)
+
+Source `74cf840` shows Amid's Dock icon only while one of its windows is open. Every titled window counts (the main window, Settings, About, Sparkle's windows and alerts) except the menu bar panel, which is marked by identity. A minimized window keeps the icon, and hiding Amid keeps whatever it had. Amid leaves the Dock only after a window closes and returns when a counted window becomes key, visible or unminimized. Launch is unchanged, and collection code is untouched.
+
+- **Tests.** The full suite at `74cf840`: 347 run, 26 opt-in skips, 0 failures. Each of the six new rule tests fails when its rule is reverted (four single-line mutations, run in a copy of the repo).
+- **First version.** It also switched to menu-bar-only during launch and on activation. That ran before SwiftUI had put the first window on screen, and the window never appeared. Leaving the Dock now waits for a window to close.
+- **On the real app.** The owner clicked through a local build while the Dock state was logged from `NSRunningApplication` and the window list. Closing the last window left Amid in the menu bar; the menu bar panel alone did not bring the icon back; Open Amid and a second `open` of the app each brought back the window and the icon; minimize and hide kept the icon; closing the main window with Settings open kept it until Settings closed. The owner also checked About Amid the same way; that run was not logged.
+- **Review.** Codex found three gaps, all fixed before the build: titled panels such as About and Sparkle's alerts did not count, a Sparkle progress window shown in the background never became key, and a window closed while Amid was hidden could leave the icon after unhide. It found no concurrency or benchmark issue.
+- **Signing.** The same release scripts as build 4, from a clean export. Apple accepted the app and then `Amid.dmg` with no issues; both are stapled. The image and its mounted app passed Gatekeeper (`source=Notarized Developer ID`) and the pre-distribution check, and the mounted app matched the release app file for file (157 entries).
+- **Hash.** `Amid.dmg` SHA-256 `da41b4891725c9a46e4953ea7c601e58b2d8214c6e50a79aa3ac45f537eef32d`.
+- **Published.** The draft's assets were downloaded again and checked against the signed feed, then published on 2026-12-05 as the latest release, `v0.1.0-build5`, tagged at `74cf840`. The release link and `releases/latest/download/Amid.dmg` returned the same bytes, and the raw feed on `main` (`57e1404`) served builds 5 and 4.
+- **First update through the published feed.** The owner's build 4 in `/Applications` found build 5 with Check Now and installed it with Install and Relaunch. The installed app matched the release app file for file and passed `codesign`, staple validation and Gatekeeper. Of 246 history files, 244 were byte-identical; the catalog and the index were rewritten, and a new minute was committed after the relaunch, so the Keychain history key was read.
+- **Browser download.** On 2026-12-05, before this update, the owner downloaded build 4's `Amid.dmg` from the README link, replaced the installed copy and opened it; the installed app matched the published one file for file.
 
 ## Known limits
 
