@@ -4,6 +4,16 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
   <channel>
     <title>Amid</title>
     <item>
+      <title>Amid 0.1.0 (build 5)</title>
+      <pubDate>Sat, 05 Dec 2026 19:19:45 +0000</pubDate>
+      <sparkle:version>5</sparkle:version>
+      <sparkle:shortVersionString>0.1.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <sparkle:channel>preview</sparkle:channel>
+      <description sparkle:descriptionFormat="plain-text">Development preview. Amid now stays in the menu bar alone when its last window closes, and its Dock icon appears only while a window is open. Requires an Apple silicon Mac with macOS 15 or later.</description>
+      <enclosure url="https://github.com/madeordinary/amid/releases/download/v0.1.0-build5/Amid.dmg" length="2600245" type="application/octet-stream" sparkle:edSignature="XFAA1lALWgjQKLT+UzXyETlLWGFxvmGQ/VpvonSllKzPn/aA89HT7UdxzM+l72UJgCFg7TW9ltlyzNpyXbGfDA=="></enclosure>
+    </item>
+    <item>
       <title>Amid 0.1.0 (build 4)</title>
       <pubDate>Thu, 03 Dec 2026 04:53:51 +0000</pubDate>
       <sparkle:version>4</sparkle:version>
@@ -15,6 +25,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: b3GrJi/u1f2J6rqNYJoOAcNHqDjaDbyU9gS9r5D4USjfA9E52cFFmrAHwRzZJ9q2ECGoXoKUngprLlHMvgZyCA==
-length: 1311
+edSignature: O9+s9eufeyq9hEJzZ9cVJ1+nj3ZE+GFpp2axP6MgAQ0CRbUOvb6VJQFgxXhXBditGUWI1q9tRhpGxuX8v+cKBQ==
+length: 2208
 -->
