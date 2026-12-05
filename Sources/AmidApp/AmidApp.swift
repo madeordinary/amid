@@ -39,6 +39,7 @@ struct AmidApplication: App {
         }
         MenuBarExtra {
             MenuPanel(model: model).preferredColorScheme(model.verificationColorScheme).task { await model.start() }
+                .background(MenuBarPanelMarker())
         } label: {
             // Attention means macOS reports warning or critical memory pressure; the panel names the level.
             Label(model.menuTitle, systemImage: model.pressureAttention ? "exclamationmark.triangle" : "circle.hexagongrid")
@@ -54,7 +55,10 @@ struct AmidApplication: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     static var launchModel: AppModel?
     var model: AppModel? { Self.launchModel }
+    private let dockPresence = DockPresenceController()
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // The Dock icon follows Amid's windows; the menu bar item is always there.
+        dockPresence.start()
         // start() is idempotent; views may also call it. Onboarding consent still gates every sample.
         guard let model else { return }
         Task { await model.start() }

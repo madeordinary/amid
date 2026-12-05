@@ -8,6 +8,10 @@ struct MenuPanel: View {
     @Environment(\.dismiss) private var dismiss
     private func open(_ destination: Destination) {
         model.destination = destination
+        showWindow()
+    }
+    private func showWindow() {
+        DockPresenceController.showForWindow()
         openWindow(id: "main")
         NSApplication.shared.activate(ignoringOtherApps: true)
         dismiss()
@@ -83,9 +87,7 @@ struct MenuPanel: View {
         ForEach(groups) { group in
             Button {
                 model.openGroup(group.id, projects: false)
-                openWindow(id: "main")
-                NSApplication.shared.activate(ignoringOtherApps: true)
-                dismiss()
+                showWindow()
             } label: {
                 HStack(spacing: 6) {
                     Text(verbatim: model.displayName(group.id, fallback: group.name)).lineLimit(1).truncationMode(.middle)
