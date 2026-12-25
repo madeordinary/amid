@@ -107,11 +107,11 @@ final class AgentsScreenTests: XCTestCase {
     }
     func testTheMenuPanelSaysWhenItsWindowClosesAndReopens() {
         var states: [Bool] = []
-        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 10, height: 10), styleMask: [.borderless], backing: .buffered, defer: true); window.isReleasedWhenClosed = false
-        let marker = MenuBarPanelMarker.MarkerView { states.append($0) }; window.contentView = marker
+        let window = NSWindow(contentRect: .init(x: -9000, y: -9000, width: 10, height: 10), styleMask: [.borderless], backing: .buffered, defer: true); window.isReleasedWhenClosed = false
+        window.contentView = MenuBarPanelMarker.MarkerView { states.append($0) }
         XCTAssertTrue(DockPresenceController.menuBarPanels.contains(window)); XCTAssertEqual(states, [], "Nothing is said before it has opened")
-        NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window); XCTAssertEqual(states, [false])
-        marker.stopObserving(); NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window); XCTAssertEqual(states, [false])
+        window.orderFrontRegardless(); XCTAssertEqual(states.last, true); window.orderOut(nil); XCTAssertEqual(states.last, false)
+        window.orderFrontRegardless(); XCTAssertEqual(states.last, true, "At once, before it is drawn"); window.close(); XCTAssertEqual(states.last, false)
     }
     func testAMemoryHolderOpensItsOwnApplication() {
         let id = "executable:/System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine"

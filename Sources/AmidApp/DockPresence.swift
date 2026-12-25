@@ -91,25 +91,21 @@ struct MenuBarPanelMarker: NSViewRepresentable {
     var shown: @MainActor (Bool) -> Void
     func makeNSView(context: Context) -> MarkerView { MarkerView(shown: shown) }
     func updateNSView(_ view: MarkerView, context: Context) { view.shown = shown }
-    static func dismantleNSView(_ view: MarkerView, coordinator: ()) { view.stopObserving() }
 
     @MainActor final class MarkerView: NSView {
         var shown: @MainActor (Bool) -> Void
-        private var observers: [NSObjectProtocol] = []
+        private var visibility: NSKeyValueObservation?
         init(shown: @escaping @MainActor (Bool) -> Void) { self.shown = shown; super.init(frame: .zero) }
         required init?(coder: NSCoder) { fatalError("Programmatic view only") }
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            stopObserving()
+            visibility = nil
             guard let window else { return }
             DockPresenceController.menuBarPanels.add(window)
-            // Becoming key comes first when it opens, so its content is there before it is drawn.
-            for name in [NSWindow.didBecomeKeyNotification, NSWindow.didChangeOcclusionStateNotification] {
-                observers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
-                    MainActor.assumeIsolated { if let self, let window = self.window { self.shown(window.isVisible) } }
-                })
+            // Said the moment it opens, so its content is there before it is drawn. AppKit changes windows on the main thread.
+            visibility = window.observe(\.isVisible) { [weak self] window, _ in
+                MainActor.assumeIsolated { self?.shown(window.isVisible) }
             }
         }
-        func stopObserving() { observers.forEach(NotificationCenter.default.removeObserver); observers.removeAll() }
     }
 }
