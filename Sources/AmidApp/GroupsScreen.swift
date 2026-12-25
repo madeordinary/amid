@@ -100,7 +100,8 @@ struct GroupsScreen: View {
                     TableColumn("Coverage") { row in Text(row.partial ? "Partial" : "Complete").foregroundStyle(.secondary) }.width(80)
                 }.frame(minHeight: 180)
                 if let row = rows.first(where: { $0.id == model.selectedGroupID }) {
-                    GroupInspector(model: model, group: row.group, projects: projects).frame(maxHeight: 340)
+                    // Its own identity per group, so a question asked for one group never opens over another.
+                    GroupInspector(model: model, group: row.group, projects: projects).id(row.group.id).frame(maxHeight: 340)
                 } else {
                     Text("Select a row to see its processes, grouping evidence and history.").font(.callout).foregroundStyle(.secondary)
                 }
@@ -156,7 +157,6 @@ struct GroupInspector: View {
             }
         }.padding(16).background(.background, in: RoundedRectangle(cornerRadius: 10))
             .onAppear { aliasText = model.alias(group.id, fallback: group.name) }
-            .onChange(of: group.id) { _, _ in aliasText = model.alias(group.id, fallback: group.name) }
     }
 }
 

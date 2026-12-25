@@ -2,7 +2,7 @@ import XCTest
 import AppKit
 import SwiftUI
 import CryptoKit
-import AmidCore
+@testable import AmidCore
 @testable import AmidApp
 
 @MainActor
@@ -147,10 +147,76 @@ final class TrustFixTests: XCTestCase {
         model.settings.aliases["fixture"] = "Unsaved"; await model.saveSettings()
         XCTAssertNotNil(model.storeError); XCTAssertTrue(model.storeReadable)
         keys.setLocked(false)
-        await model.retryStore()
+        await model.saveHistoryNow()
         XCTAssertNil(model.storeError); XCTAssertEqual(model.settings.aliases["fixture"], "Unsaved")
         let reloaded = HistoryStore(directory: directory, keyProvider: keys); await reloaded.load()
         let saved = await reloaded.metadata().settings.aliases["fixture"]; XCTAssertEqual(saved, "Unsaved")
+    }
+
+    @MainActor
+    func testSaveNowNeverReloads() async throws {
+        let directory = location(); defer { try? FileManager.default.removeItem(at: directory) }
+        let store = HistoryStore(directory: directory, keyProvider: EphemeralHistoryKeyProvider())
+        let model = AppModel(store: store, arguments: ["Amid"])
+        model.settings.retention = .week; await model.saveSettings()
+        // The automatic retry may have saved between the notice appearing and the click, or the click may be a second one.
+        model.settings.aliases["fixture"] = "Only in memory"
+        await model.saveHistoryNow()
+        XCTAssertEqual(model.settings.aliases["fixture"], "Only in memory")
+    }
+
+    @MainActor
+    func testRecoveredPreferencesCloseTheFirstRunChoice() async throws {
+        let directory = location(); defer { try? FileManager.default.removeItem(at: directory) }
+        let keys = EphemeralHistoryKeyProvider(), saved = HistoryStore(directory: directory, keyProvider: keys)
+        var settings = HistorySettings(); settings.retention = .month; await saved.updateSettings(settings)
+        let model = AppModel(store: HistoryStore(directory: directory, keyProvider: keys), arguments: ["Amid"])
+        model.showOnboarding = true
+        await model.retryStore()
+        XCTAssertEqual(model.settings.retention, .month)
+        XCTAssertFalse(model.showOnboarding, "Answering it again would replace the saved retention and delete history without asking")
+    }
+
+    @MainActor
+    func testAnAlertPurgedBeforeItsNotificationIsNeverShown() async throws {
+        let directory = location(); defer { try? FileManager.default.removeItem(at: directory) }
+        let notifier = FakeNotifier(); var added = 0
+        let model = AppModel(store: HistoryStore(directory: directory, keyProvider: EphemeralHistoryKeyProvider()), arguments: ["Amid"], notifier: notifier)
+        notifier.whileAdding = { added += 1 }
+        model.settings.retention = .week; await model.saveSettings()
+        let purged = try event(), observed = model.notificationEpoch
+        model.settings.retention = .off; await model.saveSettings()
+        await model.deliver(purged, epoch: observed)
+        let dismissed = try event(); model.dismissAlert(dismissed)
+        await model.deliver(dismissed)
+        XCTAssertEqual(added, 0)
+    }
+
+    @MainActor
+    func testQuittingRightAfterAnExclusionStillWithdrawsItsNotification() async throws {
+        let directory = location(); defer { try? FileManager.default.removeItem(at: directory) }
+        let store = HistoryStore(directory: directory, keyProvider: EphemeralHistoryKeyProvider()), notifier = FakeNotifier()
+        let model = AppModel(store: store, arguments: ["Amid"], notifier: notifier)
+        model.settings.retention = .week; await model.saveSettings()
+        let app = try event(), disk = try event("startup", category: "diskCapacity")
+        await store.recordAlerts([app, disk])
+        for value in [app, disk] { await model.deliver(value) }
+        model.settings.excludedApplications = ["fixture.app"]
+        await model.prepareToQuit()
+        XCTAssertEqual(notifier.shown, [disk.id.uuidString])
+        await model.notifications(true)
+        XCTAssertEqual(notifier.requests, 0, "No permission prompt once quitting")
+    }
+
+    @MainActor
+    func testChangingProjectRootsEndsStopPreviewsBeforeTheSave() async throws {
+        let model = AppModel(arguments: ["Amid"])
+        let before = await model.actions.observationGeneration
+        model.settings.aliases["a"] = "b"
+        await Task.yield(); let unrelated = await model.actions.observationGeneration; XCTAssertEqual(unrelated, before)
+        model.settings.projectBoundaries = ["/tmp/root"]
+        for _ in 0..<100 where await model.actions.observationGeneration == before { try await Task.sleep(for: .milliseconds(5)) }
+        let after = await model.actions.observationGeneration; XCTAssertGreaterThan(after, before)
     }
 
     @MainActor

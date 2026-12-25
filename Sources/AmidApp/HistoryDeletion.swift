@@ -44,7 +44,8 @@ struct StoreErrorNotice: View {
                 Notice(title: model.storeReadable ? localized("Recent history isn't being saved") : localized("Saved history is unavailable"),
                        detail: storeError, symbol: "exclamationmark.triangle")
                 if model.storeErrorRecoverable {
-                    Button(model.storeReadable ? localized("Save now") : localized("Retry history access")) { Task { await model.retryStore() } }
+                    if model.storeReadable { Button("Save now") { Task { await model.saveHistoryNow() } } }
+                    else { Button("Retry history access") { Task { await model.retryStore() } } }
                 }
             }
         }

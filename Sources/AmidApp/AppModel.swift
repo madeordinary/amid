@@ -21,6 +21,8 @@ final class AppModel {
         didSet {
             settingsRevision += 1
             if settings.retention != oldValue.retention || settings.excludedApplications != oldValue.excludedApplications || settings.excludedProjects != oldValue.excludedProjects { invalidateHistoryPresentation(); markHistoryPresentationPending() }
+            // A Stop preview names its project from the roots it was made with; new roots need a new preview, saved or not.
+            if settings.projectBoundaries != oldValue.projectBoundaries { Task { await actions.resetObservation() } }
         }
     }
     // Only the selected retained entity/range; never a full archive copy.
@@ -133,7 +135,7 @@ final class AppModel {
     // Counters every sample; path, working directory, project and ports refresh per process. Stop validation keeps full reads.
     private let sampler = Sampler(mode: .incremental())
     let alerts = AlertEngine()
-    private let actions = ActionController(adapters: bundledFixtureAdapters())
+    let actions = ActionController(adapters: bundledFixtureAdapters())
     private var store: HistoryStore?
     private var started = false
     private var loop: Task<Void, Never>?
@@ -147,7 +149,7 @@ final class AppModel {
     private let updateDefaults: UserDefaults
     private let notifier: (any AlertNotifier)?
     /// Replaced when alerts are cleared or purged, so a notification still being delivered is withdrawn.
-    private var notificationEpoch = 0
+    private(set) var notificationEpoch = 0
     static let lastUpdateAttemptKey = "AmidLastUpdateCheckAttempt"
     static let offeredUpdateKey = "AmidOfferedUpdate"
     static let skippedUpdateKey = "AmidSkippedUpdate"
@@ -386,6 +388,7 @@ final class AppModel {
         pipelineProfile?.end(ingestToken)
         guard activeGeneration == generation, !sleeping, !locked, !paused else { return }
         let alertsToken = pipelineProfile?.begin(.alerts)
+        let observedEpoch = notificationEpoch
         let events = await alerts.evaluate(collected, applications: groups.0)
         pipelineProfile?.end(alertsToken)
         guard activeGeneration == generation, !sleeping, !locked, !paused else { return }
@@ -401,7 +404,7 @@ final class AppModel {
         refreshCount += 1
         if panelRenderPath != nil { renderPanelIfRequested() }
         let notificationToken = pipelineProfile?.begin(.notifications)
-        await deliverNotifications(events, generation: activeGeneration) { [weak self] event in await self?.deliver(event) }
+        await deliverNotifications(events, generation: activeGeneration) { [weak self] event in await self?.deliver(event, epoch: observedEpoch) }
         pipelineProfile?.end(notificationToken)
     }
     func deliverNotifications(_ events: [AlertEvent], generation activeGeneration: Int, delivery: (AlertEvent) async -> Void) async {
@@ -471,8 +474,6 @@ final class AppModel {
             let revision = settingsRevision
             let requested = settings
             await store?.updateSettings(requested)
-            // A Stop preview names its project from the roots it was made with; new roots need a new preview.
-            if let previous, previous.projectBoundaries != requested.projectBoundaries { await actions.resetObservation() }
             // The engine takes the new exclusions first, so an evaluation that runs meanwhile cannot use the old ones.
             await configureAlerts()
             // Open alerts History purged for an exclusion change must not be revived by the engine's later observations.
@@ -534,6 +535,8 @@ final class AppModel {
     /// Saved settings always replace the pre-load draft; settings writers are refused until then.
     private func importSavedSettings() async {
         if let state = await store?.metadata() { settings = state.settings }
+        // Recovered preferences include the first-run choice; making it again would delete history without asking.
+        if settings.retention != nil { showOnboarding = false }
         settingsLoading = false
         resumeHeldRelaunch()
         let migrated = ExclusionMigration.settings(settings)
@@ -715,9 +718,13 @@ final class AppModel {
         resumeHeldRelaunch()
         await syncStore()
     }
+    /// Only saving failed: reloading would drop what memory still holds, so this saves again and never loads.
+    func saveHistoryNow() async {
+        guard !quitting, !clearingHistory else { return }
+        await store?.flush(); await syncStore()
+    }
     func retryStore() async {
-        // Only saving failed: reloading would drop what memory still holds, so try the save again.
-        if storeReadable, storeError != nil { await store?.flush(); await syncStore(); return }
+        guard !quitting, !clearingHistory, !settingsLoading else { return }
         settingsLoading = true
         await store?.load()
         await importSavedSettings()
@@ -763,7 +770,7 @@ final class AppModel {
         return result
     }
     func notifications(_ enabled: Bool) async {
-        guard !settingsLoading else { return }
+        guard !settingsLoading, !quitting else { return }
         if enabled {
             do {
                 guard let notifier else { throw CocoaError(.featureUnsupported) }
@@ -775,7 +782,7 @@ final class AppModel {
         } else { settings.notificationsEnabled = false; await saveSettings() }
     }
     func launchAtLogin(_ enabled: Bool) async {
-        guard !settingsLoading else { return }
+        guard !settingsLoading, !quitting else { return }
         do {
             if enabled { try SMAppService.mainApp.register() } else { try await SMAppService.mainApp.unregister() }
             settings.launchAtLogin = enabled; await saveSettings()
@@ -792,9 +799,10 @@ final class AppModel {
             return event.title
         }
     }
-    func deliver(_ event: AlertEvent) async {
-        guard let notifier else { return }
-        let epoch = notificationEpoch, id = event.id.uuidString
+    /// `epoch` is the notification epoch from before the alert was evaluated, so one purged since then is not shown.
+    func deliver(_ event: AlertEvent, epoch: Int? = nil) async {
+        let epoch = epoch ?? notificationEpoch, id = event.id.uuidString
+        guard let notifier, epoch == notificationEpoch, !dismissedAlertIDs.contains(event.id) else { return }
         do { try await notifier.add(id: id, title: "Amid · " + alertHeadline(event), body: event.detail) }
         catch { self.error = localized("Notification delivery failed. The event remains in Alerts."); return }
         // Dismissed, cleared or purged while it was being delivered.
@@ -912,6 +920,8 @@ final class AppModel {
         // Captured before the first suspension: a Retry import or a Clear in progress decides preferences, so a pre-import
         // draft is never committed over the saved ones.
         let finalSettings = settings, importPending = settingsLoading || clearingHistory
+        // A save under way may end after the app does, so quitting withdraws the notifications of purged alerts itself.
+        var purging = savingSettings
         invalidateHistoryPresentation()
         overviewSourceCleared = true
         overviewPresentation = OverviewPresentation()
@@ -927,7 +937,8 @@ final class AppModel {
         for _ in 0..<150 where stopsInFlight > 0 || clearingHistory { try? await Task.sleep(for: .milliseconds(100)) }
         await actions.resetObservation()
         // A preference change whose save had not reached the store yet is committed with the final flush; later saves stop.
-        if !importPending, !settingsLoading, let saved = await store?.metadata().settings, saved != finalSettings { await store?.updateSettings(finalSettings) }
+        if !importPending, !settingsLoading, let saved = await store?.metadata().settings, saved != finalSettings { await store?.updateSettings(finalSettings); purging = true }
+        if purging, let state = await store?.metadata(), state.readable { await withdrawNotifications(except: Set(state.alerts.map(\.id.uuidString))) }
         await store?.flush(); await store?.clearMemory(); await alerts.reset()
     }
     var diagnosticPreview: String {
