@@ -101,7 +101,7 @@ struct GroupsScreen: View {
                 }.frame(minHeight: 180)
                 if let row = rows.first(where: { $0.id == model.selectedGroupID }) {
                     // Its own identity per group, so a question asked for one group never opens over another.
-                    GroupInspector(model: model, group: row.group, projects: projects).id(row.group.id).frame(maxHeight: 340)
+                    GroupInspector(model: model, group: row.group, projects: projects).id(row.group.id).frame(minHeight: 200, maxHeight: .infinity)
                 } else {
                     Text("Select a row to see its processes, grouping evidence and history.").font(.callout).foregroundStyle(.secondary)
                 }
@@ -125,35 +125,42 @@ struct GroupInspector: View {
                 Spacer()
                 Button("View history") { model.historyEntity = (projects ? "project:" : "app:") + group.id; model.destination = .history }
             }
-            HStack {
-                TextField("Custom name", text: $aliasText).textFieldStyle(.roundedBorder).frame(maxWidth: 240)
-                Button("Save name") { model.setAlias(group.id, value: aliasText) }.disabled(aliasText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                Toggle("Exclude from saved history", isOn: Binding(get: {
-                    projects ? model.settings.excludedProjects.contains(group.id) : model.settings.excludedApplications.contains(group.id)
-                }, set: { excluded in Task { pendingDeletion = await model.changeOrAsk(AppModel.exclusion(group.id, projects: projects, excluded: excluded)) } }))
-                    .confirmsHistoryDeletion($pendingDeletion, model: model)
-            }
-            if projects { Text(group.id).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled) }
-            GroupHistorySummary(model: model, entityID: (projects ? "project:" : "app:") + group.id)
-            ScrollView {
-                VStack(spacing: 0) {
-                    ForEach(group.processes.sorted { ($0.cpuPercent ?? -1) > ($1.cpuPercent ?? -1) }) { process in
-                        Button { model.selectedProcess = process } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(process.name).font(.callout.weight(.medium))
-                                    Text(process.groupingReason).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                                }
-                                Spacer()
-                                Text("PID \(process.identity.pid)").font(.caption.monospaced()).foregroundStyle(.secondary)
-                                Text(macShare(process.cpuPercent, cores: model.snapshot.system.logicalCPUCount)).font(.caption.monospacedDigit()).frame(width: 70, alignment: .trailing)
-                                Text(bytes(process.memoryBytes)).font(.caption.monospacedDigit()).frame(width: 90, alignment: .trailing)
-                                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
-                            }.padding(.vertical, 9).contentShape(Rectangle())
-                        }.buttonStyle(.plain)
-                        Divider()
+            // Side by side, so the processes keep the pane's whole height.
+            HStack(alignment: .top, spacing: 20) {
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(group.processes.sorted { ($0.cpuPercent ?? -1) > ($1.cpuPercent ?? -1) }) { process in
+                            Button { model.selectedProcess = process } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(process.name).font(.callout.weight(.medium))
+                                        Text(process.groupingReason).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                                    }
+                                    Spacer()
+                                    Text("PID \(process.identity.pid)").font(.caption.monospaced()).foregroundStyle(.secondary)
+                                    Text(macShare(process.cpuPercent, cores: model.snapshot.system.logicalCPUCount)).font(.caption.monospacedDigit()).frame(width: 70, alignment: .trailing)
+                                    Text(bytes(process.memoryBytes)).font(.caption.monospacedDigit()).frame(width: 90, alignment: .trailing)
+                                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                                }.padding(.vertical, 9).contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                            Divider()
+                        }
                     }
                 }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            TextField("Custom name", text: $aliasText).textFieldStyle(.roundedBorder)
+                            Button("Save name") { model.setAlias(group.id, value: aliasText) }.disabled(aliasText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                        Toggle("Exclude from saved history", isOn: Binding(get: {
+                            projects ? model.settings.excludedProjects.contains(group.id) : model.settings.excludedApplications.contains(group.id)
+                        }, set: { excluded in Task { pendingDeletion = await model.changeOrAsk(AppModel.exclusion(group.id, projects: projects, excluded: excluded)) } }))
+                            .confirmsHistoryDeletion($pendingDeletion, model: model)
+                        if projects { Text(group.id).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled) }
+                        GroupHistorySummary(model: model, entityID: (projects ? "project:" : "app:") + group.id)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(width: 260)
             }
         }.padding(16).background(.background, in: RoundedRectangle(cornerRadius: 10))
             .onAppear { aliasText = model.alias(group.id, fallback: group.name) }
@@ -182,15 +189,15 @@ struct GroupHistorySummary: View {
             if points.isEmpty && model.inspectorHistoryPending { ProgressView("Loading history…").font(.caption) }
             else if let queryError = model.inspectorHistoryError { Text(verbatim: queryError).foregroundStyle(.secondary) }
             else if points.isEmpty {
-                Text(model.settings.retention == .off ? "No measurements in this interval. Processes below are current observations." : "No saved measurements in this interval. A quiet background service is saved within Other quiet processes until it uses at least 1% of one core or 100 MB. Processes below are current observations.")
+                Text(model.settings.retention == .off ? "No measurements in this interval. The processes shown are current observations." : "No saved measurements in this interval. A quiet background service is saved within Other quiet processes until it uses at least 1% of one core or 100 MB. The processes shown are current observations.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
                 let cpu = points.compactMap(\.cpu.maximum).max()
                 let memory = points.compactMap(\.memory.maximum).max()
                 Text(localizedFormat("Recorded CPU peak: %@ of Mac (%@) · memory peak: %@ · %ld records", macShare(cpu, cores: model.snapshot.system.logicalCPUCount), coresText(cpu), bytes(memory.map { UInt64(max(0, $0)) }), points.count))
                     .font(.caption.monospacedDigit())
-                Text("Missing intervals stay gaps. Processes below are current observations; View history shows this same range with metric methods and coverage.")
-                    .font(.caption).foregroundStyle(.secondary)
+                Text("Missing intervals stay gaps. The processes shown are current observations; View history shows this same range with metric methods and coverage.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
     }

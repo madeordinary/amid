@@ -81,7 +81,16 @@ final class DockPresenceController {
     /// Called when an Amid window opens or comes back, and just before the menu bar panel opens the window, so the
     /// window arrives with its Dock icon and menus.
     static func showForWindow() {
-        if NSApplication.shared.activationPolicy() != .regular { NSApplication.shared.setActivationPolicy(.regular) }
+        let app = NSApplication.shared
+        guard app.activationPolicy() != .regular else { return }
+        let wasActive = app.isActive
+        app.setActivationPolicy(.regular)
+        // Reopened from Finder, Spotlight or Launchpad, Amid is active before its window opens, and macOS leaves the menu
+        // bar with the app before it. It hands it over only when another app becomes active in between; activating
+        // Amid again, or deactivating it first, changes nothing.
+        guard wasActive else { return }
+        NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first?.activate()
+        DispatchQueue.main.async { app.activate(ignoringOtherApps: true) }
     }
 }
 

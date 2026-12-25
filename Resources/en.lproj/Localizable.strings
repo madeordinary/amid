@@ -797,7 +797,7 @@
 "No line is drawn across gaps. %ld raw observations in memory; cleared on lock or quit." = "No line is drawn across gaps. %ld raw observations in memory; cleared on lock or quit.";
 "No line is drawn across gaps. One-minute buckets through 24 hours; hourly buckets after that. %ld retained buckets." = "No line is drawn across gaps. One-minute buckets through 24 hours; hourly buckets after that. %ld retained buckets.";
 "Each mark is one observation from the memory window. Missing intervals remain gaps." = "Each mark is one observation from the memory window. Missing intervals remain gaps.";
-"No measurements in this interval. Processes below are current observations." = "No measurements in this interval. Processes below are current observations.";
+"No measurements in this interval. The processes shown are current observations." = "No measurements in this interval. The processes shown are current observations.";
 "Recorded CPU peak: %@ · memory peak: %@ · %ld records" = "Recorded CPU peak: %@ · memory peak: %@ · %ld records";
 "Monitoring is suspended; review after resuming." = "Monitoring is suspended; review after resuming.";
 "Preview expires after two minutes; an expired or changed target is refused." = "Preview expires after two minutes; an expired or changed target is refused.";
