@@ -190,3 +190,25 @@ The signed builds 4, 5 and 6 then ran at the same time, so each saw the same loa
 - **Not a build 6 regression.** The builds differ by far less than the rounds do. Instructions agree: 15.3, 14.5 and 15.6 million per second.
 - **Cause unknown.** Build 4 averaged 0.478% in 180 s runs on 2026-12-03. The mini was updated to macOS 27.3.1 on 2026-12-22. In one short build 6 run on a quiet host the processor averaged 1.4 GHz, against about 2.2 GHz under load, so the same work took more CPU time. Neither is shown to explain the change.
 - **Published anyway.** The owner approved publishing with the miss disclosed, because build 5 uses as much and build 6 fixes how history and exclusions are kept.
+
+## Agents and keep awake (build 7 candidate)
+
+Source `7204f2d` adds the Agents screen, what ended agents left running, the largest memory holders, keep awake with an end time, and CPU of commands that finish between samples. It is not signed or published.
+
+- **Tests.** The full suite at `7204f2d`: 461 run, 26 opt-in skips, 0 failures. The full-disk, Keychain and eight live Stop fixtures were run separately and passed. The review's fixes were taken out one at a time in a separate copy, 27 removals in all; each made at least one test fail.
+- **Review.** Gemini Neon reviewed the counting code and the agent, keep awake and app code twice and asked for changes both times. It has not seen the last fixes, in `5268d50` and `7204f2d`. One of them, for a process ID reused while a sample is taken, has no test because it could not be reproduced.
+- **Keep awake.** In the packaged app macOS listed the hold after it was turned on, and no longer listed it after it was turned off, after quitting and after a forced kill.
+- **Agents.** Nine live agents were listed separately on the 16 GB M1 Mac mini.
+- **Not checked.** The panel opened from the real menu bar, where this Mac currently lists no third-party items; MacBook lid, battery and heat; a full overnight session; macOS 15; a clean Mac; VoiceOver.
+
+### CPU target met
+
+One 30-minute hidden run of the ad-hoc signed candidate beside build 6 on the 16 GB M1 Mac mini, macOS 27.3.1, with a fresh seeded 7-day store each. Both saw the same load (1.4 to 2.7), clock speed (about 1.2 GHz) and processes (484 at the end). Both completed with no unavailable samples, no invalid reasons and a longest gap of 5.5 s.
+
+| Build | Samples | CPU (% of one core) | CPU per sample | Instructions per second | Peak RSS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 7 candidate | 351 | 0.469 | 24.1 ms | 7.8 million | 101.5 MiB |
+| 6 | 349 | 0.644 | 33.3 ms | 11.6 million | 124.6 MiB |
+
+- **Little room.** The target is 0.5%. CPU use rises with the number of processes, and one of two 60 s runs of a slightly earlier build measured 0.580%.
+- **Not the reference Mac.** The release gate names an M1 Air with 8 GB and about 1,000 processes, which was not available.
