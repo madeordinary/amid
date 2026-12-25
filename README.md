@@ -14,7 +14,9 @@
 
 ## What it does
 
-- **Menu bar panel.** CPU, memory used, swap, free space on the startup disk and the memory pressure macOS reports, with the busiest and largest apps right now. One click opens the full window.
+- **Menu bar panel.** CPU, memory used, swap, free space on the startup disk and the memory pressure macOS reports, with your busiest coding agents (or apps, when no agent is running) and what holds the most memory. One click opens the full window.
+- **Coding agents.** One row for each running Claude Code, Codex, Antigravity, GitHub Copilot or opencode, with its project, running time, CPU, memory, ports and everything it started. **Left running** lists what is still there ten minutes after an agent ended, such as a server on port 3000. Amid recognizes an agent by its program file and never reads prompts or commands, so an agent that runs inside Node.js, such as Gemini CLI, shows as Node.js. It can't tell whether an agent is waiting for you.
+- **Keep awake.** Stops the Mac from sleeping while idle for 1, 4 or 8 hours, or until 7 AM. It always ends by itself, and stops early at a battery level you choose (20% to start) or if the Mac gets too hot. The display can still turn off, and closing a MacBook's lid can still put it to sleep.
 - **Applications.** Processes grouped into the apps they belong to, with CPU and memory. CPU is shown as a share of your whole Mac (all cores together are 100%) and as cores in use (one fully busy core is 1.00).
 - **Projects.** Node.js, Python and other development processes grouped by the project folder they run in, found from their working directory and project files such as `package.json`. Amid checks whether those files exist; it never opens them.
 - **Ports.** Listening TCP ports and the process that owns each one. Amid sees the sockets macOS lets it read without admin rights, so a port owned by another user or a protected process can appear without an owner or not at all. It never scans, connects or reads traffic.
@@ -57,7 +59,7 @@ Preview builds receive preview releases.
 
 ## Build from source
 
-You need an Apple silicon Mac with Xcode 27 (Swift 6.4). The first build downloads Sparkle 2.10.1, Amid's only third-party runtime component, pinned by checksum in [Package.swift](Package.swift).
+You need an Apple silicon Mac with Xcode 27 (Swift 6.4). The first build downloads Sparkle 2.11.1, Amid's only third-party runtime component, pinned by checksum in [Package.swift](Package.swift).
 
 ```sh
 git clone https://github.com/madeordinary/amid.git
