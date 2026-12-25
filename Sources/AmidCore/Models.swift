@@ -269,12 +269,12 @@ public enum ApplicationIdentity {
         if id.hasPrefix("bundle:") { prefix = "bundle:" } else if id.hasPrefix("executable:") { prefix = "executable:" } else { return id }
         let components = id.dropFirst(prefix.count).split(separator: "/")
         if let runtime = components.first(where: { $0.hasSuffix(".simruntime") }) { return "simruntime:" + runtime }
-        guard let version = version(in: components, executable: prefix == "executable:") else { return id }
-        if let tool = claudeTool(components, version: version.index) { return "executable:/" + tool.joined(separator: "/") + "/" + anyVersion }
         let last = components.count - 1
-        return prefix + "/" + components.enumerated().map { index, component in
-            isVersion(component, in: components, at: index, fileName: prefix == "executable:" && index == last) ? anyVersion : String(component)
-        }.joined(separator: "/")
+        let versions = components.indices.filter { isVersion(components[$0], in: components, at: $0, fileName: prefix == "executable:" && $0 == last) }
+        guard !versions.isEmpty else { return id }
+        let tool = versions.lazy.compactMap { claudeTool(components, version: $0) }.first
+        let path = (tool ?? components[...]).indices.map { versions.contains($0) ? anyVersion : String(components[$0]) }.joined(separator: "/")
+        return tool == nil ? prefix + "/" + path : "executable:/" + path + "/" + anyVersion
     }
     /// The first version component of an executable or outer bundle path, as shown to a person.
     static func version(in components: [Substring], executable: Bool) -> (index: Int, text: String)? {
@@ -333,7 +333,12 @@ public enum ExclusionMigration {
     /// Custom names follow their application; the newest version's name wins, unless the stable ID already has one.
     static func aliases(_ aliases: [String: String]) -> [String: String] {
         var result = aliases
-        for id in aliases.keys.sorted(by: { $0.compare($1, options: .numeric) == .orderedAscending }) {
+        // By version, not by whole path: a tool's newer layout can sort before its older one.
+        func version(_ id: String) -> String {
+            let path = id.drop { $0 != "/" }.split(separator: "/")
+            return ApplicationIdentity.version(in: path, executable: id.contains("executable:"))?.text ?? ""
+        }
+        for id in aliases.keys.sorted(by: { let order = version($0).compare(version($1), options: .numeric); return order == .orderedSame ? $0 < $1 : order == .orderedAscending }) {
             let raw = id.hasPrefix("app:") ? String(id.dropFirst(4)) : id
             let stable = (id.hasPrefix("app:") ? "app:" : "") + ApplicationIdentity.canonical(raw)
             guard stable != id else { continue }

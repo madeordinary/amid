@@ -630,7 +630,8 @@ final class AppModel {
         let expired = await store?.expireRecent(now: now) == true
         // While paused nothing replaces the last sample; after 15 minutes it is no longer shown, whatever the retention.
         let stale = snapshot.availability == .available && now.timeIntervalSince(snapshot.timestamp) > 900
-        guard expired || stale else { return }
+        // The store may just have saved what it could not before, so its notice is refreshed.
+        guard expired || stale else { if storeError != nil { await syncStore() }; return }
         if expired { memoryHistoryRevision += 1 }
         if stale {
             snapshot = .empty; snapshot.availability = .stale

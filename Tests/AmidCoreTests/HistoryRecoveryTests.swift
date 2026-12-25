@@ -152,6 +152,99 @@ final class HistoryRecoveryTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(Set(state.aggregates.map(\.entityID)), ["system"], "The app, the project total and Other are gone")
     }
 
+    func testMeasurementsAfterAPendingExclusionAreKept() async throws {
+        let keys = Keys(), t = start(), store = HistoryStore(directory: directory, keyProvider: keys)
+        await store.updateSettings(.init(retention: .week), now: t); await ingest(store, t, seconds: 0...125); await store.flush()
+        keys.setLocked(true)
+        await store.updateSettings(.init(retention: .week, excludedApplications: [app]), now: t.addingTimeInterval(130))
+        let working = await store.history(entityID: "app:" + app, since: t.addingTimeInterval(120), until: t.addingTimeInterval(120)).points
+        XCTAssertTrue(working.isEmpty, "The current minute drops the excluded app at once")
+        await ingest(store, t, seconds: 135...175)
+        keys.setLocked(false)
+        await ingest(store, t, seconds: 180...200); await store.flush()
+        let state = await reload(keys).state
+        XCTAssertNil(state.error); XCTAssertEqual(Set(state.aggregates.map(\.entityID)), ["system", "other"])
+        XCTAssertEqual(state.aggregates.filter { $0.entityID == "other" }.reduce(0) { $0 + $1.samples }, 14, "Recorded without the app, so nothing in them needs deleting")
+    }
+
+    func testAMinuteReadBackDuringAPendingExclusionLeavesOutWhatItDeletes() async throws {
+        let keys = Keys(), disk = Disk(), t = start()
+        let first = HistoryStore(directory: directory, keyProvider: keys)
+        await first.updateSettings(.init(retention: .week), now: t); await ingest(first, t, seconds: 0...20); await first.flush()
+        let second = HistoryStore(directory: directory, keyProvider: keys, commitObserver: { try disk.observe($0) }); await second.load()
+        disk.fail([.generationWritten])
+        await second.updateSettings(.init(retention: .week, excludedApplications: [app]), now: t.addingTimeInterval(22))
+        await ingest(second, t, seconds: 25...30)
+        disk.fail([]); await second.flush()
+        let state = await reload(keys).state
+        XCTAssertNil(state.error); XCTAssertEqual(state.settings.excludedApplications, [app])
+        XCTAssertEqual(Set(state.aggregates.map(\.entityID)), ["system", "other"])
+        XCTAssertEqual(state.aggregates.first { $0.entityID == "other" }?.samples, 2, "Only what was recorded after the change")
+    }
+
+    func testDamagedHistoryIsReportedWhileAnExclusionIsPending() async throws {
+        let keys = Keys(), t = start(), store = HistoryStore(directory: directory, keyProvider: keys)
+        await store.updateSettings(.init(retention: .week), now: t); await ingest(store, t, seconds: 0...125); await store.flush()
+        keys.setLocked(true)
+        await store.updateSettings(.init(retention: .week, excludedApplications: [app]), now: t.addingTimeInterval(130))
+        for name in try FileManager.default.contentsOfDirectory(atPath: directory.path) where name.hasPrefix("bucket-") {
+            try Data("damaged".utf8).write(to: directory.appendingPathComponent(name))
+        }
+        keys.setLocked(false); await store.flush()
+        let metadata = await store.metadata(); XCTAssertFalse(metadata.readable, "Trying again every minute could never succeed")
+    }
+
+    func testADeletionThatCouldNotBeSavedIsRetriedWithoutNewSamples() async throws {
+        for paused in [false, true] {
+            let keys = Keys(), t = start(), store = HistoryStore(directory: directory, keyProvider: keys)
+            await store.updateSettings(.init(retention: .week), now: t); await ingest(store, t, seconds: 0...125); await store.flush()
+            var value = HistorySettings(retention: paused ? .week : .off); value.paused = paused
+            if paused { value.excludedApplications = [app] }
+            keys.setLocked(true); await store.updateSettings(value, now: t.addingTimeInterval(130))
+            let failed = await store.metadata(); XCTAssertNotNil(failed.error)
+            await store.expireRecent(now: t.addingTimeInterval(135))
+            keys.setLocked(false)
+            await store.expireRecent(now: t.addingTimeInterval(140))
+            let tooSoon = await store.metadata(); XCTAssertNotNil(tooSoon.error, "Once a minute")
+            await store.expireRecent(now: t.addingTimeInterval(190))
+            let metadata = await store.metadata(); XCTAssertNil(metadata.error)
+            // A crash now must not bring anything back.
+            let state = await reload(keys).state
+            XCTAssertEqual(state.settings, value); XCTAssertEqual(Set(state.aggregates.map(\.entityID)), paused ? ["system"] : [])
+            if !paused { XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path).filter { $0.hasPrefix("bucket-") }, []) }
+            try FileManager.default.removeItem(at: directory)
+        }
+    }
+
+    func testAKeyIsNeverCreatedOnceMeasurementsAreWritten() async throws {
+        let keys = Keys(), disk = Disk(), t = start()
+        let store = HistoryStore(directory: directory, keyProvider: keys, commitObserver: { try disk.observe($0) })
+        disk.fail([.generationsDurable])
+        await store.updateSettings(.init(retention: .week), now: t); await ingest(store, t, seconds: 0...60)
+        let created = keys.created
+        await ingest(store, t, seconds: 65...180)
+        _ = await store.history(entityID: "system", since: t, until: t.addingTimeInterval(180))
+        XCTAssertEqual(keys.created, created, "Those files need the key they were written with, manifest or not")
+        disk.fail([]); await store.flush()
+        let state = await reload(keys).state; XCTAssertNil(state.error); XCTAssertFalse(state.aggregates.isEmpty)
+    }
+
+    func testAGapNeverOutlivesRetentionOrFollowsAWrongClock() async throws {
+        let keys = Keys(), old = start(hoursAgo: 240), t = start()
+        let first = HistoryStore(directory: directory, keyProvider: keys)
+        await first.updateSettings(.init(retention: .month), now: old); await ingest(first, old, seconds: 0...10); await first.flush()
+        let second = HistoryStore(directory: directory, keyProvider: keys); await second.load()
+        await second.updateSettings(.init(retention: .day), now: t)
+        await ingest(second, t, seconds: 0...10); await second.flush()
+        var rows = await reload(keys).rows
+        XCTAssertEqual(rows.reduce(0) { $0 + $1.gapSeconds }, 0, "Nothing saved remains for a gap to follow")
+        // The clock was two hours behind when Amid started, and was corrected before the first sample.
+        let behind = HistoryStore(directory: directory, keyProvider: keys, commitObserver: { _ in }, loadReferenceDate: t.addingTimeInterval(-7200))
+        await behind.load(); await ingest(behind, t, seconds: 25...25); await behind.flush()
+        rows = await reload(keys).rows
+        XCTAssertEqual(rows.reduce(0) { $0 + $1.gapSeconds }, 15, accuracy: 0.001)
+    }
+
     func testAnInterruptedCommitThatEvictedRowsLeavesALoadableStore() async throws {
         for stage in [HistoryCommitStage.manifestDurable, .catalogDurable, .generationsDurable] {
             let keys = Keys(), disk = Disk(), t = start()

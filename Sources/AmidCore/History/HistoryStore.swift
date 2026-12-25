@@ -69,6 +69,7 @@ public actor HistoryStore {
     private var failure: String?
     /// Set while the last write or key read failed. Recording goes on, and every minute commit tries again.
     private var saveError: String?
+    private var retriedMinute: Double?
     /// Exclusion changes whose deletions are not yet written.
     private var pendingPurges: [ExclusionChange] = []
     /// A write or key read that may work later, unlike data that does not authenticate or decode.
@@ -178,11 +179,11 @@ public actor HistoryStore {
         directoryScanDue = true
     }
     private func unsaved<T>(_ body: () throws -> T) throws -> T { do { return try body() } catch { throw Unsaved(underlying:error) } }
-    /// Only a store without a manifest may create a key. With one, a missing key is a failed save, never a second key that would
-    /// leave the committed generations unreadable.
+    /// Only a store without a manifest or written generations may create a key. Otherwise a missing key is a failed save, never
+    /// a second key that would leave those files unreadable.
     private func currentKey() throws -> SymmetricKey {
         var info = stat()
-        let isNew = lstat(file.path,&info) != 0 && errno == ENOENT
+        let isNew = catalog.isEmpty && lstat(file.path,&info) != 0 && errno == ENOENT
         return try unsaved { try isNew ? keyProvider.key() : keyProvider.existingKey() }
     }
     private func readBucket(_ bucket: Bucket, using key: SymmetricKey) throws -> [HistoryAggregate] {
@@ -300,11 +301,7 @@ public actor HistoryStore {
         // end of their newest row; read here because retention may next fold minutes into hours.
         let newest = archive.lastSample ?? (candidate.values.map(\.end) + archive.aggregates.map { $0.start.addingTimeInterval($0.resolution) }).max()
         lastIngested = nil; savedThrough = nil; gapStart = nil; previous = nil; pendingPurges.removeAll()
-        // A row's end can lie just ahead of the clock. Beyond the retention period nothing is left for a gap to follow.
-        let reference = loadReferenceDate ?? Date()
-        if let retention = settings.retention, retention != .off, let newest, Self.plausible(newest), newest >= reference.addingTimeInterval(-retention.seconds) {
-            savedThrough = min(newest,reference); gapStart = savedThrough
-        }
+        if let retention = settings.retention, retention != .off, let newest, Self.plausible(newest) { savedThrough = newest; gapStart = newest }
         for (logical,rows) in inlineGroups {
             let existing = try catalog[logical].map { try readBucket($0,using:loadKey) } ?? []
             try stage(existing + rows, logical:logical, using:loadKey)
@@ -490,6 +487,8 @@ public actor HistoryStore {
         if changedApps || changedProjects { promoted = promoted.filter { !excluded($0.key) }; entityListCache = nil }
         if value.retention == .off || value.retention == nil { lastIngested = nil; savedThrough = nil; gapStart = nil }
         if failure == nil && (changedApps || changedProjects) {
+            // The current minute lives in memory, so it is cleaned at once; what it records from now on follows the new settings.
+            aggregates.removeAll { change.purges($0.entityID) }; rebuildAggregateIndex()
             pendingPurges.append(change)
             do { try purge() } catch is Unsaved { saveFailed() } catch { unavailable() }
         }
@@ -506,8 +505,9 @@ public actor HistoryStore {
         revision &+= 1
         enforce(now:now); save()
     }
-    /// Removes what exclusion changes delete. A change stays pending until every affected generation is rewritten, and nothing
-    /// is committed before that: a commit would list excluded rows under the new settings.
+    /// Removes what exclusion changes delete from written generations. A change stays pending until every affected one is
+    /// rewritten. Nothing is committed before that (a commit would list excluded rows under the new settings), and no later
+    /// minute is written either, so what was recorded after the change is never mistaken for what it deletes.
     private func purge() throws {
         while let change = pendingPurges.first {
             let affected = Set(tokens.filter { change.purges($0.key) }.map(\.value))
@@ -515,9 +515,8 @@ public actor HistoryStore {
             // Only generations holding an affected entity change; each is read and rewritten inside its own pool.
             for logical in catalog.keys.sorted() where catalog[logical]!.members.contains(where: { affected.contains($0) }) {
                 if key == nil { key = try currentKey() }
-                try autoreleasepool { _ = try stage(readRows(logical,using:key!).filter { !change.purges($0.entityID) },logical:logical,using:key!) }
+                try autoreleasepool { _ = try stage(logical == workingName ? aggregates : readRows(logical,using:key!).filter { !change.purges($0.entityID) },logical:logical,using:key!) }
             }
-            aggregates.removeAll { change.purges($0.entityID) }; rebuildAggregateIndex()
             pendingPurges.removeFirst()
         }
     }
@@ -605,6 +604,7 @@ public actor HistoryStore {
         if savedThrough == nil { savedThrough = previous ?? snapshot.timestamp }
         if workingName != logical {
             do {
+                try purge()
                 if let old = workingName, dirtySegments.contains(old) { try autoreleasepool { _ = try stage(aggregates,logical:old,using:currentKey()) }; dirtySegments.remove(old) }
             } catch is Unsaved {
                 // That minute is lost. Its time becomes a gap, measured from the last sample a written generation holds.
@@ -613,12 +613,15 @@ public actor HistoryStore {
             workingName = nil; aggregates.removeAll(); workingCommittedIDs.removeAll(); rebuildAggregateIndex()
             do {
                 aggregates = try autoreleasepool { try catalog[logical].map { try readBucket($0,using:currentKey()) } ?? [] }
+                for change in pendingPurges { aggregates.removeAll { change.purges($0.entityID) } }
                 workingName = logical; workingCommittedIDs = Set(aggregates.map(\.id)); rebuildAggregateIndex()
             } catch is Unsaved {
                 // This minute's saved rows can't be read right now, and recording over them would lose them.
                 saveFailed(); gapStart = gapStart ?? savedThrough; return
             } catch { unavailable(); return }
         }
+        // Beyond the retention period nothing is left for a gap to follow.
+        if let start = gapStart, start < snapshot.timestamp.addingTimeInterval(-retention.seconds) { gapStart = nil }
         // Unsaved time ends at this row. The 15-minute memory ring saw those samples, so only the saved row carries the gap.
         if let gapStart { interval = max(0,snapshot.timestamp.timeIntervalSince(gapStart)); continuous = false }
         var groups: [(String,String,Double?,Double?,Bool,Set<MemoryMethod>)] = [(HistoryEntityID.system,"System",snapshot.system.cpuPercent,snapshot.system.memory.active.map { Double($0) },snapshot.availability != .available,[])]
@@ -771,8 +774,9 @@ public actor HistoryStore {
         let cutoff = now.addingTimeInterval(-retention.seconds)
         alerts.removeAll { $0.updatedAt < cutoff }; actions.removeAll { $0.timestamp < cutoff }
     }
-    /// Expires the RAM window even while collection is paused.
+    /// Expires the RAM window, and tries a failed save again, even while collection is paused.
     @discardableResult public func expireRecent(now: Date = Date()) -> Bool {
+        retryFailedSave(now:now)
         let oldCount = recent.count
         recent.removeAll { now.timeIntervalSince($0.timestamp) > 900 }
         guard oldCount != recent.count else { return false }
@@ -945,7 +949,19 @@ public actor HistoryStore {
         workingMembers = members
     }
     /// Commits drain their own autorelease pool: a busy actor executor may not, and each commit lists the store directory.
-    private func save() { guard failure == nil, settings.retention != nil else { return }; do { try autoreleasepool { try purge(); try persist() }; saveError = nil; settingsLoaded = true } catch { saveFailed() } }
+    private func save() {
+        guard failure == nil, settings.retention != nil else { return }
+        // Saved rows that no longer authenticate or decode will not on the next try either.
+        do { try autoreleasepool { try purge() } } catch is Unsaved { saveFailed(); return } catch { unavailable(); return }
+        do { try autoreleasepool { try persist() }; saveError = nil; settingsLoaded = true } catch { saveFailed() }
+    }
+    /// Recording saves every minute by itself. Paused, locked or Off, nothing else would, and a deletion whose commit failed
+    /// would stay on disk.
+    private func retryFailedSave(now: Date) {
+        let minute = floor(now.timeIntervalSince1970 / 60)
+        guard saveError != nil, retriedMinute != minute else { return }
+        retriedMinute = minute; save()
+    }
     private func validateDirectory() throws {
         var info = stat()
         if lstat(directory.path,&info) == 0 { guard info.st_mode & S_IFMT == S_IFDIR else { throw HistoryStorageError.unsafePath } }

@@ -84,4 +84,18 @@ final class ApplicationIdentityTests: XCTestCase {
         let after = await reloaded.entities(), metadata = await reloaded.metadata()
         XCTAssertNil(metadata.error); XCTAssertFalse(after.contains { $0.id.hasPrefix("app:") }, "\(after)")
     }
+
+    func testTheNewestVersionNamesAToolThatChangedItsLayout() {
+        let tool = "/Users/me/.local/share/claude/versions/"
+        var settings = HistorySettings()
+        settings.aliases = ["executable:" + tool + "2.1.332": "Old", "bundle:" + tool + "bundles/2.1.358@abc/claude.app": "New"]
+        XCTAssertEqual(ExclusionMigration.settings(settings).aliases, ["executable:" + tool + "*": "New"])
+    }
+
+    func testAFolderNamedLikeAVersionAboveTheToolChangesNothing() {
+        let tool = "/Volumes/2.0/share/claude/versions/"
+        let plain = ApplicationIdentity.canonical("executable:" + tool + "2.1.332")
+        XCTAssertEqual(plain, ApplicationIdentity.canonical("bundle:" + tool + "bundles/2.1.358@abc/claude.app"), "Both layouts stay one tool")
+        XCTAssertEqual(ApplicationIdentity.canonical(plain), plain)
+    }
 }
