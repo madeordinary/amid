@@ -94,6 +94,8 @@ public actor HistoryStore {
     }
     private struct EntityRecord { var id: String; var name: String; var latest: Date }
     private var catalog: [String:Bucket] = [:]
+    /// Rows in every cataloged generation; `setCatalog` and `resetDirectory` are the only places the catalog changes.
+    private var catalogRows = 0
     private var tokens: [String:Int] = [:]
     private var entityRecords: [Int:EntityRecord] = [:]
     private var nextToken = 0
@@ -152,7 +154,7 @@ public actor HistoryStore {
         memoryObserver?(.loadReturned, aggregateCount, 0)
     }
     private var aggregateCount: Int {
-        catalog.reduce(0) { $0 + ($1.key == workingName ? 0 : $1.value.count) } + aggregates.count
+        catalogRows - (workingName.flatMap { catalog[$0]?.count } ?? 0) + aggregates.count
     }
     private func loadWithinPool() {
         // Only a manifest that is confirmed absent means a new store; any other lookup failure (say, no search permission)
@@ -377,11 +379,12 @@ public actor HistoryStore {
     /// are released: restaging a generation with the same entities is not a membership change.
     private func setCatalog(_ logical: String, _ entry: Bucket?) {
         let old = catalog[logical]
+        catalogRows += (entry?.count ?? 0) - (old?.count ?? 0)
         if let entry { for token in entry.members { retainMember(token) }; catalog[logical] = entry } else { catalog.removeValue(forKey:logical) }
         if let old { for token in old.members { releaseMember(token) }; if old.path != entry?.path { superseded.insert(old.path); if old.path == rolledHour?.path { rolledHour = nil } } }
     }
     private func resetDirectory() {
-        catalog.removeAll(); tokens.removeAll(); entityRecords.removeAll(); memberRefs.removeAll(); workingMembers.removeAll(); entityListCache = nil
+        catalog.removeAll(); catalogRows = 0; tokens.removeAll(); entityRecords.removeAll(); memberRefs.removeAll(); workingMembers.removeAll(); entityListCache = nil
         superseded.removeAll(); directoryScanDue = true; rolledHour = nil
     }
     private static func memberText(_ members: [Int]) -> String { members.map { String($0) }.joined(separator:",") }

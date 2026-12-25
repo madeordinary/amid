@@ -127,6 +127,52 @@ final class IncrementalCollectionTests: XCTestCase {
         child.send("quit")
     }
 
+    func testAProcessThatHasNotRunKeepsItsMetadataUntilTheIdleRefresh() async throws {
+        let start = try directory(marker: false), moved = try directory(marker: true)
+        let child = try launch(in: start)
+        // Every sample is due for a refresh, so only the unused CPU keeps the first reading.
+        let patient = Sampler(mode: .incremental(metadataRefresh: 0, youngProcessAge: 0, markerRefresh: 0, idleRefresh: 3600))
+        let eager = Sampler(mode: .incremental(metadataRefresh: 0, youngProcessAge: 0, markerRefresh: 0, idleRefresh: 0))
+        try await Task.sleep(for: .milliseconds(200))
+        _ = try await observed(child, by: patient); _ = try await observed(child, by: eager)
+        let renamed = start.deletingLastPathComponent().appendingPathComponent(start.lastPathComponent + "-renamed")
+        try FileManager.default.moveItem(at: start, to: renamed)
+        addTeardownBlock { try? FileManager.default.removeItem(at: renamed) }
+        let kept = try await observed(child, by: patient), reread = try await observed(child, by: eager)
+        XCTAssertEqual(kept.workingDirectory.map { URL(fileURLWithPath: $0).lastPathComponent }, start.lastPathComponent)
+        XCTAssertEqual(reread.workingDirectory.map { URL(fileURLWithPath: $0).lastPathComponent }, renamed.lastPathComponent)
+        // Running at all, here to change folder and open a port, brings the next reading up to date.
+        child.send("chdir \(moved.path)"); _ = try child.line()
+        child.send("listen"); let port = try XCTUnwrap(try child.line()["port"] as? Int)
+        let ran = try await observed(child, by: patient)
+        XCTAssertEqual(canonical(ran.projectPath), moved.path)
+        XCTAssertTrue(ran.endpoints.contains { Int($0.port) == port })
+        child.send("quit")
+    }
+
+    func testCachedReadingsAgreeWithFullReads() async throws {
+        let child = try launch(in: try directory(marker: true))
+        let incremental = Sampler(mode: .incremental(metadataRefresh: 3600, youngProcessAge: 0, markerRefresh: 3600)), full = Sampler()
+        for _ in 0..<3 { _ = await incremental.sample(); _ = await full.sample() }
+        let cached = await incremental.sample(), fresh = await full.sample()
+        XCTAssertEqual(cached.availability, .available)
+        let byIdentity = Dictionary(uniqueKeysWithValues: fresh.processes.map { ($0.identity, $0) })
+        let shared = cached.processes.filter { byIdentity[$0.identity] != nil }
+        XCTAssertGreaterThan(shared.count, cached.processes.count * 8 / 10)
+        for process in shared {
+            let other = try XCTUnwrap(byIdentity[process.identity])
+            XCTAssertEqual(process.parentPID, other.parentPID); XCTAssertEqual(process.executable, other.executable)
+            XCTAssertEqual(process.name, other.name); XCTAssertEqual(process.applicationID, other.applicationID)
+            XCTAssertEqual(process.memoryMethod, other.memoryMethod); XCTAssertNotNil(process.cpuPercent)
+        }
+        // Processes of other users are counted, never listed, in both modes.
+        XCTAssertTrue(cached.processes.allSatisfy { $0.identity.uid == geteuid() })
+        XCTAssertGreaterThan(cached.inaccessibleCount, 0)
+        let mine = try XCTUnwrap(cached.processes.first { $0.identity.pid == child.process.processIdentifier })
+        XCTAssertEqual(mine.parentPID, ProcessInfo.processInfo.processIdentifier)
+        child.send("quit")
+    }
+
     func testRefreshStaggerStaysBelowOneInterval() {
         for pid: Int32 in [1, 996, 997, 1993, 65535, Int32.max] {
             let offset = Sampler.refreshStagger(pid: pid, interval: 30)

@@ -8,7 +8,7 @@ final class ProfiledSamplerTests: XCTestCase, @unchecked Sendable {
         XCTAssertFalse(initialized)
         let result = await sampler.profiledSample(cadence: 7, projectBoundaries: [])
         if result.snapshot.availability == .available {
-            XCTAssertEqual(result.breakdown.coarse.count, 7)
+            XCTAssertEqual(Set(result.breakdown.coarse.keys), ["enumeration", "processLoop", "systemCounters", "volumes", "interfaces", "power"])
         } else {
             XCTAssertEqual(Set(result.breakdown.coarse.keys), ["enumeration"])
             XCTAssertTrue(result.snapshot.processes.isEmpty)

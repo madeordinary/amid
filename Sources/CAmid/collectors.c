@@ -30,6 +30,32 @@ static int amid_cpu_nanoseconds(uint64_t user,uint64_t system,uint64_t *out) {
 }
 int amid_boot(char *out,int capacity) { size_t n=capacity; return sysctlbyname("kern.bootsessionuuid",out,&n,NULL,0); }
 int amid_pids(int32_t *pids,int capacity) { int n=proc_listallpids(pids,capacity*sizeof(int32_t)); return n; }
+size_t amid_table_row(void) { return sizeof(struct kinfo_proc); }
+int amid_table(void *scratch,size_t size,AmidRow *rows,int capacity) {
+ int mib[3]={CTL_KERN,KERN_PROC,KERN_PROC_ALL}; size_t used=size; const struct kinfo_proc *list=scratch;
+ // Too small a buffer fails with ENOMEM; it never silently drops processes.
+ if(sysctl(mib,3,scratch,&used,NULL,0)!=0) return errno==ENOMEM?-2:-1;
+ if(used==0||used>size||used%sizeof(*list)!=0) return -1;
+ if(used/sizeof(*list)>(size_t)capacity) return -2;
+ int count=(int)(used/sizeof(*list));
+ for(int i=0;i<count;i++) {
+  const struct kinfo_proc *k=&list[i]; AmidRow *r=&rows[i]; char comm[17]={0};
+  r->pid=k->kp_proc.p_pid; r->parent=k->kp_eproc.e_ppid; r->uid=k->kp_eproc.e_ucred.cr_uid;
+  r->seconds=(uint64_t)k->kp_proc.p_starttime.tv_sec; r->micros=(uint64_t)k->kp_proc.p_starttime.tv_usec;
+  strlcpy(comm,k->kp_proc.p_comm,sizeof(comm)); memcpy(&r->comm_hi,comm,8); memcpy(&r->comm_lo,comm+8,8);
+ }
+ return count;
+}
+int amid_usage(int32_t pid,uint32_t caller,uint64_t expected_abstime,AmidUsage *out) {
+ // An unprivileged rusage read succeeds only for processes of the caller's own UID, so a success proves the UID; the Mach
+ // start proves it is the process verified earlier, not a replacement at this pid. As root neither holds.
+ struct rusage_info_v2 r;
+ if(caller==0||expected_abstime==0||proc_pid_rusage(pid,RUSAGE_INFO_V2,(rusage_info_t *)&r)!=0||r.ri_proc_start_abstime!=expected_abstime) return 0;
+ if(!amid_cpu_nanoseconds(r.ri_user_time,r.ri_system_time,&out->cpu)) return 0;
+ out->memory=r.ri_phys_footprint;
+ memcpy(&out->image_hi,r.ri_uuid,8); memcpy(&out->image_lo,r.ri_uuid+8,8);
+ return 1;
+}
 int amid_identity_matches(int32_t pid,uint32_t uid,uint64_t seconds,uint64_t micros) {
  struct proc_bsdinfo b;
  return proc_pidinfo(pid,PROC_PIDTBSDINFO,0,&b,sizeof(b))==sizeof(b)&&b.pbi_uid==uid&&b.pbi_start_tvsec==seconds&&b.pbi_start_tvusec==micros;
@@ -52,23 +78,14 @@ int amid_process(int32_t pid,AmidProcess *out) {
  return 1;
 }
 // Counters only: identity, parent, name, CPU and memory; no path, working directory or sockets.
-int amid_counters(int32_t pid,AmidCounters *out) { return amid_counters_expect(pid,0,0,0,0,out); }
-int amid_counters_expect(int32_t pid,uint32_t expected_uid,uint64_t expected_seconds,uint64_t expected_micros,uint64_t expected_abstime,AmidCounters *out) {
+int amid_counters(int32_t pid,AmidCounters *out) {
  memset(out,0,sizeof(*out)); struct proc_bsdinfo b;
  if(proc_pidinfo(pid,PROC_PIDTBSDINFO,0,&b,sizeof(b))!=sizeof(b)) return errno==EPERM||errno==EACCES?2:3;
  out->pid=pid; out->parent=b.pbi_ppid; out->uid=b.pbi_uid; out->seconds=b.pbi_start_tvsec; out->micros=b.pbi_start_tvusec;
  strlcpy(out->name,b.pbi_name[0]?b.pbi_name:b.pbi_comm,sizeof(out->name));
- struct rusage_info_v2 r; int rusage_read=0;
- if(proc_pid_rusage(pid,RUSAGE_INFO_V2,(rusage_info_t *)&r)==0) { rusage_read=1; out->start_abstime=r.ri_proc_start_abstime; memcpy(&out->image_hi,r.ri_uuid,8); memcpy(&out->image_lo,r.ri_uuid+8,8); out->cpu_known=amid_cpu_nanoseconds(r.ri_user_time,r.ri_system_time,&out->cpu); out->memory=r.ri_phys_footprint; out->memory_method=1; }
+ struct rusage_info_v2 r;
+ if(proc_pid_rusage(pid,RUSAGE_INFO_V2,(rusage_info_t *)&r)==0) { out->start_abstime=r.ri_proc_start_abstime; memcpy(&out->image_hi,r.ri_uuid,8); memcpy(&out->image_lo,r.ri_uuid+8,8); out->cpu_known=amid_cpu_nanoseconds(r.ri_user_time,r.ri_system_time,&out->cpu); out->memory=r.ri_phys_footprint; out->memory_method=1; }
  else { struct proc_taskinfo t; if(proc_pidinfo(pid,PROC_PIDTASKINFO,0,&t,sizeof(t))==sizeof(t)) { out->cpu_known=amid_cpu_nanoseconds(t.pti_total_user,t.pti_total_system,&out->cpu); out->memory=t.pti_resident_size; out->memory_method=2; } }
- // A replacement process at this pid would report its own, later start in rusage, so matching both the BSD start time and
- // the verified Mach start proves the counters came from the same process. Otherwise re-read identity as before.
- // A UID change keeps both start times, so the UID must also be the verified one; otherwise re-read as before.
- // The verified UID must be the caller's own non-root effective UID: an unprivileged proc_pid_rusage succeeds only for
- // processes of that UID, so the successful rusage read itself proves the UID had not changed away before it. As root,
- // or for another user's process, the closing re-read runs as before.
- uid_t caller=geteuid();
- if(rusage_read&&caller!=0&&expected_uid==(uint32_t)caller&&expected_abstime!=0&&r.ri_proc_start_abstime==expected_abstime&&b.pbi_start_tvsec==expected_seconds&&b.pbi_start_tvusec==expected_micros&&b.pbi_uid==expected_uid) return 1;
  // Reject counters collected across PID reuse or exit.
  struct proc_bsdinfo check;
  if(proc_pidinfo(pid,PROC_PIDTBSDINFO,0,&check,sizeof(check))!=sizeof(check)||check.pbi_start_tvsec!=b.pbi_start_tvsec||check.pbi_start_tvusec!=b.pbi_start_tvusec||check.pbi_uid!=b.pbi_uid) return 3;

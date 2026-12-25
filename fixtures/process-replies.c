@@ -2,6 +2,7 @@
 #include <libproc.h>
 #include <sys/proc_info.h>
 #include <sys/resource.h>
+#include <sys/sysctl.h>
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
@@ -11,8 +12,18 @@
 /* Each BSD-info call returns the next scripted start time, so a test can replace the process between calls. */
 static uint64_t bsd_seconds[4], bsd_micros[4]; static uint32_t bsd_uid[4]; static int bsd_calls, bsd_script;
 static uint64_t rusage_abstime; static int rusage_fail, rusage_calls, path_calls, vnode_calls;
-static uint8_t rusage_uuid[16]; static uid_t mock_euid=501;
-static uid_t mock_geteuid(void) { return mock_euid; }
+static uint8_t rusage_uuid[16];
+static int table_rows, table_error; static size_t table_extra;
+static int mock_sysctl(int *mib, u_int depth, void *buffer, size_t *size, void *next, size_t next_size) {
+ (void)next; (void)next_size; assert(depth==3&&mib[0]==CTL_KERN&&mib[1]==KERN_PROC&&mib[2]==KERN_PROC_ALL);
+ if(table_error) { errno=table_error; return -1; }
+ struct kinfo_proc *rows=buffer; assert(*size>=(size_t)table_rows*sizeof(*rows)+table_extra);
+ for(int i=0;i<table_rows;i++) {
+  memset(&rows[i],0,sizeof(rows[i])); rows[i].kp_proc.p_pid=100+i; rows[i].kp_eproc.e_ppid=1; rows[i].kp_eproc.e_ucred.cr_uid=501;
+  rows[i].kp_proc.p_starttime.tv_sec=1000+i; rows[i].kp_proc.p_starttime.tv_usec=7; strcpy(rows[i].kp_proc.p_comm,"sixteen-letters!");
+ }
+ *size=(size_t)table_rows*sizeof(*rows)+table_extra; return 0;
+}
 static int mock_pidinfo(int pid, int flavor, uint64_t arg, void *buffer, int size) {
  (void)pid; (void)arg;
  if(flavor==PROC_PIDTBSDINFO) {
@@ -35,50 +46,51 @@ static int mock_pidpath(int pid, void *buffer, uint32_t size) { (void)pid; path_
 #define proc_pidinfo mock_pidinfo
 #define proc_pid_rusage mock_rusage
 #define proc_pidpath mock_pidpath
-#define geteuid mock_geteuid
+#define sysctl mock_sysctl
 #include "../Sources/CAmid/collectors.c"
 
 static int failures, cases;
 static void script(int n, uint64_t s0, uint64_t s1, uint32_t uid1) {
- bsd_calls=rusage_calls=path_calls=vnode_calls=0; rusage_fail=0; bsd_script=n; mock_euid=501; memset(rusage_uuid,0,16);
+ bsd_calls=rusage_calls=path_calls=vnode_calls=0; rusage_fail=0; bsd_script=n; memset(rusage_uuid,0,16);
  bsd_seconds[0]=s0; bsd_micros[0]=7; bsd_uid[0]=501; bsd_seconds[1]=s1; bsd_micros[1]=7; bsd_uid[1]=uid1;
 }
 static void expect(const char *name, int condition) { cases++; if(!condition) { fprintf(stderr,"FAIL %s\n",name); failures++; } }
 int main(void) {
  AmidCounters c;
+ /* The full read brackets the counters with two identity reads. */
  script(2,100,100,501); rusage_abstime=9000;
- expect("matching start, UID and Mach start skip the identity re-read",amid_counters_expect(42,501,100,7,9000,&c)==1&&bsd_calls==1&&c.start_abstime==9000);
- script(2,100,100,0); bsd_uid[0]=0; rusage_abstime=9000;
- expect("a changed UID with unchanged start times is re-read",amid_counters_expect(42,501,100,7,9000,&c)==1&&bsd_calls==2&&c.uid==0);
+ expect("amid_counters re-reads identity",amid_counters(42,&c)==1&&bsd_calls==2&&c.start_abstime==9000);
  script(2,100,100,0); rusage_abstime=9000;
- /* Both start times prove the same process; its counters carry the UID observed at the identity read. On a real host an
-    unprivileged rusage read of a process whose UID had already changed away from the caller's fails with EPERM instead. */
- expect("a UID change after the identity read keeps the same process and the read UID",amid_counters_expect(42,501,100,7,9000,&c)==1&&bsd_calls==1&&c.uid==501);
- script(2,100,100,0); rusage_abstime=9000;
- expect("the full read still rejects a UID change between its reads",amid_counters(42,&c)==3&&bsd_calls==2);
+ expect("a UID change between its reads is rejected",amid_counters(42,&c)==3&&bsd_calls==2);
  script(2,100,200,501); rusage_abstime=9999;
- expect("a replacement between reads reports its own Mach start and is rejected",amid_counters_expect(42,501,100,7,9000,&c)==3&&bsd_calls==2);
- script(2,150,150,501); rusage_abstime=9000;
- expect("a new start time at this pid is re-read as before",amid_counters_expect(42,501,100,7,9000,&c)==1&&bsd_calls==2&&c.seconds==150);
- script(2,100,100,501); rusage_abstime=9000;
- expect("no expectation always re-reads identity",amid_counters_expect(42,0,0,0,0,&c)==1&&bsd_calls==2);
- script(2,100,100,501); rusage_abstime=9000;
- expect("amid_counters keeps the full re-read",amid_counters(42,&c)==1&&bsd_calls==2&&c.start_abstime==9000);
- script(2,100,100,501); rusage_fail=1;
- expect("without rusage there is no Mach start; identity is re-read",amid_counters_expect(42,501,100,7,9000,&c)==1&&bsd_calls==2&&c.start_abstime==0);
- script(2,100,300,501); rusage_abstime=9000; bsd_micros[0]=8;
- expect("a different start microsecond is not the expected process",amid_counters_expect(42,501,100,7,9000,&c)==3&&bsd_calls==2);
- script(2,100,100,0); bsd_uid[0]=0; rusage_abstime=9000; mock_euid=0;
- expect("as root the fast path is never taken, even for a root process",amid_counters_expect(42,0,100,7,9000,&c)==1&&bsd_calls==2);
- script(2,100,100,501); bsd_uid[0]=0; rusage_abstime=9000; mock_euid=0;
- expect("as root a UID change between reads is rejected",amid_counters_expect(42,0,100,7,9000,&c)==3&&bsd_calls==2);
- script(2,100,100,501); rusage_abstime=9000; mock_euid=502;
- expect("another user's verified process is re-read",amid_counters_expect(42,501,100,7,9000,&c)==1&&bsd_calls==2);
+ expect("a replacement between its reads is rejected",amid_counters(42,&c)==3&&bsd_calls==2);
  script(2,100,100,501); rusage_abstime=9000; for(int i=0;i<16;i++) rusage_uuid[i]=(uint8_t)(i+1);
- { uint64_t hi,lo; memcpy(&hi,rusage_uuid,8); memcpy(&lo,rusage_uuid+8,8);
-   expect("the executable image UUID is copied from rusage",amid_counters_expect(42,501,100,7,9000,&c)==1&&c.image_hi==hi&&c.image_lo==lo&&hi!=0); }
+ uint64_t hi,lo; memcpy(&hi,rusage_uuid,8); memcpy(&lo,rusage_uuid+8,8);
+ expect("the executable image UUID is copied from rusage",amid_counters(42,&c)==1&&c.image_hi==hi&&c.image_lo==lo&&hi!=0);
  script(2,100,100,501); rusage_fail=1;
- expect("without rusage the image UUID is unknown",amid_counters_expect(42,501,100,7,9000,&c)==1&&c.image_hi==0&&c.image_lo==0);
+ expect("without rusage the Mach start and image UUID are unknown",amid_counters(42,&c)==1&&c.start_abstime==0&&c.image_hi==0&&c.image_lo==0);
+ /* The single read is trusted only when it proves the process is the one verified before. */
+ AmidUsage u;
+ script(1,100,100,501); rusage_abstime=9000; memcpy(rusage_uuid,&hi,8); memcpy(rusage_uuid+8,&lo,8);
+ expect("the recorded Mach start is accepted with one read",amid_usage(42,501,9000,&u)==1&&rusage_calls==1&&bsd_calls==0&&u.memory==4096&&u.image_hi==hi&&u.image_lo==lo);
+ script(1,100,100,501); rusage_abstime=9999;
+ expect("a replacement at this pid reports its own Mach start and is refused",amid_usage(42,501,9000,&u)==0);
+ script(1,100,100,501); rusage_abstime=9000; rusage_fail=1;
+ expect("a process whose UID changed away fails the unprivileged read and is refused",amid_usage(42,501,9000,&u)==0);
+ script(1,100,100,501); rusage_abstime=0;
+ expect("an unknown Mach start proves nothing",amid_usage(42,501,0,&u)==0&&rusage_calls==0);
+ script(1,100,100,501); rusage_abstime=9000;
+ expect("as root the single read is never trusted",amid_usage(42,0,9000,&u)==0&&rusage_calls==0);
+ /* The process list. */
+ static struct kinfo_proc scratch[4]; AmidRow rows[4];
+ table_rows=2; table_error=0;
+ int n=amid_table(scratch,sizeof(scratch),rows,4); char comm[17]={0}; memcpy(comm,&rows[1].comm_hi,8); memcpy(comm+8,&rows[1].comm_lo,8);
+ expect("every row's identity, parent and short name are copied",n==2&&rows[0].pid==100&&rows[1].pid==101&&rows[1].parent==1&&rows[1].uid==501&&rows[1].seconds==1001&&rows[1].micros==7&&strcmp(comm,"sixteen-letters!")==0);
+ table_error=ENOMEM; expect("a full buffer asks for a larger one",amid_table(scratch,sizeof(scratch),rows,4)==-2);
+ table_error=0; expect("too few rows asks for a larger buffer",amid_table(scratch,sizeof(scratch),rows,1)==-2);
+ table_error=EPERM; expect("another failure is unavailable",amid_table(scratch,sizeof(scratch),rows,4)==-1);
+ table_error=0; table_rows=0; expect("an empty list is unavailable, not zero processes",amid_table(scratch,sizeof(scratch),rows,4)==-1);
+ table_rows=1; table_extra=5; expect("a partial row is refused",amid_table(scratch,sizeof(scratch),rows,4)==-1); table_extra=0;
  AmidProcess p; memset(&p,0,sizeof(p));
  script(1,100,100,501);
  expect("metadata for the same identity is accepted",amid_metadata(42,501,100,7,&p)==1&&path_calls==1&&vnode_calls==1&&strcmp(p.executable,"/bin/fixture")==0&&p.cwd_status==1&&rusage_calls==0);

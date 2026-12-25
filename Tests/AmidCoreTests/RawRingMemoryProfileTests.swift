@@ -48,7 +48,7 @@ final class RawRingMemoryProfileTests: XCTestCase, @unchecked Sendable {
         let base = Date()
         await store.updateSettings(.init(retention: .off), now: base)
         var checkpoints = [ownMemory(samples: 0)]
-        var storage = ProcessStringStorage()
+        var earlier: [ProcessSample] = []
         let measurement = PerformanceMeasurement()
         for sampleIndex in 0...180 {
             var processes: [ProcessSample] = []
@@ -72,7 +72,7 @@ final class RawRingMemoryProfileTests: XCTestCase, @unchecked Sendable {
                 XCTAssertEqual(value.cpuPercent, current.cpuPercent); XCTAssertEqual(value.memoryBytes, current.memoryBytes)
                 processes.append(value)
             }
-            if mode == "sharing" { storage.reuseStorage(in: &processes) }
+            if mode == "sharing" { for index in earlier.indices { processes[index].shareDetails(with: earlier[index]) }; earlier = processes }
             XCTAssertEqual(processes.count, 600)
             XCTAssertEqual(processes[0].executable, "/Applications/Owned Synthetic Application \(sampleIndex / 45).app/Contents/MacOS/Owned Synthetic Runtime")
             if sampleIndex % 30 == 0 { XCTAssertNil(processes[1].workingDirectory) }
@@ -83,8 +83,7 @@ final class RawRingMemoryProfileTests: XCTestCase, @unchecked Sendable {
         let retainedCount = await store.state().recentSnapshots.count
         XCTAssertEqual(retainedCount, 181)
         let report = measurement.report(notes: ["Synthetic fixture memory experiment, not a GUI performance budget measurement."])
-        storage.reset()
-        XCTAssertEqual(storage.retainedIdentityCount, 0)
+        earlier.removeAll()
         await store.clearMemory()
         let clearedCount = await store.state().recentSnapshots.count
         XCTAssertEqual(clearedCount, 0)
@@ -99,7 +98,7 @@ final class RawRingMemoryProfileTests: XCTestCase, @unchecked Sendable {
             notes: [
                 "Release test; each mode must run in a fresh subprocess. 181 logical five-second samples preserve a full15-minute ring. No actual15-minute wait, host process sampling, UI, network, stack or heap dump.",
                 "600fixtures with long UTF8 strings rebuilt every sample;10%haveoneIPv6endpoint. Boot/runtime/reason constants share as production literals. Off retention isolates raw memory; only choice is encrypted with ephemeral key.",
-                "Sharing mode uses the production ProcessStringStorage helper: exact UTF8-equal reuse of prior string storage for the same full process identity. Every current value is independently recreated and compared; executable/CWD changes and missing CWD remain fresh. Endpoint arrays are not shared.",
+                "Sharing mode uses the production ProcessSample.shareDetails: an earlier sample's details are reused only when every field is byte-identical. Every current value is independently recreated and compared; executable/CWD changes and missing CWD remain fresh.",
                 "Current RSS/footprint use public Mach task_info on self with returned-field-size checks (older captured profiles lacked these checks); lifetime peak RSS uses getrusage. Memory after clear need not return to baseline because allocator/framework caches can retain freed pages. This fixture cannot prove the size of real process metadata or GUI savings.",
                 "Actual runner exit must be recorded separately. This profile measures the helper with synthetic metadata, not live sampler or GUI savings."
             ])

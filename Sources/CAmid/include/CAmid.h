@@ -1,6 +1,7 @@
 #ifndef CAMID_H
 #define CAMID_H
 #include <stdint.h>
+#include <stddef.h>
 #define AMID_PATH 4096
 typedef struct { int32_t pid,parent; uint32_t uid; uint64_t seconds,micros,cpu,memory; int cpu_known,memory_method,cwd_status; char executable[AMID_PATH],name[256],cwd[AMID_PATH]; } AmidProcess;
 typedef struct { uint16_t port; int family; char address[64]; } AmidPort;
@@ -12,13 +13,19 @@ typedef struct { int32_t pid,parent; uint32_t uid; uint64_t seconds,micros,cpu,m
 // valid only when app_memory_known (the reply reached internal_page_count).
 typedef struct { uint64_t user,system,idle,nice,active,inactive,wired,compressed,free,swap,internal_bytes,purgeable,external; int cpu_known,memory_known,swap_known,pressure,app_memory_known; } AmidSystem;
 typedef struct { char name[64]; uint64_t received,sent; } AmidInterface;
+// One row of the kernel's process list. comm_hi/comm_lo: the short name (p_comm, set at exec), zero-padded.
+typedef struct { int32_t pid,parent; uint32_t uid; uint64_t seconds,micros,comm_hi,comm_lo; } AmidRow;
+typedef struct { uint64_t cpu,memory,image_hi,image_lo; } AmidUsage;
 int amid_pids(int32_t *pids,int capacity);
+// Identity of every process of every user, from one call. `scratch` holds the kernel's rows. Returns the row count,
+// -2 when either buffer is too small, or -1 when unavailable.
+int amid_table(void *scratch,size_t size,AmidRow *rows,int capacity);
+size_t amid_table_row(void);
+// Counters of a process whose Mach start was recorded by an earlier verified read, from one rusage read. Returns 1 only when
+// the same process is still there; otherwise read it in full. Only for the caller's own, non-root effective UID.
+int amid_usage(int32_t pid,uint32_t caller,uint64_t expected_abstime,AmidUsage *out);
 int amid_process(int32_t pid,AmidProcess *out);
 int amid_counters(int32_t pid,AmidCounters *out);
-// As amid_counters, but skips the closing identity re-read when this pid's start time and UID equal the expected ones and
-// rusage reports the expected start_abstime (all recorded from an earlier fully verified, accepted read of the same process).
-// Only for the caller's own, non-root effective UID: unprivileged rusage reads succeed only for that UID.
-int amid_counters_expect(int32_t pid,uint32_t expected_uid,uint64_t expected_seconds,uint64_t expected_micros,uint64_t expected_abstime,AmidCounters *out);
 // Executable path and working directory for an identity already read by amid_counters; rejects a changed identity.
 int amid_metadata(int32_t pid,uint32_t uid,uint64_t seconds,uint64_t micros,AmidProcess *out);
 int amid_identity_matches(int32_t pid,uint32_t uid,uint64_t seconds,uint64_t micros);

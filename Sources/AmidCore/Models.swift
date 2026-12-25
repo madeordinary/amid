@@ -26,6 +26,8 @@ public struct ProcessIdentity: Hashable, Codable, Sendable, Identifiable {
         self.bootID = bootID; self.pid = pid; self.uid = uid
         self.startSeconds = startSeconds; self.startMicroseconds = startMicroseconds
     }
+    /// The boot ID is the same for every process a run observes, so hashing its 36 characters each time adds nothing.
+    public func hash(into hasher: inout Hasher) { hasher.combine(pid); hasher.combine(uid); hasher.combine(startSeconds); hasher.combine(startMicroseconds) }
 }
 
 public struct Endpoint: Hashable, Codable, Sendable, Identifiable {
@@ -40,22 +42,55 @@ public struct Endpoint: Hashable, Codable, Sendable, Identifiable {
 }
 
 public struct ProcessSample: Codable, Sendable, Identifiable {
-    public var identity: ProcessIdentity
+    /// Everything about a process that rarely changes. Successive samples of a process share one copy, so keeping, grouping
+    /// and publishing hundreds of them every few seconds copies one reference each instead of a dozen strings.
+    private struct Details: Codable, Sendable {
+        var identity: ProcessIdentity
+        var executable: String
+        var name: String
+        var runtime: String?
+        var workingDirectory: String?
+        var projectPath: String?
+        var applicationID: String
+        var applicationName: String
+        var groupingReason: String
+        var endpoints: [Endpoint]
+        var portAvailability: Availability
+        var observedSince: Date
+        /// Byte for byte, not Swift's canonical string equality: a changed name must never keep its old spelling.
+        func isIdentical(to other: Details) -> Bool {
+            func same(_ a: String?, _ b: String?) -> Bool { if let a, let b { sameBytes(a, b) } else { a == nil && b == nil } }
+            return identity == other.identity && observedSince == other.observedSince && portAvailability == other.portAvailability
+                && sameBytes(executable, other.executable) && sameBytes(name, other.name) && same(runtime, other.runtime)
+                && same(workingDirectory, other.workingDirectory) && same(projectPath, other.projectPath)
+                && sameBytes(applicationID, other.applicationID) && sameBytes(applicationName, other.applicationName)
+                && sameBytes(groupingReason, other.groupingReason) && endpoints == other.endpoints
+        }
+    }
+    private final class Shared: Sendable { let details: Details; init(_ details: Details) { self.details = details } }
+    private var shared: Shared
     public var parentPID: Int32
-    public var executable: String
-    public var name: String
-    public var runtime: String?
     public var cpuPercent: Double?
     public var memoryBytes: UInt64?
     public var memoryMethod: MemoryMethod
-    public var workingDirectory: String?
-    public var projectPath: String?
-    public var applicationID: String
-    public var applicationName: String
-    public var groupingReason: String
-    public var endpoints: [Endpoint]
-    public var portAvailability: Availability
-    public var observedSince: Date
+    public var identity: ProcessIdentity { get { shared.details.identity } set { change { $0.identity = newValue } } }
+    public var executable: String { get { shared.details.executable } set { change { $0.executable = newValue } } }
+    public var name: String { get { shared.details.name } set { change { $0.name = newValue } } }
+    public var runtime: String? { get { shared.details.runtime } set { change { $0.runtime = newValue } } }
+    public var workingDirectory: String? { get { shared.details.workingDirectory } set { change { $0.workingDirectory = newValue } } }
+    public var projectPath: String? { get { shared.details.projectPath } set { change { $0.projectPath = newValue } } }
+    public var applicationID: String { get { shared.details.applicationID } set { change { $0.applicationID = newValue } } }
+    public var applicationName: String { get { shared.details.applicationName } set { change { $0.applicationName = newValue } } }
+    public var groupingReason: String { get { shared.details.groupingReason } set { change { $0.groupingReason = newValue } } }
+    public var endpoints: [Endpoint] { get { shared.details.endpoints } set { change { $0.endpoints = newValue } } }
+    public var portAvailability: Availability { get { shared.details.portAvailability } set { change { $0.portAvailability = newValue } } }
+    public var observedSince: Date { get { shared.details.observedSince } set { change { $0.observedSince = newValue } } }
+    private mutating func change(_ edit: (inout Details) -> Void) { var details = shared.details; edit(&details); shared = Shared(details) }
+    /// Shares the earlier sample's copy when nothing in it has changed.
+    mutating func shareDetails(with earlier: ProcessSample) {
+        if shared !== earlier.shared, shared.details.isIdentical(to: earlier.shared.details) { shared = earlier.shared }
+    }
+    func sharesDetails(with other: ProcessSample) -> Bool { shared === other.shared }
     public var id: String { identity.id }
     public init(identity: ProcessIdentity, parentPID: Int32 = 0, executable: String, name: String,
                 runtime: String? = nil, cpuPercent: Double? = nil, memoryBytes: UInt64? = nil,
@@ -63,11 +98,24 @@ public struct ProcessSample: Codable, Sendable, Identifiable {
                 projectPath: String? = nil, applicationID: String, applicationName: String,
                 groupingReason: String, endpoints: [Endpoint] = [], portAvailability: Availability = .unavailable,
                 observedSince: Date = Date()) {
-        self.identity = identity; self.parentPID = parentPID; self.executable = executable; self.name = name
-        self.runtime = runtime; self.cpuPercent = cpuPercent; self.memoryBytes = memoryBytes
-        self.memoryMethod = memoryMethod; self.workingDirectory = workingDirectory; self.projectPath = projectPath
-        self.applicationID = applicationID; self.applicationName = applicationName; self.groupingReason = groupingReason
-        self.endpoints = endpoints; self.portAvailability = portAvailability; self.observedSince = observedSince
+        shared = Shared(Details(identity: identity, executable: executable, name: name, runtime: runtime, workingDirectory: workingDirectory,
+                                projectPath: projectPath, applicationID: applicationID, applicationName: applicationName, groupingReason: groupingReason,
+                                endpoints: endpoints, portAvailability: portAvailability, observedSince: observedSince))
+        self.parentPID = parentPID; self.cpuPercent = cpuPercent; self.memoryBytes = memoryBytes; self.memoryMethod = memoryMethod
+    }
+    /// One flat object, as before the details were shared.
+    private enum Keys: String, CodingKey { case parentPID, cpuPercent, memoryBytes, memoryMethod }
+    public func encode(to encoder: any Encoder) throws {
+        try shared.details.encode(to: encoder)
+        var container = encoder.container(keyedBy: Keys.self)
+        try container.encode(parentPID, forKey: .parentPID); try container.encodeIfPresent(cpuPercent, forKey: .cpuPercent)
+        try container.encodeIfPresent(memoryBytes, forKey: .memoryBytes); try container.encode(memoryMethod, forKey: .memoryMethod)
+    }
+    public init(from decoder: any Decoder) throws {
+        shared = Shared(try Details(from: decoder))
+        let container = try decoder.container(keyedBy: Keys.self)
+        parentPID = try container.decode(Int32.self, forKey: .parentPID); cpuPercent = try container.decodeIfPresent(Double.self, forKey: .cpuPercent)
+        memoryBytes = try container.decodeIfPresent(UInt64.self, forKey: .memoryBytes); memoryMethod = try container.decode(MemoryMethod.self, forKey: .memoryMethod)
     }
 }
 
@@ -205,9 +253,12 @@ public struct ResourceGroup: Identifiable, Sendable {
         groups.map { (group: $0, memory: $0.memoryBytes ?? 0) }
             .sorted { $0.memory > $1.memory }.map(\.group)
     }
+    /// Repeats are possible only in imported or hand-made snapshots, so the usual case returns the array it was given.
     private static func unique(_ processes: [ProcessSample]) -> [ProcessSample] {
-        var ids = Set<ProcessIdentity>()
-        return processes.filter { ids.insert($0.identity).inserted }
+        var ids = Set<Int32>(minimumCapacity: processes.count)
+        if processes.allSatisfy({ ids.insert($0.identity.pid).inserted }) { return processes }
+        var identities = Set<ProcessIdentity>()
+        return processes.filter { identities.insert($0.identity).inserted }
     }
 }
 
