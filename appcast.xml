@@ -4,6 +4,16 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
   <channel>
     <title>Amid</title>
     <item>
+      <title>Amid 0.1.0 (build 7)</title>
+      <pubDate>Fri, 25 Dec 2026 22:39:10 +0000</pubDate>
+      <sparkle:version>7</sparkle:version>
+      <sparkle:shortVersionString>0.1.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <sparkle:channel>preview</sparkle:channel>
+      <description sparkle:descriptionFormat="plain-text">Development preview. See every running coding agent on its own row, with its project, CPU, memory, ports and everything it started, and what an ended agent left running. Keep your Mac awake for 1, 4 or 8 hours, or until 7 AM. The CPU of short builds and tests now counts toward whatever started them, and Amid itself uses less. Agents is now Command-2, so the screens after it each move up by one number. From build 5 or earlier: if you excluded a tool that keeps one folder per version, such as Claude Code or Node, this update also deletes saved project totals and Other quiet processes, because one app can't be taken out of them. Requires an Apple silicon Mac with macOS 15 or later.</description>
+      <enclosure url="https://github.com/madeordinary/amid/releases/download/v0.1.0-build7/Amid.dmg" length="2770579" type="application/octet-stream" sparkle:edSignature="n/FD5XMjgsKWItUJ0/WrbzGCDqOWw27VV80JpVK7shoknnFkGMWiC7V0Qp2ZUdBDhHGBtr/j/tQ8chKB7vR7CA=="></enclosure>
+    </item>
+    <item>
       <title>Amid 0.1.0 (build 6)</title>
       <pubDate>Fri, 25 Dec 2026 04:24:41 +0000</pubDate>
       <sparkle:version>6</sparkle:version>
@@ -35,6 +45,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: +52IigKeaEXn/mNdreid0FT9Z/OAw9d1p3Daj2tg3Ux/rfBVrpsZfuq815k0UiMmj9mMq3tVmvUtbyRDnipkAQ==
-length: 3367
+edSignature: LZzs9ybFfXssWCWkpTmbWarFgefFauU2IF2Bt4iI2/Ugu5wEOHPk+bhpX4OvLhpDqp95N6kvqhenJl5BT5r9Dw==
+length: 4756
 -->

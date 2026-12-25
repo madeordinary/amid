@@ -191,15 +191,18 @@ The signed builds 4, 5 and 6 then ran at the same time, so each saw the same loa
 - **Cause unknown.** Build 4 averaged 0.478% in 180 s runs on 2026-12-03. The mini was updated to macOS 27.3.1 on 2026-12-22. In one short build 6 run on a quiet host the processor averaged 1.4 GHz, against about 2.2 GHz under load, so the same work took more CPU time. Neither is shown to explain the change.
 - **Published anyway.** The owner approved publishing with the miss disclosed, because build 5 uses as much and build 6 fixes how history and exclusions are kept.
 
-## Agents and keep awake (build 7 candidate)
+## Agents and keep awake (0.1.0 build 7)
 
-Source `6d6ae0d` adds the Agents screen, what ended agents left running, the largest memory holders, keep awake with an end time, and CPU of commands that finish between samples. It is not signed or published.
+Source `6d6ae0d` adds the Agents screen, what ended agents left running, the largest memory holders, keep awake with an end time, and CPU of commands that finish between samples. The published image comes from `1b19541`, which adds only the version number and these notes.
 
 - **Tests.** The full suite at `6d6ae0d`: 465 run, 26 opt-in skips, 0 failures. The full-disk, Keychain and eight live Stop fixtures were run separately and passed. The review's fixes were broken one at a time in a separate copy, 36 breaks in all; 35 made at least one test fail. The other, the order in which an overlapping lock and unlock clear and measure, depends on timing no test could force.
 - **Review.** Gemini Neon reviewed the counting code and the agent, keep awake and app code three times. Its third review approved the counting code. On the rest it asked for changes, five in all: what a quick unlock left on screen, alerts kept by a lock while turning history off was being saved, a notification naming an app just excluded, a late change to history off during a pause, and keep awake ending early after a clock was corrected. `6d6ae0d` fixes them; Neon has not seen those fixes. A process ID reused while a sample is taken has no test because it could not be reproduced.
+- **Signing.** The same release scripts as build 6, from a clean export. Apple accepted the app and then `Amid.dmg`; both are stapled. The image and its mounted app passed Gatekeeper (`source=Notarized Developer ID`) and the pre-distribution check, and the mounted app matched the release app file for file (157 entries). The signed app opened and quit in a verification launch.
+- **Hash.** `Amid.dmg` SHA-256 `948b11f54741599ecd1bddc07500f5e91d51231b4d795640ba395b081825c708`.
+- **Published.** The draft's assets were downloaded again and checked against the signed feed, then published on 2026-12-25 as the latest release, `v0.1.0-build7`, tagged at `1b19541`. The release link and `releases/latest/download/Amid.dmg` returned the same bytes without GitHub credentials.
 - **Keep awake.** In the packaged app macOS listed the hold after it was turned on, and no longer listed it after it was turned off, after quitting and after a forced kill.
 - **Agents.** Nine live agents were listed separately on the 16 GB M1 Mac mini.
-- **Not checked.** The panel opened from the real menu bar, where this Mac currently lists no third-party items; MacBook lid, battery and heat; a full overnight session; macOS 15; a clean Mac; VoiceOver.
+- **Not checked.** Updating an installed build 5 or 6 through the published feed; the panel opened from the real menu bar, where this Mac currently lists no third-party items; MacBook lid, battery and heat; a full overnight session; macOS 15; a clean Mac; VoiceOver.
 
 ### CPU target met
 
