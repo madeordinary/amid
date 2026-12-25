@@ -5,6 +5,8 @@ struct OnboardingScreen: View {
     @Bindable var model: AppModel
     @State private var retention: HistoryRetention = .week
     @State private var updateChecks = false
+    @State private var launchAtLogin = false
+    @State private var notifications = false
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
             HStack(spacing: 16) {
@@ -24,21 +26,20 @@ struct OnboardingScreen: View {
                 Text(retention == .off ? "Off keeps a 15-minute memory ring only, cleared on lock or quit. Your preferences and aliases are encrypted locally." : "Only compact aggregates are retained, encrypted with a per-install Keychain key. Change retention or clear history at any time.")
                     .font(.callout).foregroundStyle(.secondary)
             }
-            if model.updatesSupported {
-                VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle("Launch at login", isOn: $launchAtLogin)
+                Toggle("Deliver macOS notifications", isOn: $notifications)
+                if model.updatesSupported {
                     Toggle("Check for updates weekly", isOn: $updateChecks)
                     Text(UpdateDisclosure.check).font(.callout).foregroundStyle(.secondary)
                 }
-                Text("Notifications and launch at login start off. You can choose them, and change update checks, in Settings.")
-                    .font(.callout).foregroundStyle(.secondary)
-            } else {
-                Text("Notifications, launch at login and update checks start off. You can choose notifications and launch at login in Settings. This build makes no update requests.")
+                Text(model.updatesSupported ? "All of these start off. You can change them in Settings." : "Both start off. You can change them in Settings. This build makes no update requests.")
                     .font(.callout).foregroundStyle(.secondary)
             }
             HStack {
                 Text("Nothing is sampled before you continue.").font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button("Start observing") { Task { await model.acceptHistory(retention, updateChecks: updateChecks) } }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                Button("Start observing") { Task { await model.acceptHistory(retention, updateChecks: updateChecks, launchAtLogin: launchAtLogin, notifications: notifications) } }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
             }
         }.padding(32).frame(width: 680).fixedSize(horizontal: false, vertical: true)
     }
@@ -49,11 +50,14 @@ struct SettingsScreen: View {
     @State private var clearConfirm = false
     @State private var showDiagnostics = false
     @State private var boundary = ""
+    @State private var pendingDeletion: PendingHistoryDeletion?
+    private func ask(_ change: @escaping (inout HistorySettings) -> Void) { Task { pendingDeletion = await model.changeOrAsk(change) } }
     private func save() { Task { await model.saveSettings() } }
     var body: some View {
         Form {
+            if model.storeError != nil { StoreErrorNotice(model: model) }
             Section("History & privacy") {
-                Picker("Retain aggregate history", selection: Binding(get: { model.settings.retention ?? .week }, set: { model.settings.retention = $0; save() })) {
+                Picker("Retain aggregate history", selection: Binding(get: { model.settings.retention ?? .week }, set: { choice in ask { $0.retention = choice } })) {
                     ForEach(HistoryRetention.allCases, id: \.rawValue) { option in Text(localized(option.title)).tag(option) }
                 }
                 KeyValue(name: localized("Encrypted storage"), value: bytes(UInt64(model.storageBytes)))
@@ -107,10 +111,10 @@ struct SettingsScreen: View {
                     }
                 }
                 ForEach(model.settings.excludedApplications.sorted(), id: \.self) { id in
-                    HStack { Text(model.alias(id, fallback: id)).lineLimit(1); Spacer(); Button("Include application") { model.exclude(id, projects: false, excluded: false) } }
+                    HStack { Text(model.alias(id, fallback: id)).lineLimit(1); Spacer(); Button("Include application") { ask(AppModel.exclusion(id, projects: false, excluded: false)) } }
                 }
                 ForEach(model.settings.excludedProjects.sorted(), id: \.self) { id in
-                    HStack { Text(model.alias(id, fallback: URL(fileURLWithPath: id).lastPathComponent)).lineLimit(1); Spacer(); Button("Include project") { model.exclude(id, projects: true, excluded: false) } }
+                    HStack { Text(model.alias(id, fallback: URL(fileURLWithPath: id).lastPathComponent)).lineLimit(1); Spacer(); Button("Include project") { ask(AppModel.exclusion(id, projects: true, excluded: false)) } }
                 }
                 HStack {
                     TextField("Absolute project root boundary", text: $boundary).textFieldStyle(.roundedBorder)
@@ -125,11 +129,12 @@ struct SettingsScreen: View {
                 Text("Root boundaries resolve nested workspace attribution without opening source files. Separate worktree paths remain distinct.").font(.caption).foregroundStyle(.secondary)
             }
             Section("Sampling & units") {
-                Text("5 seconds in the background; 2 seconds in detail; 10 seconds on battery or elevated thermal state. Sleep suspends collection. Wake starts fresh counter baselines.")
+                Text("5 seconds in the background; 2 seconds in detail; 10 seconds on battery or elevated thermal state. Sleep, a locked screen and fast user switching stop collection; the time is shown as a gap. Wake starts fresh counter baselines.")
                 Text("CPU is shown as a share of this Mac (all logical cores = 100%) and as cores in use (one fully busy core = 1.00). Physical footprint is preferred; RSS fallback is labeled. Memory used is app + wired + compressed memory; memory pressure, not how full memory looks, drives warnings.")
                 Text("Local volumes are shown individually; shared APFS capacities are never added. Virtual network interfaces can overlap. GPU, temperatures, per-app I/O and container internals are outside this build's coverage.")
             }.font(.callout)
         }.formStyle(.grouped).disabled(model.settingsLoading)
+            .confirmsHistoryDeletion($pendingDeletion, model: model)
             .sheet(isPresented: $showDiagnostics) { DiagnosticsScreen(model: model) }
             .confirmationDialog("Clear app-managed history?", isPresented: $clearConfirm, titleVisibility: .visible) {
                 Button("Clear History", role: .destructive) { Task { await model.clearHistory() } }

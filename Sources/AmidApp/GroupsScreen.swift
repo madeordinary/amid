@@ -115,6 +115,7 @@ struct GroupInspector: View {
     let group: ResourceGroup
     let projects: Bool
     @State private var aliasText = ""
+    @State private var pendingDeletion: PendingHistoryDeletion?
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -128,7 +129,8 @@ struct GroupInspector: View {
                 Button("Save name") { model.setAlias(group.id, value: aliasText) }.disabled(aliasText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 Toggle("Exclude from saved history", isOn: Binding(get: {
                     projects ? model.settings.excludedProjects.contains(group.id) : model.settings.excludedApplications.contains(group.id)
-                }, set: { model.exclude(group.id, projects: projects, excluded: $0) }))
+                }, set: { excluded in Task { pendingDeletion = await model.changeOrAsk(AppModel.exclusion(group.id, projects: projects, excluded: excluded)) } }))
+                    .confirmsHistoryDeletion($pendingDeletion, model: model)
             }
             if projects { Text(group.id).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled) }
             GroupHistorySummary(model: model, entityID: (projects ? "project:" : "app:") + group.id)

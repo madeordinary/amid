@@ -44,12 +44,7 @@ struct MainWindow: View {
                         .help("Refresh now").accessibilityLabel("Refresh now")
                 }.padding(26)
                 Divider()
-                if let storeError = model.storeError {
-                    HStack {
-                        Notice(title: localized("Saved history is unavailable"), detail: storeError, symbol: "exclamationmark.triangle")
-                        if model.storeErrorRecoverable { Button("Retry history access") { Task { await model.retryStore() } } }
-                    }.padding([.horizontal, .top], 20)
-                }
+                if model.storeError != nil { StoreErrorNotice(model: model).padding([.horizontal, .top], 20) }
                 if let error = model.error {
                     HStack {
                         Notice(title: localized("Something needs attention"), detail: error, symbol: "exclamationmark.circle")

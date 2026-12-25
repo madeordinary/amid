@@ -36,15 +36,41 @@ public struct TrustedServerAdapter: Sendable {
 
 }
 
+/// Everything the controller asks of macOS. `live` is the only production value; tests supply fakes so every guard between a
+/// confirmation and the signal runs in the default suite.
+struct StopSystem: Sendable {
+    var sample: @Sendable (_ projectBoundaries: [String]) async -> Snapshot
+    var reset: @Sendable () async -> Void
+    var auditToken: @Sendable (Int32) -> audit_token_t?
+    var tokenState: @Sendable (audit_token_t) -> ActionController.TokenState
+    var tokenPath: @Sendable (audit_token_t) -> String?
+    var goneValidation: @Sendable (ProcessIdentity) -> TargetValidation
+    var runningCodeDirectoryHash: @Sendable (audit_token_t) -> String?
+    var matchesRunningCode: @Sendable (audit_token_t, String) -> Bool
+    /// Token-bound kernel lookup checks process incarnation. Never kill(pid).
+    var signal: @Sendable (inout audit_token_t, Int32) -> Int32
+    var verificationWindow: Duration = .seconds(10)
+    static func live(_ sampler: Sampler) -> StopSystem {
+        StopSystem(sample: { await sampler.sample(projectBoundaries: $0) }, reset: { await sampler.resetBaselines() },
+                   auditToken: { ActionController.auditToken(pid: $0) }, tokenState: { ActionController.tokenState($0) },
+                   tokenPath: { ActionController.tokenPath($0) }, goneValidation: { ActionController.goneValidation($0) },
+                   runningCodeDirectoryHash: { ActionController.runningCodeDirectoryHash($0) },
+                   matchesRunningCode: { ActionController.matchesRunningCode($0, codeDirectoryHash: $1) },
+                   signal: { proc_signal_with_audittoken(&$0, $1) })
+    }
+}
+
 public actor ActionController {
     private struct Authorization {
         let preview: StopPreview
         let adapter: TrustedServerAdapter
+        /// The roots the preview was made with, so confirmation derives the project the same way.
+        let projectBoundaries: [String]
         var token: audit_token_t
         let codeDirectoryHash: String
     }
     private let adapters: [TrustedServerAdapter]
-    private let sampler: Sampler
+    private let system: StopSystem
     private(set) var observationGeneration: UInt64 = 0
     private var resettingObservation = false
     private var pending: [UUID: Authorization] = [:]
@@ -52,14 +78,15 @@ public actor ActionController {
     /// Test seam between the final checks and dispatch; production never sets it.
     func setBeforeDispatchForTesting(_ hook: @escaping @Sendable () async -> Void) { beforeDispatch = hook }
     public init(adapters: [TrustedServerAdapter] = [], sampler: Sampler = Sampler()) {
-        self.adapters = adapters; self.sampler = sampler
+        self.adapters = adapters; system = .live(sampler)
     }
+    init(adapters: [TrustedServerAdapter] = [], system: StopSystem) { self.adapters = adapters; self.system = system }
     public func expirePreviews(now: Date = Date()) {
         pending = pending.filter { now.timeIntervalSince($0.value.preview.createdAt) <= ActionSafety.previewValidity }
     }
-    private func sampleForValidation() async -> Snapshot {
-        let snapshot = await sampler.sample()
-        await sampler.resetBaselines()
+    private func sampleForValidation(_ projectBoundaries: [String]) async -> Snapshot {
+        let snapshot = await system.sample(projectBoundaries)
+        await system.reset()
         return snapshot
     }
     /// Invalidate authorization before awaiting the sampler's baseline reset.
@@ -68,7 +95,7 @@ public actor ActionController {
         let generation = observationGeneration
         resettingObservation = true
         pending.removeAll()
-        await sampler.resetBaselines()
+        await system.reset()
         if observationGeneration == generation { resettingObservation = false }
     }
     func isCurrentObservation(_ generation: UInt64) -> Bool {
@@ -78,7 +105,8 @@ public actor ActionController {
         StopResult(targetID: preview.process.id, validation: .stale,
                    message: localized(signalsSent == 0 ? "Observation reset; review a new preview. No signal sent." : "SIGTERM was sent once; observation ended after reset. No retry."), signalsSent: signalsSent)
     }
-    public func preview(process: ProcessSample, snapshot: Snapshot) async -> StopPreview {
+    /// `projectBoundaries` are the project roots `snapshot` was sampled with; without them the fresh sample could name another project.
+    public func preview(process: ProcessSample, snapshot: Snapshot, projectBoundaries: [String] = []) async -> StopPreview {
         let generation = observationGeneration
         let readOnly = ActionSafety.preview(process: process, snapshot: snapshot)
         func disabled(_ reason: String) -> StopPreview {
@@ -103,19 +131,19 @@ public actor ActionController {
               Self.endpointsAllowed(process.endpoints, adapter: adapter) else {
             return disabled(localized("Trusted server scope or endpoint ownership is incomplete."))
         }
-        guard let token = Self.auditToken(pid: process.identity.pid) else {
+        guard let token = system.auditToken(process.identity.pid) else {
             return disabled(localized("Public task audit-token acquisition is unavailable for this target."))
         }
-        let current = await sampleForValidation()
+        let current = await sampleForValidation(projectBoundaries)
         guard isCurrentObservation(generation) else { return disabled(localized("Observation reset; review a new preview. No signal sent.")) }
         let validation = ActionSafety.validate(preview: readOnly, current: current)
-        guard validation == .unchanged else { return disabled(localizedFormat("Target validation failed: %@.", validation.rawValue)) }
+        guard validation == .unchanged else { return disabled(Self.explanation(validation)) }
         if declared, !Self.stillEligible(process.identity, executable: adapter.executable, in: current) {
             return disabled(localized("The process no longer meets the development-server rules."))
         }
-        guard Self.tokenPath(token) == process.executable else { return disabled(localized("Token-bound executable path validation failed.")) }
-        guard let codeDirectoryHash = declared ? Self.runningCodeDirectoryHash(token) : adapter.codeDirectoryHash,
-              Self.matchesRunningCode(token, codeDirectoryHash: codeDirectoryHash) else {
+        guard system.tokenPath(token) == process.executable else { return disabled(localized("Token-bound executable path validation failed.")) }
+        guard let codeDirectoryHash = declared ? system.runningCodeDirectoryHash(token) : adapter.codeDirectoryHash,
+              system.matchesRunningCode(token, codeDirectoryHash) else {
             return disabled(declared ? localized("Running code identity is unavailable for this target.")
                                      : localized("Running code signature does not match the trusted server build."))
         }
@@ -132,7 +160,7 @@ public actor ActionController {
             enabled.ancestors = Self.ancestors(of: process, in: current)
         }
         pending = pending.filter { current.timestamp.timeIntervalSince($0.value.preview.createdAt) <= ActionSafety.previewValidity }
-        pending[id] = Authorization(preview: enabled, adapter: adapter, token: token, codeDirectoryHash: codeDirectoryHash)
+        pending[id] = Authorization(preview: enabled, adapter: adapter, projectBoundaries: projectBoundaries, token: token, codeDirectoryHash: codeDirectoryHash)
         return enabled
     }
     public func confirm(preview: StopPreview, confirmed: Bool, developmentConfirmed: Bool = false) async -> StopResult {
@@ -146,12 +174,12 @@ public actor ActionController {
             return Self.refusal(preview: authorization.preview, current: Snapshot(processes: []), validation: .stale,
                                 reason: "Development-server declaration was not confirmed; no signal sent.")
         }
-        let current = await sampleForValidation()
+        let current = await sampleForValidation(authorization.projectBoundaries)
         guard isCurrentObservation(generation) else { return invalidatedResult(preview: preview) }
         let target = authorization.preview.process.identity
         let declared = authorization.adapter.kind == .declaredDevelopmentServer
         // A vanished token means exit, or an exec that replaced the program under the same identity.
-        let validation = Self.tokenState(authorization.token) == .gone ? Self.goneValidation(target)
+        let validation = system.tokenState(authorization.token) == .gone ? system.goneValidation(target)
             : ActionSafety.validate(preview: authorization.preview, current: current)
         guard validation == .unchanged else {
             return Self.refusal(preview: preview, current: current, validation: validation)
@@ -167,11 +195,11 @@ public actor ActionController {
                                     reason: "Trusted executable metadata no longer matches; no signal sent.")
             }
         }
-        guard Self.tokenPath(authorization.token) == authorization.preview.process.executable else {
+        guard system.tokenPath(authorization.token) == authorization.preview.process.executable else {
             return Self.refusal(preview: preview, current: current, validation: .metadataChanged,
                                 reason: "Token-bound executable path could not be validated; no signal sent.")
         }
-        guard Self.matchesRunningCode(authorization.token, codeDirectoryHash: authorization.codeDirectoryHash) else {
+        guard system.matchesRunningCode(authorization.token, authorization.codeDirectoryHash) else {
             return Self.refusal(preview: preview, current: current, validation: .metadataChanged,
                                 reason: declared ? "Running code no longer matches the previewed program; no signal sent."
                                                  : "Running code signature does not match the trusted server build; no signal sent.")
@@ -181,34 +209,34 @@ public actor ActionController {
             guard isCurrentObservation(generation) else { return invalidatedResult(preview: preview) }
         }
         // Token-bound kernel lookup checks process incarnation. Never fall back to kill(pid).
-        let sent = proc_signal_with_audittoken(&authorization.token, SIGTERM)
+        let sent = system.signal(&authorization.token, SIGTERM)
         guard sent == 0 else {
-            let refused = await sampleForValidation()
+            let refused = await sampleForValidation(authorization.projectBoundaries)
             guard isCurrentObservation(generation) else { return invalidatedResult(preview: preview) }
-            return Self.refusal(preview: preview, current: refused, validation: sent == ESRCH ? Self.goneValidation(target) : validation,
+            return Self.refusal(preview: preview, current: refused, validation: sent == ESRCH ? system.goneValidation(target) : validation,
                                 reason: sent == ESRCH ? nil : localizedFormat("Identity-bound signal was rejected (code %ld); no retry.", sent))
         }
         let verificationClock = ContinuousClock()
-        let deadline = verificationClock.now.advanced(by: .seconds(10))
+        let deadline = verificationClock.now.advanced(by: system.verificationWindow)
         var observed = current
         repeat {
             try? await Task.sleep(for: .milliseconds(200))
             guard isCurrentObservation(generation) else { return invalidatedResult(preview: preview, signalsSent: 1) }
-            observed = await sampleForValidation()
+            observed = await sampleForValidation(authorization.projectBoundaries)
             guard isCurrentObservation(generation) else { return invalidatedResult(preview: preview, signalsSent: 1) }
             // A declared server is watched for the whole window so a delayed replacement listener is seen.
-            if !declared && Self.tokenState(authorization.token) == .gone { break }
+            if !declared && system.tokenState(authorization.token) == .gone { break }
         } while verificationClock.now < deadline
         let originalPresent = observed.processes.contains { $0.identity == target }
         let ports = Set(preview.endpoints.map(\.port))
         let remainingPorts = observed.processes.flatMap(\.endpoints).filter { ports.contains($0.port) }
-        let finalTokenState = Self.tokenState(authorization.token)
+        let finalTokenState = system.tokenState(authorization.token)
         let message: String
         var result: StopResult
         if declared {
             // A vanished token alone cannot distinguish exit from exec; look the incarnation up directly.
             result = Self.declaredVerification(target: target, finalTokenState: finalTokenState,
-                                               gone: finalTokenState == .gone ? Self.goneValidation(target) : nil,
+                                               gone: finalTokenState == .gone ? system.goneValidation(target) : nil,
                                                observed: observed, ports: ports, descendants: authorization.preview.descendants)
         } else {
             let remainingAvailable = Self.remainingObservationAvailable(in: observed, target: target, originalKnownGone: finalTokenState == .gone)
@@ -290,20 +318,23 @@ public actor ActionController {
         }
         return names.reversed()
     }
+    /// One sentence per validation result, shown when a preview or a confirmation is refused.
+    nonisolated static func explanation(_ validation: TargetValidation) -> String {
+        switch validation {
+        case .stale: localized("Preview expired or current validation is unavailable; review a new preview. No signal sent.")
+        case .alreadyExited: localized("Target already exited; no signal sent.")
+        case .programChanged: localized("The process switched to another program; no signal sent.")
+        case .identityChanged: localized("Original target identity no longer matches; no signal sent.")
+        case .metadataChanged: localized("Target metadata changed or is unavailable; no signal sent.")
+        case .sharedEndpoint: localized("An endpoint has another observed owner; no signal sent.")
+        case .descendantsChanged: localized("Observed descendants changed; no signal sent.")
+        case .unchanged: localized("Action refused; no signal sent.")
+        }
+    }
     /// Refusal reports only the original incarnation observed in the fresh snapshot.
     nonisolated static func refusal(preview: StopPreview, current: Snapshot, validation: TargetValidation,
                                     reason: String? = nil) -> StopResult {
-        let message: String
-        switch validation {
-        case .stale: message = localized("Preview expired or current validation is unavailable; review a new preview. No signal sent.")
-        case .alreadyExited: message = localized("Target already exited; no signal sent.")
-        case .programChanged: message = localized("The process switched to another program; no signal sent.")
-        case .identityChanged: message = localized("Original target identity no longer matches; no signal sent.")
-        case .metadataChanged: message = localized("Target metadata changed or is unavailable; no signal sent.")
-        case .sharedEndpoint: message = localized("An endpoint has another observed owner; no signal sent.")
-        case .descendantsChanged: message = localized("Observed descendants changed; no signal sent.")
-        case .unchanged: message = localized("Action refused; no signal sent.")
-        }
+        let message = explanation(validation)
         let available = remainingObservationAvailable(in: current, target: preview.process.identity, originalKnownGone: validation == .alreadyExited)
         let original = available ? current.processes.first { $0.identity == preview.process.identity } : nil
         return StopResult(targetID: preview.process.id, validation: validation,

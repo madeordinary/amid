@@ -20,7 +20,12 @@ struct WindowVisibilityReader: NSViewRepresentable {
             super.viewDidMoveToWindow()
             stopObserving()
             guard let window else { return }
-            for name in [NSWindow.didChangeOcclusionStateNotification, NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification] {
+            // Closing the single main window keeps its view, so the view is not dismantled; a covered window may close
+            // without any occlusion change.
+            observers.append(NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.changed(false) }
+            })
+            for name in [NSWindow.didChangeOcclusionStateNotification, NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification, NSWindow.didBecomeKeyNotification] {
                 observers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
                     Task { @MainActor in self?.report() }
                 })

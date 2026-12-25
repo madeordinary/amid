@@ -154,8 +154,24 @@ public struct HistoryMetadata: Sendable {
     public var aggregateCount: Int
     public var storageBytes: Int
     public var shortenedByCap: Bool
+    /// Why history is unavailable, or why recent samples are not being saved.
     public var error: String?
+    /// False when saved history cannot be read or trusted; `error` alone may only mean that saving fails for now.
+    public var readable: Bool
     public var revision: UInt64
+}
+/// Saved history a settings change would delete. Exclusions also remove history of others, because saved totals cannot be
+/// split afterwards (docs/storage-design.md).
+public struct HistoryDeletionImpact: Sendable, Equatable {
+    /// History is being turned off.
+    public var everything = false
+    /// The new, shorter period, when something saved is older than it.
+    public var olderThan: HistoryRetention?
+    public var applications = 0
+    public var projects = 0
+    public var quietProcesses = false
+    public init() {}
+    public var isEmpty: Bool { self == HistoryDeletionImpact() }
 }
 public struct HistoryEntity: Sendable, Equatable, Identifiable {
     public var id: String

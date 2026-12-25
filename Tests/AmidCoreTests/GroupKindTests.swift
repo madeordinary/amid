@@ -29,9 +29,9 @@ final class GroupKindTests: XCTestCase {
         XCTAssertEqual(news.1, "iOS 27.2 Simulator")
         let remounted = Sampler.application(executable: runtime.replacingOccurrences(of: "/mnt/x/", with: "/mnt/other/") + "/usr/libexec/locationd", identity: identity, name: "locationd")
         XCTAssertEqual(remounted.0, news.0)
-        XCTAssertEqual(Sampler.application(executable: "/Users/me/.local/share/claude/versions/2.1.332", identity: identity, name: "2.1.332").1, "claude 2.1.332")
+        XCTAssertEqual(Sampler.application(executable: "/Users/me/.local/share/claude/versions/2.1.332", identity: identity, name: "2.1.332").1, "claude")
         XCTAssertEqual(Sampler.runtime("/Users/me/.local/share/claude/versions/2.1.332"), "Claude Code CLI")
-        XCTAssertEqual(Sampler.application(executable: "/opt/homebrew/bin/python3.12", identity: identity, name: "python3.12").1, "python3.12", "Only an all-numeric name is a version")
+        XCTAssertEqual(Sampler.application(executable: "/opt/homebrew/bin/python3.12", identity: identity, name: "python3.12").1, "python3.12", "A version inside a file name stays part of it")
         XCTAssertEqual(Sampler.application(executable: "/usr/libexec/trustd", identity: identity, name: "trustd").1, "trustd")
         XCTAssertEqual(Sampler.application(executable: "/Applications/Safari.app/Contents/MacOS/Safari", identity: identity, name: "Safari").0, "bundle:/Applications/Safari.app")
     }

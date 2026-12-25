@@ -10,19 +10,21 @@ struct AmidApplication: App {
         // Bundles without Amid's feed and key (`swift run`, test hosts) have no updater and make no update requests.
         var updates: (@MainActor () -> (any UpdateService)?)?
         if SparkleUpdateService.isConfigured() { updates = { SparkleUpdateService() } }
-        let model = AppModel(updateService: updates)
+        let model = AppModel(updateService: updates, notifier: SystemAlertNotifier.isSupported() ? SystemAlertNotifier() : nil)
         _model = State(initialValue: model)
         // The delegate starts monitoring at launch and flushes history at quit, with or without a window or panel.
         AppDelegate.launchModel = model
     }
     var body: some Scene {
-        WindowGroup("Amid", id: "main") {
+        // One window: a second would share this model's selection, and closing either would stop the other's updates.
+        Window("Amid", id: "main") {
             MainWindow(model: model)
                 .preferredColorScheme(model.verificationColorScheme)
                 .frame(minWidth: 960, minHeight: 640)
                 .task { await model.start() }
         }
         .defaultSize(width: 1180, height: 780)
+        .defaultLaunchBehavior(.presented)
         .commands {
             CommandGroup(replacing: .newItem) {}
             CommandMenu("Monitor") {
@@ -41,8 +43,7 @@ struct AmidApplication: App {
             MenuPanel(model: model).preferredColorScheme(model.verificationColorScheme).task { await model.start() }
                 .background(MenuBarPanelMarker())
         } label: {
-            // Attention means macOS reports warning or critical memory pressure; the panel names the level.
-            Label(model.menuTitle, systemImage: model.pressureAttention ? "exclamationmark.triangle" : "circle.hexagongrid")
+            Label(model.menuTitle, systemImage: model.menuSymbol)
                 .accessibilityLabel("Amid")
                 .accessibilityValue(model.menuAccessibilityValue)
         }

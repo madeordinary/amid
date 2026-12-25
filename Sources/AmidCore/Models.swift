@@ -258,25 +258,93 @@ extension ResourceGroup {
     public var kind: GroupKind { GroupKind.of(applicationID: id, runtime: processes.lazy.compactMap(\.runtime).first) }
 }
 
-/// Exclusions saved before Simulator runtimes became one group named the runtime by path or an app or daemon inside it
-/// (`bundle:/…/iOS 27.2.simruntime`, `bundle:/…/iOS 27.2.simruntime/…/News.app`, `executable:/…/iOS 27.2.simruntime/…/locationd`).
-/// Grouping now uses `simruntime:iOS 27.2.simruntime`, so each such ID is replaced by that runtime ID: the exclusion widens to
-/// the whole runtime (privacy errs toward excluding more), and no legacy ID is left to re-exclude it after the user
-/// includes it again. Other IDs are unchanged, so a second migration is a no-op.
-public enum ExclusionMigration {
-    /// The Simulator runtime group that replaced a legacy per-app ID inside a `.simruntime` bundle, or nil for any other ID.
-    public static func runtimeID(_ applicationID: String) -> String? {
-        guard applicationID.hasPrefix("bundle:") || applicationID.hasPrefix("executable:"),
-              let runtime = applicationID.split(separator: "/").first(where: { $0.hasSuffix(".simruntime") }) else { return nil }
-        return "simruntime:" + runtime
+/// The stable form of an application ID. Two kinds of path change without the software changing, so they are left out of it:
+/// a Simulator runtime's per-boot mount path (`simruntime:iOS 27.2.simruntime`), and the version folder of a tool installed
+/// once per version, written as `*` (`executable:/opt/homebrew/Cellar/node/*/bin/node`). Other IDs are unchanged, and a
+/// second pass is a no-op. The sampler and the exclusion migration share it, so an exclusion always names what is sampled.
+public enum ApplicationIdentity {
+    static let anyVersion = "*"
+    public static func canonical(_ id: String) -> String {
+        let prefix: String
+        if id.hasPrefix("bundle:") { prefix = "bundle:" } else if id.hasPrefix("executable:") { prefix = "executable:" } else { return id }
+        let components = id.dropFirst(prefix.count).split(separator: "/")
+        if let runtime = components.first(where: { $0.hasSuffix(".simruntime") }) { return "simruntime:" + runtime }
+        guard let version = version(in: components, executable: prefix == "executable:") else { return id }
+        if let tool = claudeTool(components, version: version.index) { return "executable:/" + tool.joined(separator: "/") + "/" + anyVersion }
+        let last = components.count - 1
+        return prefix + "/" + components.enumerated().map { index, component in
+            isVersion(component, in: components, at: index, fileName: prefix == "executable:" && index == last) ? anyVersion : String(component)
+        }.joined(separator: "/")
     }
-    public static func applications(_ excluded: Set<String>) -> Set<String> {
-        var result = excluded
-        for id in excluded {
-            guard let runtime = runtimeID(id) else { continue }
-            result.remove(id)
-            result.insert(runtime)
+    /// The first version component of an executable or outer bundle path, as shown to a person.
+    static func version(in components: [Substring], executable: Bool) -> (index: Int, text: String)? {
+        for (index, component) in components.enumerated() where isVersion(component, in: components, at: index, fileName: executable && index == components.count - 1) {
+            return (index, String(component.prefix { $0 != "@" }))
         }
+        return nil
+    }
+    /// Claude Code keeps releases as `…/claude/versions/<version>` or `…/claude/versions/bundles/<version>@…/claude.app`;
+    /// both are the same tool. A program nested deeper keeps its own identity.
+    static func claudeTool(_ components: [Substring], version index: Int) -> ArraySlice<Substring>? {
+        let bundled = index >= 1 && components[index - 1] == "bundles"
+        let versions = bundled ? index - 2 : index - 1
+        guard versions >= 1, components[versions] == "versions", components[versions - 1] == "claude" else { return nil }
+        guard bundled ? components.count >= index + 2 && components[index + 1] == "claude.app" : components.count == index + 1 else { return nil }
+        return components[...versions]
+    }
+    /// A folder counts when its whole name is a version; an executable only directly inside a `versions` folder, so two
+    /// unrelated programs with numeric names never merge.
+    private static func isVersion(_ component: Substring, in components: [Substring], at index: Int, fileName: Bool) -> Bool {
+        (!fileName || (index >= 1 && components[index - 1] == "versions")) && isVersion(component)
+    }
+    /// `22.11.0`, `v24.1.0`, `28.1_2` (a Homebrew revision) or, with at least three numbers, `2.1.358@build` and
+    /// `0.179.0-aarch64-apple-darwin`. Never `python3.12`, `7.2-server` or an application bundle.
+    static func isVersion(_ component: Substring) -> Bool {
+        guard !component.hasSuffix(".app") else { return false }
+        var rest = component.utf8[...]
+        if rest.first == UInt8(ascii: "v") { rest = rest.dropFirst() }
+        func digits(_ bytes: inout Substring.UTF8View.SubSequence) -> Bool {
+            let end = bytes.firstIndex { !(48...57).contains($0) } ?? bytes.endIndex
+            defer { bytes = bytes[end...] }
+            return end != bytes.startIndex
+        }
+        guard digits(&rest) else { return false }
+        var numbers = 1
+        while rest.first == UInt8(ascii: ".") {
+            var next = rest.dropFirst()
+            guard digits(&next) else { return false }
+            rest = next; numbers += 1
+        }
+        guard numbers >= 2 else { return false }
+        guard let separator = rest.first else { return true }
+        if separator == UInt8(ascii: "_") {
+            var revision = rest.dropFirst()
+            if digits(&revision), revision.isEmpty { return true }
+        }
+        return numbers >= 3 && "-+_@".utf8.contains(separator)
+    }
+}
+
+/// Saved preferences keyed by an application ID that has since become stable (`ApplicationIdentity`). An exclusion widens to
+/// the whole runtime or tool (privacy errs toward excluding more), and no legacy ID is left to re-exclude it after the person
+/// includes it again. A second migration is a no-op.
+public enum ExclusionMigration {
+    public static func applications(_ excluded: Set<String>) -> Set<String> { Set(excluded.map(ApplicationIdentity.canonical)) }
+    /// Custom names follow their application; the newest version's name wins, unless the stable ID already has one.
+    static func aliases(_ aliases: [String: String]) -> [String: String] {
+        var result = aliases
+        for id in aliases.keys.sorted(by: { $0.compare($1, options: .numeric) == .orderedAscending }) {
+            let raw = id.hasPrefix("app:") ? String(id.dropFirst(4)) : id
+            let stable = (id.hasPrefix("app:") ? "app:" : "") + ApplicationIdentity.canonical(raw)
+            guard stable != id else { continue }
+            result.removeValue(forKey: id)
+            if aliases[stable] == nil { result[stable] = aliases[id] }
+        }
+        return result
+    }
+    public static func settings(_ value: HistorySettings) -> HistorySettings {
+        var result = value
+        result.excludedApplications = applications(value.excludedApplications); result.aliases = aliases(value.aliases)
         return result
     }
 }

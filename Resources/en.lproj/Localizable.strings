@@ -982,3 +982,19 @@
 "Couldn't check for updates" = "Couldn't check for updates";
 "Skipped Amid %@ (%@). Check Now shows it again." = "Skipped Amid %@ (%@). Check Now shows it again.";
 "A newer Amid needs a different version of macOS" = "A newer Amid needs a different version of macOS";
+
+/* Added 2026-12-24 build 6 */
+"Delete saved history?" = "Delete saved history?";
+"Delete and Continue" = "Delete and Continue";
+"All saved measurements, alerts and Stop records will be deleted. This can't be undone." = "All saved measurements, alerts and Stop records will be deleted. This can't be undone.";
+"Saved history older than %@ will be deleted." = "Saved history older than %@ will be deleted.";
+"The saved history of %@ will be deleted, because saved totals can't be split afterwards. Related alerts and Stop records may go too." = "The saved history of %@ will be deleted, because saved totals can't be split afterwards. Related alerts and Stop records may go too.";
+"This can't be undone. New samples are recorded as usual." = "This can't be undone. New samples are recorded as usual.";
+"Recent history isn't being saved" = "Recent history isn't being saved";
+"Save now" = "Save now";
+"Retry history access" = "Retry history access";
+"Amid tries again every minute and will show any lost time as a gap. Check free disk space and that your login Keychain is unlocked. Nothing is written unencrypted." = "Amid tries again every minute and will show any lost time as a gap. Check free disk space and that your login Keychain is unlocked. Nothing is written unencrypted.";
+"Encrypted history could not be read. Unlock your login Keychain and try again." = "Encrypted history could not be read. Unlock your login Keychain and try again.";
+"All of these start off. You can change them in Settings." = "All of these start off. You can change them in Settings.";
+"Both start off. You can change them in Settings. This build makes no update requests." = "Both start off. You can change them in Settings. This build makes no update requests.";
+"5 seconds in the background; 2 seconds in detail; 10 seconds on battery or elevated thermal state. Sleep, a locked screen and fast user switching stop collection; the time is shown as a gap. Wake starts fresh counter baselines." = "5 seconds in the background; 2 seconds in detail; 10 seconds on battery or elevated thermal state. Sleep, a locked screen and fast user switching stop collection; the time is shown as a gap. Wake starts fresh counter baselines.";

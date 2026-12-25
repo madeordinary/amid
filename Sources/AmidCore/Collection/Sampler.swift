@@ -25,7 +25,8 @@ public enum ProjectAttribution {
     static func root(for workingDirectory: String, boundaries: [String], markerCache: inout [String: Bool], profile: SamplerProfile? = nil) -> String? {
         guard workingDirectory.hasPrefix("/") else { return nil }
         var current = URL(fileURLWithPath: workingDirectory).standardizedFileURL.path
-        let limits = Set(boundaries.filter { $0.hasPrefix("/") }.map { URL(fileURLWithPath: $0).standardizedFileURL.path })
+        // The whole disk is never a project: every process would belong to it, and Stop trusts this answer.
+        let limits = Set(boundaries.filter { $0.hasPrefix("/") }.map { URL(fileURLWithPath: $0).standardizedFileURL.path }).subtracting(["/"])
         if let explicit = limits.filter({ current == $0 || current.hasPrefix($0 == "/" ? "/" : $0 + "/") }).max(by: { $0.count < $1.count }) { return explicit }
         for _ in 0..<12 {
             let hasMarker: Bool
@@ -270,21 +271,23 @@ public actor Sampler {
         if let index = components.firstIndex(where: { $0.hasSuffix(".simruntime") }) {
             return ("simruntime:\(components[index])", String(components[index].dropLast(11)) + " Simulator", "Executable inside a Simulator runtime bundle (\(components[index])); its mount path varies by boot")
         }
-        if let index = components.firstIndex(where: { $0.hasSuffix(".app") }) {
-            let path = "/" + components.prefix(through: index).joined(separator: "/")
-            return ("bundle:\(path)", String(components[index].dropLast(4)), "Executable inside outer application bundle")
+        guard !executable.isEmpty else { return ("process:\(identity.id)", name, "Executable unavailable; individual process identity") }
+        let bundle = components.firstIndex { $0.hasSuffix(".app") }
+        let path = bundle.map { Array(components[...$0]) } ?? components
+        let observed = bundle == nil ? "executable:\(executable)" : "bundle:/" + path.joined(separator: "/")
+        let title = bundle.map { String(components[$0].dropLast(4)) } ?? executableDisplayName(components)
+        let id = ApplicationIdentity.canonical(observed)
+        // Every installed version of one tool shares a group; the version stays visible per process.
+        if id != observed, let version = ApplicationIdentity.version(in: path, executable: bundle == nil) {
+            return (id, title, "Version \(version.text) of this tool; all of its installed versions share one group")
         }
-        if !executable.isEmpty { return ("executable:\(executable)", executableDisplayName(components), "Exact executable path; no parent inference") }
-        return ("process:\(identity.id)", name, "Executable unavailable; individual process identity")
+        return (id, title, bundle == nil ? "Exact executable path; no parent inference" : "Executable inside outer application bundle")
     }
-    /// A version-numbered executable (…/claude/versions/2.1.332) is named after its tool: "claude 2.1.332".
+    /// A version-numbered executable (…/claude/versions/2.1.332) is named after its tool: "claude".
     static func executableDisplayName(_ components: [Substring]) -> String {
         guard let last = components.last else { return "" }
-        let isVersion = last.first?.isNumber == true && last.allSatisfy { $0.isNumber || $0 == "." } && last.contains(".")
-        guard isVersion, components.count >= 2 else { return String(last) }
-        let parent = components[components.count - 2]
-        let tool = parent == "versions" && components.count >= 3 ? components[components.count - 3] : parent
-        return tool + " " + last
+        guard components.count >= 3, components[components.count - 2] == "versions", ApplicationIdentity.isVersion(last) else { return String(last) }
+        return String(components[components.count - 3])
     }
     /// kern.memorystatus_vm_pressure_level values; anything else is not a reading.
     static func pressure(level: Int32) -> Pressure? {

@@ -11,7 +11,7 @@ public enum Diagnostics {
             "memoryPressure": snapshot.system.memory.pressure.rawValue,
             "retention": settings.retention?.title ?? "Not chosen", "historyStorageMiB": storageBytes / 1048576,
             "aliases": Array(settings.aliases.values).sorted(),
-            "activeAlertCategories": Array(Set(alerts.filter { $0.recoveredAt == nil }.map { $0.category.rawValue })).sorted(),
+            "activeAlertCategories": Array(Set(alerts.filter { $0.recoveredAt == nil && !$0.observationSuspended }.map { $0.category.rawValue })).sorted(),
             "coverage": snapshot.availability.rawValue,
             "omitted": ["arguments", "environment", "usernames", "project paths", "process identities", "remote endpoints", "payloads"]
         ]

@@ -2,7 +2,6 @@ import SwiftUI
 import AppKit
 import Observation
 import AmidCore
-import UserNotifications
 import ServiceManagement
 
 @MainActor @Observable
@@ -47,6 +46,8 @@ final class AppModel {
     var error: String?
     /// Encrypted-history failure reported by the store; its recovery is "Retry history access".
     private(set) var storeError: String?
+    /// False when saved history cannot be read. With `storeError` set and this true, only saving fails.
+    private(set) var storeReadable = true
     func dismissError() { error = nil }
     var showOnboarding = false
     var groupNavigationRevision = 0
@@ -144,6 +145,9 @@ final class AppModel {
     private let makeUpdater: (@MainActor () -> (any UpdateService)?)?
     private var updater: (any UpdateService)?
     private let updateDefaults: UserDefaults
+    private let notifier: (any AlertNotifier)?
+    /// Replaced when alerts are cleared or purged, so a notification still being delivered is withdrawn.
+    private var notificationEpoch = 0
     static let lastUpdateAttemptKey = "AmidLastUpdateCheckAttempt"
     static let offeredUpdateKey = "AmidOfferedUpdate"
     static let skippedUpdateKey = "AmidSkippedUpdate"
@@ -159,12 +163,14 @@ final class AppModel {
     private var quitFromGeneration: Int?
     var updatesSupported: Bool { makeUpdater != nil }
     init(store: HistoryStore? = nil, arguments: [String] = CommandLine.arguments,
-         updateService: (@MainActor () -> (any UpdateService)?)? = nil, updateDefaults: UserDefaults = .standard,
+         updateService: (@MainActor () -> (any UpdateService)?)? = nil, notifier: (any AlertNotifier)? = nil, updateDefaults: UserDefaults = .standard,
          currentBuild: String? = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
          releaseChannel: String? = Bundle.main.object(forInfoDictionaryKey: "AmidReleaseChannel") as? String) {
         self.store = store
         let verification = arguments.contains("--verification") || arguments.contains("--performance-verification")
         makeUpdater = verification ? nil : updateService
+        // A verification launch shares the installed app's identity, so it must not touch that app's notifications.
+        self.notifier = verification ? nil : notifier
         updateStatus = verification || updateService == nil ? .unavailable : .idle
         self.updateDefaults = updateDefaults
         self.currentBuild = currentBuild
@@ -204,12 +210,15 @@ final class AppModel {
         verificationStartupFailed = true
         store = nil
         showOnboarding = false
+        storeReadable = false
         storeError = "Verification history seed was invalid or unavailable; startup stopped."
     }
     var paused: Bool { settings.paused }
     private(set) var applications: [ResourceGroup] = []
     private(set) var projects: [ResourceGroup] = []
     private(set) var pressureAttention = false
+    /// Alerts still being observed. Interrupted ones stay listed in Alerts, but nothing says they are happening now.
+    var openAlertCount: Int { alertEvents.filter { $0.recoveredAt == nil && !$0.observationSuspended }.count }
     var statusTitle: String {
         if settings.retention == nil { return localized("Awaiting your choice") }
         if locked { return localized("Session locked") }
@@ -227,6 +236,8 @@ final class AppModel {
         // Check the preference first: icon-only mode must not observe the per-sample snapshot.
         let metric = settings.numericMenuMetric
         guard ["cpu", "memory", "both"].contains(metric) else { return "" }
+        // The last numbers are not current while paused.
+        guard !paused else { return "—" }
         // A cleared snapshot (sleep, lock, pause expiry) has no readings, so both fall back to a dash.
         let memory = { self.snapshot.system.memory.used.map(bytes) ?? "—" }
         let cpu = { compactPercent(self.snapshot.system.cpuPercent) }
@@ -236,8 +247,11 @@ final class AppModel {
         default: return cpu() + " · " + memory()
         }
     }
+    /// Paused, or macOS reporting warning or critical memory pressure; the panel names the level.
+    var menuSymbol: String { paused ? "pause.circle" : pressureAttention ? "exclamationmark.triangle" : "circle.hexagongrid" }
     /// Spoken menu bar value: the shown numbers plus the pressure level, so VoiceOver never depends on the icon.
     var menuAccessibilityValue: String {
+        guard !paused else { return localized("Monitoring paused") }
         let pressure = localizedFormat("Memory pressure %@", menuPressureText)
         let title = menuTitle
         return title.isEmpty ? pressure : title + ". " + pressure
@@ -398,7 +412,7 @@ final class AppModel {
             await delivery(event)
         }
     }
-    func acceptHistory(_ retention: HistoryRetention, updateChecks: Bool = false) async {
+    func acceptHistory(_ retention: HistoryRetention, updateChecks: Bool = false, launchAtLogin: Bool = false, notifications: Bool = false) async {
         guard !settingsLoading, !quitting else { return }
         settings.retention = retention
         if updatesSupported { settings.updateChecks = updateChecks }
@@ -407,6 +421,9 @@ final class AppModel {
         showOnboarding = false
         await refresh()
         startRequestedBenchmark()
+        // Each asks macOS, which may show its own prompt, so they follow the choice that starts monitoring.
+        if launchAtLogin { await self.launchAtLogin(true) }
+        if notifications { await self.notifications(true) }
     }
     private func startRequestedBenchmark() {
         let args = CommandLine.arguments
@@ -454,12 +471,19 @@ final class AppModel {
             let revision = settingsRevision
             let requested = settings
             await store?.updateSettings(requested)
+            // A Stop preview names its project from the roots it was made with; new roots need a new preview.
+            if let previous, previous.projectBoundaries != requested.projectBoundaries { await actions.resetObservation() }
             // The engine takes the new exclusions first, so an evaluation that runs meanwhile cannot use the old ones.
             await configureAlerts()
             // Open alerts History purged for an exclusion change must not be revived by the engine's later observations.
-            if let previous, previous.excludedApplications != requested.excludedApplications || previous.excludedProjects != requested.excludedProjects,
+            // Their notifications go too, as do those of alerts a shorter retention removed.
+            if let previous, previous.excludedApplications != requested.excludedApplications || previous.excludedProjects != requested.excludedProjects || previous.retention != requested.retention,
                let kept = await store?.metadata().alerts {
-                await alerts.forgetEvents(except: Set(kept.map(\.id)))
+                if previous.excludedApplications != requested.excludedApplications || previous.excludedProjects != requested.excludedProjects {
+                    await alerts.forgetEvents(except: Set(kept.map(\.id)))
+                }
+                notificationEpoch += 1
+                await withdrawNotifications(except: Set(kept.map(\.id.uuidString)))
             }
             await syncStore()
             if revision == settingsRevision { break }
@@ -468,18 +492,21 @@ final class AppModel {
     private func configureAlerts() async {
         await alerts.updateSettings(AlertSettings(enabledRules: Set(settings.alertEnabledRules.compactMap(AlertCategory.init(rawValue:))), excludedApplications: settings.excludedApplications, excludedProjects: settings.excludedProjects, diskThresholdBytes: settings.diskThresholdBytes))
     }
-    private func invalidateHistoryPresentation(preserveNames: Bool = false) {
+    /// `selectionOnly` keeps the store's decoded rows, which stay valid for a new screen, group or range while the window shows
+    /// history. Hiding, locking, sleeping, exclusions, retention and Clear drop them.
+    private func invalidateHistoryPresentation(selectionOnly: Bool = false) {
         historyPresentationEpoch += 1
         aggregates = []; inspectorHistoryPoints = []; inspectorHistoryEntity = nil
-        if !preserveNames { retainedHistoryNames = ["system": "System"]; recentHistoryNames = ["system": "System"] }
+        if !selectionOnly { retainedHistoryNames = ["system": "System"]; recentHistoryNames = ["system": "System"] }
         recentHistoryPoints = []
         historyQueryError = nil; inspectorHistoryError = nil
         historyQueryPending = false; inspectorHistoryPending = false
+        guard !selectionOnly else { return }
         let store = store
         Task { await store?.clearQueryCache() }
     }
     private func historySelectionChanged() {
-        invalidateHistoryPresentation(preserveNames: historyPresentationAllowed)
+        invalidateHistoryPresentation(selectionOnly: historyPresentationAllowed)
         markHistoryPresentationPending()
         Task { await refreshHistoryPresentation() }
     }
@@ -509,8 +536,8 @@ final class AppModel {
         if let state = await store?.metadata() { settings = state.settings }
         settingsLoading = false
         resumeHeldRelaunch()
-        let migrated = ExclusionMigration.applications(settings.excludedApplications)
-        if migrated != settings.excludedApplications, !quitting { settings.excludedApplications = migrated; await saveSettings() }
+        let migrated = ExclusionMigration.settings(settings)
+        if migrated != settings, !quitting { settings = migrated; await saveSettings() }
         await syncStore()
     }
     private func syncStore() async {
@@ -520,7 +547,7 @@ final class AppModel {
         guard let state = await store?.metadata() else { return }
         guard activeGeneration == generation, !clearingHistory, !quitting else { return }
         alertEvents = state.alerts.filter { $0.dismissedAt == nil && !dismissedAlertIDs.contains($0.id) }.sorted { $0.updatedAt > $1.updatedAt }
-        storageBytes = state.storageBytes; shortenedByCap = state.shortenedByCap; storeError = state.error.map { localized($0) }
+        storageBytes = state.storageBytes; shortenedByCap = state.shortenedByCap; storeError = state.error.map { localized($0) }; storeReadable = state.readable
         guard historyPresentationAllowed else { return }
         // A pending exclusion/retention write must not query the previous store scope.
         guard settings.retention == state.settings.retention,
@@ -540,7 +567,7 @@ final class AppModel {
             if let entity = selectedInspectorEntity { await refreshInspectorHistoryPresentation(for: entity) }
             return
         }
-        guard state.error == nil else { invalidateHistoryPresentation(); historyPresentationUnavailable(); return }
+        guard state.readable else { invalidateHistoryPresentation(); historyPresentationUnavailable(); return }
         if destination == .history {
             let entities = await store?.entities() ?? []
             guard activeGeneration == generation, epoch == historyPresentationEpoch, settingsToken == settingsRevision,
@@ -597,12 +624,15 @@ final class AppModel {
     func refreshHistoryPresentation() async { await syncStore() }
     func expireMemoryHistory(now: Date = Date()) async {
         expireOverviewPresentation(now: now)
-        guard await store?.expireRecent(now: now) == true else { return }
-        memoryHistoryRevision += 1
-        if settings.retention == .off && now.timeIntervalSince(snapshot.timestamp) > 900 {
+        let expired = await store?.expireRecent(now: now) == true
+        // While paused nothing replaces the last sample; after 15 minutes it is no longer shown, whatever the retention.
+        let stale = snapshot.availability == .available && now.timeIntervalSince(snapshot.timestamp) > 900
+        guard expired || stale else { return }
+        if expired { memoryHistoryRevision += 1 }
+        if stale {
             snapshot = .empty; snapshot.availability = .stale
-            applications = []; projects = []
-            selectedProcess = nil; selectedGroupID = nil; historyEntity = "system"
+            applications = []; projects = []; selectedProcess = nil
+            if settings.retention == .off { selectedGroupID = nil; historyEntity = "system" }
         }
         await syncStore()
     }
@@ -635,17 +665,34 @@ final class AppModel {
         if name.isEmpty { settings.aliases.removeValue(forKey: id) } else { settings.aliases[id] = name }
         Task { await saveSettings() }
     }
-    func exclude(_ id: String, projects: Bool, excluded: Bool) {
-        guard !settingsLoading else { return }
-        if projects { if excluded { settings.excludedProjects.insert(id) } else { settings.excludedProjects.remove(id) } }
-        else { if excluded { settings.excludedApplications.insert(id) } else { settings.excludedApplications.remove(id) } }
+    /// Applies a settings change, or returns it unapplied when it would delete saved history, so the view asks first.
+    func changeOrAsk(_ change: @escaping (inout HistorySettings) -> Void) async -> PendingHistoryDeletion? {
+        guard !settingsLoading else { return nil }
+        var proposed = settings
+        change(&proposed)
+        let impact = await store?.deletionImpact(of: proposed) ?? HistoryDeletionImpact()
+        guard impact.isEmpty else { return PendingHistoryDeletion(impact: impact, change: change) }
+        self.change(change)
+        return nil
+    }
+    func change(_ change: (inout HistorySettings) -> Void) {
+        guard !settingsLoading, !quitting else { return }
+        change(&settings)
         Task { await saveSettings() }
+    }
+    static func exclusion(_ id: String, projects: Bool, excluded: Bool) -> (inout HistorySettings) -> Void {
+        { settings in
+            if projects { if excluded { settings.excludedProjects.insert(id) } else { settings.excludedProjects.remove(id) } }
+            else { if excluded { settings.excludedApplications.insert(id) } else { settings.excludedApplications.remove(id) } }
+        }
     }
     func clearHistory() async {
         guard !quitting else { return }
         benchmarkSession?.invalidate("History was cleared during the run.")
         generation += 1
         clearingHistory = true
+        notificationEpoch += 1
+        notifier?.withdrawAll()
         invalidateHistoryPresentation()
         overviewSourceCleared = true
         overviewPresentation = OverviewPresentation()
@@ -669,6 +716,8 @@ final class AppModel {
         await syncStore()
     }
     func retryStore() async {
+        // Only saving failed: reloading would drop what memory still holds, so try the save again.
+        if storeReadable, storeError != nil { await store?.flush(); await syncStore(); return }
         settingsLoading = true
         await store?.load()
         await importSavedSettings()
@@ -677,6 +726,7 @@ final class AppModel {
     }
     func dismissAlert(_ event: AlertEvent) {
         dismissedAlertIDs.insert(event.id); alertEvents.removeAll { $0.id == event.id }
+        notifier?.withdraw([event.id.uuidString])
         Task { if let dismissed = await alerts.dismiss(event.id) { await store?.recordAlerts([dismissed]) }; await syncStore() }
     }
     func previewStop(_ process: ProcessSample) async -> StopPreview {
@@ -685,7 +735,7 @@ final class AppModel {
         guard activeGeneration == generation, !paused, !sleeping, !locked, !clearingHistory else {
             return .unavailable(process: process, reason: localized("Monitoring is suspended; review after resuming."))
         }
-        return await actions.preview(process: snapshot.processes.first { $0.identity == process.identity } ?? process, snapshot: snapshot)
+        return await actions.preview(process: snapshot.processes.first { $0.identity == process.identity } ?? process, snapshot: snapshot, projectBoundaries: settings.projectBoundaries)
     }
     func confirmStop(_ preview: StopPreview, confirmed: Bool, developmentConfirmed: Bool = false) async -> StopResult {
         await finishStop(preview, confirmed: confirmed) {
@@ -716,7 +766,8 @@ final class AppModel {
         guard !settingsLoading else { return }
         if enabled {
             do {
-                let allowed = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+                guard let notifier else { throw CocoaError(.featureUnsupported) }
+                let allowed = try await notifier.requestAuthorization()
                 settings.notificationsEnabled = allowed
                 await saveSettings()
                 if !allowed { error = localized("Notifications were not allowed. In-app alerts remain available.") }
@@ -741,12 +792,18 @@ final class AppModel {
             return event.title
         }
     }
-    private func deliver(_ event: AlertEvent) async {
-        let content = UNMutableNotificationContent()
-        content.title = "Amid · " + alertHeadline(event)
-        content.body = event.detail
-        do { try await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: event.id.uuidString, content: content, trigger: nil)) }
-        catch { self.error = localized("Notification delivery failed. The event remains in Alerts.") }
+    func deliver(_ event: AlertEvent) async {
+        guard let notifier else { return }
+        let epoch = notificationEpoch, id = event.id.uuidString
+        do { try await notifier.add(id: id, title: "Amid · " + alertHeadline(event), body: event.detail) }
+        catch { self.error = localized("Notification delivery failed. The event remains in Alerts."); return }
+        // Dismissed, cleared or purged while it was being delivered.
+        if epoch != notificationEpoch || dismissedAlertIDs.contains(event.id) { notifier.withdraw([id]) }
+    }
+    private func withdrawNotifications(except kept: Set<String>) async {
+        guard let notifier else { return }
+        let removed = await notifier.delivered().filter { !kept.contains($0) }
+        if !removed.isEmpty { notifier.withdraw(removed) }
     }
     private func installLifecycleObservers() {
         let center = NSWorkspace.shared.notificationCenter

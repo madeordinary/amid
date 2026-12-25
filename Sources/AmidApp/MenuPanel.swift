@@ -48,7 +48,14 @@ struct MenuPanel: View {
                 HStack(spacing: 8) {
                     chip(localizedFormat("%ld projects", model.projects.count), symbol: "folder") { open(.projects) }
                     chip(localizedFormat("%ld listeners", OverviewPresentation.listenerCount(model.snapshot.processes)), symbol: "network") { open(.ports) }
-                    chip(localizedFormat("%ld alerts", model.alertEvents.filter { $0.recoveredAt == nil }.count), symbol: "bell") { open(.alerts) }
+                    chip(localizedFormat("%ld alerts", model.openAlertCount), symbol: "bell") { open(.alerts) }
+                }
+            }
+            StoreErrorNotice(model: model)
+            if let error = model.error {
+                HStack {
+                    Notice(title: localized("Something needs attention"), detail: error, symbol: "exclamationmark.circle")
+                    Button("Dismiss") { model.dismissError() }
                 }
             }
             if let offer = model.updateOffer {

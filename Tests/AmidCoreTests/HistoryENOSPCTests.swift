@@ -42,8 +42,9 @@ final class HistoryENOSPCTests: XCTestCase, @unchecked Sendable {
             let failedMetadata = await store.metadata()
             let failedQuery = await store.history(entityID: "system", since: prior.since, until: prior.until)
             XCTAssertNotNil(failedMetadata.error)
-            XCTAssertNotNil(failedQuery.error)
-            XCTAssertTrue(failedQuery.points.isEmpty)
+            XCTAssertTrue(failedMetadata.readable, "Only saving fails; committed history stays usable.")
+            XCTAssertNil(failedQuery.error)
+            XCTAssertGreaterThanOrEqual(failedQuery.points.count, prior.points.count)
             // Existing committed generations are checked individually; failed staging leftovers are not confused with committed rows.
             try volume.validateMount()
             for (name, hash) in committed {
@@ -52,7 +53,10 @@ final class HistoryENOSPCTests: XCTestCase, @unchecked Sendable {
 
             try volume.releaseFiller()
             try volume.validateMount()
-            let restored = HistoryStore(directory: directory, keyProvider: provider)
+            // A copy stands for an app that died while the disk was full: it loads exactly what was committed.
+            let afterCrash = volume.mount.appendingPathComponent("after-crash", isDirectory: true)
+            try FileManager.default.copyItem(at: directory, to: afterCrash)
+            let restored = HistoryStore(directory: afterCrash, keyProvider: provider)
             await restored.load()
             let recovered = await restored.history(entityID: "system", since: prior.since, until: prior.until)
             let recoveredMetadata = await restored.metadata()
@@ -62,6 +66,18 @@ final class HistoryENOSPCTests: XCTestCase, @unchecked Sendable {
             let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
             XCTAssertEqual(try encoder.encode(recovered.points), try encoder.encode(prior.points))
             XCTAssertFalse(recovered.points.contains { $0.cpu.maximum == 88 })
+            // The app that kept running saves again by itself at the next minute, including the minute held in memory.
+            var later = Snapshot(timestamp: base.addingTimeInterval(130), availability: .available)
+            later.system.cpuPercent = 20
+            await store.ingest(later)
+            let resumedMetadata = await store.metadata()
+            XCTAssertNil(resumedMetadata.error)
+            await store.flush()
+            let reloaded = HistoryStore(directory: directory, keyProvider: provider)
+            await reloaded.load()
+            let resumed = await reloaded.history(entityID: "system", since: prior.since, until: prior.until)
+            XCTAssertNil(resumed.error)
+            XCTAssertEqual(resumed.points.reduce(0) { $0 + $1.samples }, 3, "No sample was lost")
             print("OWNED_ENOSPC fillerErrno=\(ENOSPC) fillerBytes=\(filledBytes) committedFiles=\(committed.count) recoveredRecords=\(recovered.points.count)")
             try volume.cleanup()
         } catch {
