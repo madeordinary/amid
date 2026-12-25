@@ -24,6 +24,7 @@ final class AppModel {
     /// Hidden until Amid quits. An ended agent never comes back under the same ID.
     private var dismissedLeftovers: Set<String> = []
     var leftovers: [AgentLeftover] { agents.leftovers.filter { !dismissedLeftovers.contains($0.id) } }
+    private func forgetAgents() { agentTracker.reset(); dismissedLeftovers = []; selectedAgentID = nil }
     func dismissLeftover(_ id: String) { dismissedLeftovers.insert(id) }
     /// Tests show made-up agents without sampling this Mac.
     func showAgentsForTesting(_ activity: AgentActivity, applications groups: [ResourceGroup] = []) { agents = activity; applications = groups }
@@ -669,7 +670,7 @@ final class AppModel {
         if expired { memoryHistoryRevision += 1 }
         if stale {
             snapshot = .empty; snapshot.availability = .stale
-            applications = []; projects = []; selectedProcess = nil
+            applications = []; projects = []; agents = AgentActivity(); selectedProcess = nil
             if settings.retention == .off { selectedGroupID = nil; historyEntity = "system" }
         }
         await syncStore()
@@ -735,7 +736,7 @@ final class AppModel {
         overviewSourceCleared = true
         overviewPresentation = OverviewPresentation()
         snapshot = .empty
-        applications = []; projects = []; agents = AgentActivity(); agentTracker.reset()
+        applications = []; projects = []; agents = AgentActivity(); forgetAgents()
         recentHistoryPoints = []; recentHistoryNames = ["system": "System"]
         selectedProcess = nil; selectedGroupID = nil
         historyEntity = "system"
@@ -871,7 +872,7 @@ final class AppModel {
         if sleeping || locked {
             await store?.clearMemory()
             // Without saved history nothing may outlive a lock; otherwise only memory remembers who started what.
-            if settings.retention == .off { agentTracker.reset(); await alerts.reset() }
+            if settings.retention == .off { forgetAgents(); await alerts.reset() }
             else { await alerts.suspendObservation() }
             snapshot = .empty; snapshot.availability = sleeping ? .sleeping : .unavailable
             applications = []; projects = []; agents = AgentActivity()

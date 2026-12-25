@@ -46,6 +46,18 @@ final class AgentsScreenTests: XCTestCase {
         model.showAgentsForTesting(activity([leftover([process(1)]), AgentLeftover(sessionID: "t", tool: .codex, projectPath: nil, lastSeen: base, endedBy: base, processes: [process(2)])]))
         XCTAssertEqual(model.leftovers.map(\.id), ["t"])
     }
+    func testOldAgentsAreNotShownAfterALongPause() async {
+        let model = model(), now = Date(); model.settings.retention = .week
+        model.snapshot = Snapshot(timestamp: now, processes: [process(1)], cadence: 5, expectedCadence: 5, availability: .available)
+        model.showAgentsForTesting(activity([leftover([process(1)])])); model.settings.paused = true
+        await model.expireMemoryHistory(now: now.addingTimeInterval(890)); XCTAssertEqual(model.leftovers.count, 1)
+        await model.expireMemoryHistory(now: now.addingTimeInterval(910)); XCTAssertTrue(model.leftovers.isEmpty)
+    }
+    func testClearingHistoryForgetsAgents() async {
+        let model = model(); model.showAgentsForTesting(activity([leftover([process(1)])])); model.dismissLeftover("s"); model.selectedAgentID = "s"
+        await model.clearHistory(); XCTAssertNil(model.selectedAgentID)
+        model.showAgentsForTesting(activity([leftover([process(1)])])); XCTAssertEqual(model.leftovers.count, 1, "The dismissal is forgotten too")
+    }
     func testKeepAwakeChoicesEndWhenTheySay() throws {
         XCTAssertEqual(KeepAwakeChoice.oneHour.end(after: base), base.addingTimeInterval(3600)); XCTAssertEqual(KeepAwakeChoice.eightHours.end(after: base), base.addingTimeInterval(8 * 3600))
         let morning = KeepAwakeChoice.morning.end(after: base); XCTAssertEqual(Calendar.current.component(.hour, from: morning), 7)
