@@ -1,0 +1,74 @@
+import XCTest
+import IOKit.pwr_mgt
+@testable import AmidCore
+
+final class KeepAwakeTests: XCTestCase, @unchecked Sendable {
+    private let base = Date(timeIntervalSince1970: 1_800_000_000)
+    private var night: KeepAwakeSession { KeepAwakeSession(startedAt: base, endsAt: base.addingTimeInterval(8 * 3600)) }
+    private func battery(_ percent: Double?, heat: PowerReading.Heat? = .nominal, on: Bool? = true) -> PowerReading { PowerReading(onBattery: on, batteryPercent: percent, heat: heat, hasBattery: true) }
+    private let desktop = PowerReading(onBattery: nil, batteryPercent: nil, heat: .nominal, hasBattery: false)
+    private func after(_ seconds: Double) -> Date { base.addingTimeInterval(seconds) }
+
+    func testASessionAlwaysEndsAndNeverRunsPastADay() {
+        var policy = KeepAwakePolicy()
+        XCTAssertNil(policy.evaluate(night, reading: desktop, now: after(8 * 3600 - 1)))
+        XCTAssertEqual(policy.evaluate(night, reading: desktop, now: after(8 * 3600)), .timeReached)
+        XCTAssertEqual(KeepAwakeSession(startedAt: base, endsAt: .distantFuture).endsAt, after(24 * 3600))
+        let backwards = KeepAwakeSession(startedAt: base, endsAt: after(-60))
+        XCTAssertEqual(policy.evaluate(backwards, reading: desktop, now: base), .timeReached)
+    }
+    func testTheBatteryFloorEndsItOnlyOnBattery() {
+        var policy = KeepAwakePolicy(batteryFloor: 20)
+        XCTAssertNil(policy.evaluate(night, reading: battery(21), now: base))
+        XCTAssertEqual(policy.evaluate(night, reading: battery(20), now: base), .lowBattery(percent: 20))
+        XCTAssertNil(policy.evaluate(night, reading: battery(5, on: false), now: base), "Charging")
+        XCTAssertEqual(policy.evaluate(night, reading: battery(5, on: nil), now: base), .lowBattery(percent: 5), "An unknown source counts as battery")
+        XCTAssertEqual(KeepAwakePolicy(batteryFloor: 0).batteryFloor, 10); XCTAssertEqual(KeepAwakePolicy(batteryFloor: 99).batteryFloor, 50)
+    }
+    func testCriticalHeatEndsItAnywhereAndSustainedHeatOnlyOnBattery() {
+        var policy = KeepAwakePolicy()
+        XCTAssertEqual(policy.evaluate(night, reading: battery(90, heat: .critical, on: false), now: base), .heat)
+        XCTAssertNil(policy.evaluate(night, reading: battery(90, heat: .serious), now: after(0)))
+        XCTAssertNil(policy.evaluate(night, reading: battery(90, heat: .serious), now: after(599)))
+        XCTAssertNil(policy.evaluate(night, reading: battery(90, heat: .fair), now: after(600)), "Cooling down starts the count again")
+        XCTAssertNil(policy.evaluate(night, reading: battery(90, heat: .serious), now: after(601)))
+        XCTAssertEqual(policy.evaluate(night, reading: battery(90, heat: .serious), now: after(1201)), .heat)
+        var plugged = KeepAwakePolicy()
+        for second in stride(from: 0.0, through: 7200, by: 600) { XCTAssertNil(plugged.evaluate(night, reading: battery(90, heat: .serious, on: false), now: after(second))) }
+    }
+    func testMissingReadingsEndItOnBatteryAfterFiveMinutes() {
+        for missing in [battery(nil), battery(80, heat: nil), battery(80, on: nil)] {
+            var policy = KeepAwakePolicy()
+            XCTAssertNil(policy.evaluate(night, reading: missing, now: after(0))); XCTAssertNil(policy.evaluate(night, reading: missing, now: after(299)))
+            XCTAssertEqual(policy.evaluate(night, reading: missing, now: after(300)), .noPowerReading)
+        }
+        var recovered = KeepAwakePolicy()
+        XCTAssertNil(recovered.evaluate(night, reading: battery(nil), now: after(0))); XCTAssertNil(recovered.evaluate(night, reading: battery(80), now: after(200)))
+        XCTAssertNil(recovered.evaluate(night, reading: battery(nil), now: after(400)))
+        var noBattery = KeepAwakePolicy()
+        XCTAssertNil(noBattery.evaluate(night, reading: .init(onBattery: nil, batteryPercent: nil, heat: nil, hasBattery: false), now: after(3600)))
+    }
+    func testUntilAnHourIsTheNextOneEvenAcrossAClockChange() throws {
+        var calendar = Calendar(identifier: .gregorian); calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        func date(_ month: Int, _ day: Int, _ hour: Int, _ minute: Int = 0) throws -> Date { try XCTUnwrap(calendar.date(from: DateComponents(year: 2027, month: month, day: day, hour: hour, minute: minute))) }
+        XCTAssertEqual(KeepAwakeSession.until(hour: 7, after: try date(1, 10, 23), calendar: calendar), try date(1, 11, 7))
+        XCTAssertEqual(KeepAwakeSession.until(hour: 7, after: try date(1, 10, 6, 59), calendar: calendar), try date(1, 10, 7))
+        XCTAssertEqual(KeepAwakeSession.until(hour: 7, after: try date(1, 10, 7), calendar: calendar), try date(1, 11, 7))
+        let spring = try XCTUnwrap(KeepAwakeSession.until(hour: 7, after: try date(3, 13, 23), calendar: calendar))
+        XCTAssertEqual(spring, try date(3, 14, 7)); XCTAssertEqual(spring.timeIntervalSince(try date(3, 13, 23)), 7 * 3600, "The night the clocks go forward is an hour shorter")
+    }
+    /// Real, but harmless: an idle-sleep hold of this test process, gone when it is released.
+    @MainActor func testTheRealHoldIsTakenExtendedAndReleased() throws {
+        func held() -> [[String: Any]] {
+            var all: Unmanaged<CFDictionary>?
+            guard IOPMCopyAssertionsByProcess(&all) == kIOReturnSuccess, let owners = all?.takeRetainedValue() as? [NSNumber: [[String: Any]]] else { return [] }
+            return (owners[NSNumber(value: getpid())] ?? []).filter { $0[kIOPMAssertionNameKey] as? String == "Amid keep awake" }
+        }
+        let hold = IOKitPowerAssertion()
+        guard hold.hold(for: 30) else { throw XCTSkip("macOS refused a power assertion here") }
+        XCTAssertEqual(held().count, 1); XCTAssertEqual(held().first?[kIOPMAssertionTypeKey] as? String, kIOPMAssertPreventUserIdleSystemSleep)
+        XCTAssertTrue(hold.hold(for: 60)); XCTAssertEqual(held().count, 1, "Extending never leaves a second hold behind")
+        hold.release(); XCTAssertTrue(held().isEmpty)
+        XCTAssertTrue(hold.hold(for: 30)); hold.release(); hold.release(); XCTAssertTrue(held().isEmpty)
+    }
+}
