@@ -999,3 +999,7 @@
 "Both start off. You can change them in Settings. This build makes no update requests." = "Both start off. You can change them in Settings. This build makes no update requests.";
 "5 seconds in the background; 2 seconds in detail; 10 seconds on battery or elevated thermal state. Sleep, a locked screen and fast user switching stop collection; the time is shown as a gap. Wake starts fresh counter baselines." = "5 seconds in the background; 2 seconds in detail; 10 seconds on battery or elevated thermal state. Sleep, a locked screen and fast user switching stop collection; the time is shown as a gap. Wake starts fresh counter baselines.";
 "Saved totals are included because one app or project can't be taken out of them afterwards." = "Saved totals are included because one app or project can't be taken out of them afterwards.";
+
+/* MemoryHolders.swift, AlertEngine.swift */
+"Virtual machine" = "Virtual machine";
+"Largest in memory: %@." = "Largest in memory: %@.";

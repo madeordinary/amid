@@ -1,0 +1,60 @@
+import Foundation
+import Observation
+import AmidCore
+
+/// Runs one keep-awake session. It has its own timer because monitoring stops on pause and screen lock, and a session must
+/// not. Kept in memory only: after a quit or a crash the Mac sleeps normally again.
+@MainActor @Observable
+final class KeepAwakeController {
+    private(set) var session: KeepAwakeSession?
+    /// Why the last session ended, until the next one starts.
+    private(set) var lastEnd: KeepAwakeEnd?
+    /// macOS dropped the hold during the session and Amid had to take it again, so the Mac may have slept.
+    private(set) var interrupted = false
+    @ObservationIgnored private var policy = KeepAwakePolicy()
+    @ObservationIgnored private var timer: Task<Void, Never>?
+    @ObservationIgnored private let holder: any PowerAssertionHolding
+    @ObservationIgnored private let reading: @MainActor () -> PowerReading
+    @ObservationIgnored private let clock: @MainActor () -> Date
+    static let checkInterval: TimeInterval = 30
+    /// Longer than a check, so a slow one changes nothing; short enough that a hung Amid soon lets the Mac sleep.
+    static let holdLength: TimeInterval = 600
+
+    init(holder: any PowerAssertionHolding = IOKitPowerAssertion(), reading: @escaping @MainActor () -> PowerReading = { .current() }, clock: @escaping @MainActor () -> Date = { Date() }) {
+        self.holder = holder; self.reading = reading; self.clock = clock
+    }
+    /// Starts a session, or replaces the running one's end time.
+    func start(until end: Date, batteryFloor: Int) {
+        timer?.cancel()
+        let now = clock()
+        session = KeepAwakeSession(startedAt: now, endsAt: end); policy = KeepAwakePolicy(batteryFloor: batteryFloor); lastEnd = nil; interrupted = false
+        check()
+        guard session != nil else { return }
+        timer = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let wait = self?.nextWait else { return }
+                try? await Task.sleep(for: .seconds(wait), tolerance: .seconds(min(5, wait / 4)))
+                guard !Task.isCancelled else { return }
+                self?.check()
+            }
+        }
+    }
+    func stop() { if session != nil { end(.stopped) } }
+    /// One check: the rules first, then the hold. "Awake" is shown only while macOS confirms it.
+    func check() {
+        guard let session else { return }
+        let now = clock()
+        if let reason = policy.evaluate(session, reading: reading(), now: now) { end(reason); return }
+        let length = min(Self.holdLength, session.endsAt.timeIntervalSince(now))
+        switch holder.hold(for: length) {
+        case .held: break
+        case .retaken: interrupted = true
+        case .refused: end(.refused)
+        }
+    }
+    private var nextWait: TimeInterval? { session.map { max(0.5, min(Self.checkInterval, $0.endsAt.timeIntervalSince(clock()))) } }
+    private func end(_ reason: KeepAwakeEnd) {
+        timer?.cancel(); timer = nil
+        holder.release(); session = nil; lastEnd = reason
+    }
+}

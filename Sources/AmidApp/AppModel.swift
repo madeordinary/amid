@@ -17,6 +17,10 @@ final class AppModel {
         }
     }
     private(set) var menuPressureText = localized("Unavailable")
+    /// Running agents and what ended ones left behind; live only, never saved.
+    private(set) var agents = AgentActivity()
+    @ObservationIgnored var agentTracker = AgentTracker()
+    let keepAwake = KeepAwakeController()
     var settings = HistorySettings() {
         didSet {
             settingsRevision += 1
@@ -369,14 +373,16 @@ final class AppModel {
         }
         let acceptedSnapshot = collected
         let groupingToken = pipelineProfile?.begin(.grouping)
-        let groups = await Task.detached(priority: .utility) {
-            (ResourceGroup.applications(acceptedSnapshot), ResourceGroup.projects(acceptedSnapshot))
+        let groups = await Task.detached(priority: .utility) { [agentTracker] in
+            var tracker = agentTracker
+            let activity = tracker.observe(acceptedSnapshot)
+            return (ResourceGroup.applications(acceptedSnapshot), ResourceGroup.projects(acceptedSnapshot), activity, tracker)
         }.value
         pipelineProfile?.end(groupingToken)
         guard activeGeneration == generation, !sleeping, !locked, !paused else { return }
         let publicationToken = pipelineProfile?.begin(.publication)
         snapshot = collected
-        applications = groups.0; projects = groups.1
+        applications = groups.0; projects = groups.1; agents = groups.2; agentTracker = groups.3
         lastRefresh = collected.timestamp
         overviewSourceCleared = false
         updateOverviewPresentation()
@@ -389,7 +395,7 @@ final class AppModel {
         guard activeGeneration == generation, !sleeping, !locked, !paused else { return }
         let alertsToken = pipelineProfile?.begin(.alerts)
         let observedEpoch = notificationEpoch
-        let events = await alerts.evaluate(collected, applications: groups.0)
+        let events = await alerts.evaluate(collected, applications: groups.0, sessions: groups.2.sessions)
         pipelineProfile?.end(alertsToken)
         guard activeGeneration == generation, !sleeping, !locked, !paused else { return }
         let recordToken = pipelineProfile?.begin(.alertRecord)
@@ -701,7 +707,7 @@ final class AppModel {
         overviewSourceCleared = true
         overviewPresentation = OverviewPresentation()
         snapshot = .empty
-        applications = []; projects = []
+        applications = []; projects = []; agents = AgentActivity(); agentTracker.reset()
         recentHistoryPoints = []; recentHistoryNames = ["system": "System"]
         selectedProcess = nil; selectedGroupID = nil
         historyEntity = "system"
@@ -836,10 +842,11 @@ final class AppModel {
         await actions.resetObservation()
         if sleeping || locked {
             await store?.clearMemory()
-            if settings.retention == .off { await alerts.reset() }
+            // Without saved history nothing may outlive a lock; otherwise only memory remembers who started what.
+            if settings.retention == .off { agentTracker.reset(); await alerts.reset() }
             else { await alerts.suspendObservation() }
             snapshot = .empty; snapshot.availability = sleeping ? .sleeping : .unavailable
-            applications = []; projects = []
+            applications = []; projects = []; agents = AgentActivity()
             recentHistoryPoints = []; recentHistoryNames = ["system": "System"]
             selectedProcess = nil; selectedGroupID = nil
             historyEntity = "system"
@@ -929,6 +936,7 @@ final class AppModel {
         benchmarkSession?.invalidate("The application quit before benchmark completion.")
         benchmarkSession?.finish(active: false)
         if let phase = benchmarkSession?.evidence.phase { pipelineProfile?.finish(benchmarkPhase:phase.rawValue) }
+        keepAwake.stop()
         quitFromGeneration = generation
         generation += 1; loop?.cancel(); benchmarkTask?.cancel()
         selectedProcess = nil; selectedGroupID = nil

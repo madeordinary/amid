@@ -18,6 +18,22 @@
 			<string>%ld active alerts</string>
 		</dict>
 	</dict>
+	<key>%ld agents</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@count@</string>
+		<key>count</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>ld</string>
+			<key>one</key>
+			<string>%ld agent</string>
+			<key>other</key>
+			<string>%ld agents</string>
+		</dict>
+	</dict>
 	<key>%ld groups</key>
 	<dict>
 		<key>NSStringLocalizedFormatKey</key>

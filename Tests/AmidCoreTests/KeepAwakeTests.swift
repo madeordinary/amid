@@ -65,10 +65,14 @@ final class KeepAwakeTests: XCTestCase, @unchecked Sendable {
             return (owners[NSNumber(value: getpid())] ?? []).filter { $0[kIOPMAssertionNameKey] as? String == "Amid keep awake" }
         }
         let hold = IOKitPowerAssertion()
-        guard hold.hold(for: 30) else { throw XCTSkip("macOS refused a power assertion here") }
+        guard hold.hold(for: 30) == .held else { throw XCTSkip("macOS refused a power assertion here") }
         XCTAssertEqual(held().count, 1); XCTAssertEqual(held().first?[kIOPMAssertionTypeKey] as? String, kIOPMAssertPreventUserIdleSystemSleep)
-        XCTAssertTrue(hold.hold(for: 60)); XCTAssertEqual(held().count, 1, "Extending never leaves a second hold behind")
+        XCTAssertEqual(hold.hold(for: 60), .held); XCTAssertEqual(held().count, 1, "Extending never leaves a second hold behind")
         hold.release(); XCTAssertTrue(held().isEmpty)
-        XCTAssertTrue(hold.hold(for: 30)); hold.release(); hold.release(); XCTAssertTrue(held().isEmpty)
+        // An expired hold is taken again, and says so.
+        XCTAssertEqual(hold.hold(for: 0.2), .held, "The last moment of a session is not a refusal")
+        for _ in 0..<50 where !held().isEmpty { Thread.sleep(forTimeInterval: 0.1) }
+        XCTAssertTrue(held().isEmpty); XCTAssertEqual(hold.hold(for: 30), .retaken); XCTAssertEqual(held().count, 1)
+        hold.release(); hold.release(); XCTAssertTrue(held().isEmpty)
     }
 }

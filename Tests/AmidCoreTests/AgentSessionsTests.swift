@@ -104,4 +104,28 @@ final class AgentSessionsTests: XCTestCase, @unchecked Sendable {
         }
         for path in ["/usr/local/bin/node", "/usr/bin/swift", "/Applications/Claude.app/Contents/Helpers/chrome-native-host"] { XCTAssertNil(AgentTool(runtime: Sampler.runtime(path)), path) }
     }
+    func testMemoryHoldersCountEachProcessOnceAndHonorExclusions() {
+        func sized(_ value: ProcessSample, _ bytes: UInt64, app: String, name: String) -> ProcessSample { var value = value; value.memoryBytes = bytes; value.applicationID = app; value.applicationName = name; return value }
+        let vm = "executable:/System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine"
+        let all = [sized(claude(100), 200, app: "tool:claude", name: "claude"), sized(process(101, parent: 100, project: "/work/secret"), 300, app: "node", name: "node"),
+                   sized(process(300), 50, app: "node", name: "node"), sized(process(400), 7000, app: vm, name: "com.apple.Virtualization.VirtualMachine"), sized(claude(200, project: "/work/api"), 100, app: "tool:claude", name: "claude")]
+        var tracker = AgentTracker(); let sample = snapshot(0, all), sessions = tracker.observe(sample).sessions, groups = ResourceGroup.applications(sample)
+        let holders = MemoryHolder.largest(9, applications: groups, sessions: sessions)
+        XCTAssertEqual(holders.map(\.kind), [.virtualMachine, .agents(count: 2), .application("node")]); XCTAssertEqual(holders.map(\.memoryBytes), [7000, 600, 50])
+        XCTAssertEqual(holders.reduce(0) { $0 + $1.memoryBytes }, all.reduce(0) { $0 + ($1.memoryBytes ?? 0) })
+        XCTAssertEqual(MemoryHolder.largest(1, applications: groups, sessions: sessions).count, 1)
+        let permitted = MemoryHolder.largest(9, applications: groups, sessions: sessions) { $0.projectPath == "/work/secret" || $0.applicationID == vm }
+        XCTAssertEqual(permitted.map(\.memoryBytes), [300, 50], "The excluded server and virtual machine are left out")
+        XCTAssertTrue(MemoryHolder.largest(9, applications: groups, sessions: sessions) { _ in true }.isEmpty)
+    }
+    func testAPressureAlertNamesTheLargestHoldersButNeverAnExcludedApp() async {
+        let engine = AlertEngine(); var settings = AlertSettings(); settings.excludedApplications = ["executable:/fixture/301"]; await engine.updateSettings(settings)
+        var events: [AlertEvent] = []
+        for second in stride(from: 0.0, through: 60, by: 5) {
+            var sample = snapshot(second, [process(300, memory: 5_000_000_000), process(301, memory: 9_000_000_000)]); sample.system.memory.pressure = .critical
+            events += await engine.evaluate(sample)
+        }
+        XCTAssertEqual(events.map(\.category), [.memoryPressure])
+        XCTAssertTrue(events[0].detail.contains("Largest in memory: p300 "), events[0].detail); XCTAssertFalse(events[0].detail.contains("p301"))
+    }
 }

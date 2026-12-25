@@ -1,0 +1,72 @@
+import XCTest
+@testable import AmidCore
+@testable import AmidApp
+
+@MainActor
+private final class FakeHold: PowerAssertionHolding {
+    var next: PowerHoldResult = .held, lengths: [TimeInterval] = [], releases = 0
+    func hold(for seconds: TimeInterval) -> PowerHoldResult { lengths.append(seconds); return next }
+    func release() { releases += 1 }
+}
+
+@MainActor
+final class KeepAwakeControllerTests: XCTestCase {
+    private let base = Date(timeIntervalSince1970: 1_800_000_000)
+    private var now = Date(), power = PowerReading(onBattery: true, batteryPercent: 80, heat: .nominal, hasBattery: true)
+    private func controller(_ hold: FakeHold) -> KeepAwakeController { now = base; return KeepAwakeController(holder: hold, reading: { self.power }, clock: { self.now }) }
+
+    func testAHoldIsRenewedInShortStepsAndDroppedAtTheEnd() {
+        let hold = FakeHold(), awake = controller(hold)
+        awake.start(until: base.addingTimeInterval(700), batteryFloor: 20)
+        XCTAssertEqual(hold.lengths, [600]); XCTAssertEqual(awake.session?.endsAt, base.addingTimeInterval(700))
+        now = base.addingTimeInterval(300); awake.check(); XCTAssertEqual(hold.lengths, [600, 400], "Never held past the end")
+        now = base.addingTimeInterval(700); awake.check()
+        XCTAssertNil(awake.session); XCTAssertEqual(awake.lastEnd, .timeReached); XCTAssertEqual(hold.releases, 1)
+        awake.check(); awake.stop(); XCTAssertEqual(hold.lengths.count, 2); XCTAssertEqual(awake.lastEnd, .timeReached, "Stopping an ended session changes nothing")
+    }
+    func testItIsNeverShownAsAwakeWhenMacOSRefuses() {
+        let hold = FakeHold(), awake = controller(hold); hold.next = .refused
+        awake.start(until: base.addingTimeInterval(3600), batteryFloor: 20)
+        XCTAssertNil(awake.session); XCTAssertEqual(awake.lastEnd, .refused)
+        hold.next = .held; awake.start(until: base.addingTimeInterval(3600), batteryFloor: 20)
+        XCTAssertNotNil(awake.session); XCTAssertNil(awake.lastEnd); XCTAssertFalse(awake.interrupted)
+        hold.next = .retaken; awake.check(); XCTAssertTrue(awake.interrupted); XCTAssertNotNil(awake.session)
+        awake.stop(); XCTAssertEqual(awake.lastEnd, .stopped)
+    }
+    func testTheChosenBatteryFloorEndsIt() {
+        let hold = FakeHold(), awake = controller(hold)
+        awake.start(until: base.addingTimeInterval(3600), batteryFloor: 40)
+        power.batteryPercent = 41; awake.check(); XCTAssertNotNil(awake.session)
+        power.batteryPercent = 40; awake.check(); XCTAssertEqual(awake.lastEnd, .lowBattery(percent: 40)); XCTAssertEqual(hold.releases, 1)
+        awake.start(until: base.addingTimeInterval(3600), batteryFloor: 40)
+        XCTAssertNil(awake.session, "It does not start below the floor either"); XCTAssertEqual(hold.lengths.count, 2)
+    }
+    func testItsOwnTimerEndsIt() async throws {
+        let hold = FakeHold(), awake = KeepAwakeController(holder: hold, reading: { self.power })
+        awake.start(until: Date().addingTimeInterval(0.6), batteryFloor: 20); XCTAssertNotNil(awake.session)
+        for _ in 0..<60 where awake.session != nil { try await Task.sleep(for: .milliseconds(100)) }
+        XCTAssertEqual(awake.lastEnd, .timeReached)
+    }
+    func testLockingForgetsAgentsOnlyWithoutSavedHistoryAndClearAlwaysDoes() async throws {
+        let agent = ProcessSample(identity: .init(bootID: "b", pid: 9, uid: 501, startSeconds: 1, startMicroseconds: 0), executable: "/x/claude", name: "claude", runtime: "Claude Code CLI",
+                                  applicationID: "x", applicationName: "claude", groupingReason: "fixture")
+        var server = agent; server.identity.pid = 10; server.runtime = nil; server.parentPID = 9
+        func remembers(_ model: AppModel) -> Bool {
+            // Without its agent, the server is known only if the tracker still remembers who started it.
+            server.parentPID = 1; var tracker = model.agentTracker
+            _ = tracker.observe(Snapshot(timestamp: base.addingTimeInterval(5), processes: [server], cadence: 5, expectedCadence: 5, availability: .available))
+            return !tracker.observe(Snapshot(timestamp: base.addingTimeInterval(700), processes: [server], cadence: 5, expectedCadence: 5, availability: .available)).leftovers.isEmpty
+        }
+        for (retention, kept) in [(HistoryRetention.week, true), (.off, false)] {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("amid-owned-agents-" + UUID().uuidString); defer { try? FileManager.default.removeItem(at: directory) }
+            let model = AppModel(store: HistoryStore(directory: directory, keyProvider: EphemeralHistoryKeyProvider()), arguments: ["Amid"])
+            model.settings.retention = retention; await model.saveSettings()
+            server.parentPID = 9
+            _ = model.agentTracker.observe(Snapshot(timestamp: base, processes: [agent, server], cadence: 5, expectedCadence: 5, availability: .available))
+            XCTAssertTrue(remembers(model))
+            await model.setSuspension("screen", enabled: true)
+            XCTAssertEqual(remembers(model), kept, "\(retention)"); XCTAssertTrue(model.agents.sessions.isEmpty)
+            await model.clearHistory(); XCTAssertFalse(remembers(model))
+        }
+    }
+}

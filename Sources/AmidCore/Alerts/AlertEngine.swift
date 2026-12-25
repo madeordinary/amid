@@ -85,7 +85,7 @@ public actor AlertEngine {
     public func forgetEvents(except kept: Set<UUID>) { retained.removeAll { !kept.contains($0.id) } }
     public func reset() { windows.removeAll(); listenerSince.removeAll(); retained.removeAll(); lastNotification.removeAll(); lastSample = nil; normalSince = nil }
     /// `applications` may carry `ResourceGroup.applications(snapshot)` already computed for this same snapshot.
-    public func evaluate(_ snapshot: Snapshot, applications: [ResourceGroup]? = nil) -> [AlertEvent] {
+    public func evaluate(_ snapshot: Snapshot, applications: [ResourceGroup]? = nil, sessions: [AgentSession] = []) -> [AlertEvent] {
         let now = snapshot.timestamp
         if let lastSample, now <= lastSample { return [] }
         let discontinuity = lastSample.map { now.timeIntervalSince($0) > max(30,(snapshot.expectedCadence ?? snapshot.cadence) * 2.5) } ?? false
@@ -129,10 +129,18 @@ public actor AlertEngine {
                 }
             } else if category != .memoryPressure, openKeys.contains(key), (category == .diskCapacity || now.timeIntervalSince(opened) >= duration), let index = retained.lastIndex(where: { $0.category == category && $0.entityID == entity && $0.recoveredAt == nil }), (recoveryCondition?(points) ?? !condition(category == .diskCapacity ? ArraySlice([Point(time:now,value:value,method:method)]) : points)) { retained[index].observationSuspended = false; retained[index].recoveredAt = now; retained[index].updatedAt = now; retained[index].notificationEligible = false; updates.append(retained[index]) }
         }
+        /// Names what is large, never what is to blame. Saved and sent as a notification, so exclusions apply.
+        func holders() -> String {
+            let largest = MemoryHolder.largest(3, applications: applications ?? ResourceGroup.applications(snapshot, sortedByMemory: false), sessions: sessions) { process in
+                settings.excludedApplications.contains(process.applicationID) || (process.projectPath.map { settings.excludedProjects.contains($0) } ?? false)
+            }
+            guard !largest.isEmpty else { return "" }
+            return " " + localizedFormat("Largest in memory: %@.", largest.map { $0.title + " " + ByteCountFormatter.string(fromByteCount: Int64(clamping: $0.memoryBytes), countStyle: .memory) }.joined(separator: ", "))
+        }
         let pressure = snapshot.system.memory.pressure
-        observe(.memoryPressure,"system", pressure == .unknown ? nil : (pressure == .normal ? 0 : 1),60,condition: { $0.allSatisfy { $0.value == 1 } },detail:localized("Warning or critical memory pressure sustained for 60 seconds."))
+        observe(.memoryPressure,"system", pressure == .unknown ? nil : (pressure == .normal ? 0 : 1),60,condition: { $0.allSatisfy { $0.value == 1 } },detail:localized("Warning or critical memory pressure sustained for 60 seconds.") + holders())
         if pressure == .normal { if normalSince == nil { normalSince = now }; if now.timeIntervalSince(normalSince!) >= 300, let i = retained.lastIndex(where: { $0.category == .memoryPressure && $0.recoveredAt == nil }) { retained[i].recoveredAt = now; retained[i].updatedAt = now; retained[i].notificationEligible = false; updates.append(retained[i]) } } else { normalSince = nil }
-        observe(.swapGrowth,"system", pressure == .warning || pressure == .critical ? snapshot.system.memory.swapUsed.map { Double($0) } : nil,900,condition: { ($0.last!.value - $0.first!.value) >= 1073741824 },detail:localized("Swap increased at least 1 GiB over 15 minutes with warning or critical pressure."))
+        observe(.swapGrowth,"system", pressure == .warning || pressure == .critical ? snapshot.system.memory.swapUsed.map { Double($0) } : nil,900,condition: { ($0.last!.value - $0.first!.value) >= 1073741824 },detail:localized("Swap increased at least 1 GiB over 15 minutes with warning or critical pressure.") + holders())
         if pressure == .normal, snapshot.system.memory.swapUsed != nil, let i = retained.lastIndex(where: { $0.category == .swapGrowth && $0.recoveredAt == nil }) {
             retained[i].observationSuspended = false; retained[i].recoveredAt = now; retained[i].updatedAt = now; retained[i].notificationEligible = false; updates.append(retained[i])
         }
