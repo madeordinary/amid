@@ -22,6 +22,7 @@ public struct ProcessIdentity: Hashable, Codable, Sendable, Identifiable {
     public var startSeconds: UInt64
     public var startMicroseconds: UInt64
     public var id: String { "\(bootID):\(uid):\(pid):\(startSeconds):\(startMicroseconds)" }
+    public var startDate: Date { Date(timeIntervalSince1970: Double(startSeconds) + Double(startMicroseconds) / 1_000_000) }
     public init(bootID: String, pid: Int32, uid: UInt32, startSeconds: UInt64, startMicroseconds: UInt64) {
         self.bootID = bootID; self.pid = pid; self.uid = uid
         self.startSeconds = startSeconds; self.startMicroseconds = startMicroseconds

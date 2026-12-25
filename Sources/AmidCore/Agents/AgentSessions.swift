@@ -1,0 +1,144 @@
+import Foundation
+
+/// A coding agent Amid recognizes from its executable alone. A tool that runs as a Node script (Gemini CLI, some Copilot
+/// installs) is only `node` here, and stays unrecognized: telling it apart would mean reading its arguments.
+public enum AgentTool: String, Sendable, CaseIterable {
+    case claudeCode = "Claude Code CLI", codex = "Codex CLI", antigravity = "Antigravity CLI", copilot = "GitHub Copilot CLI", opencode = "opencode"
+    public init?(runtime: String?) { guard let runtime, let tool = AgentTool(rawValue: runtime) else { return nil }; self = tool }
+    /// Product names, so not localized.
+    public var title: String {
+        switch self {
+        case .claudeCode: "Claude Code"
+        case .codex: "Codex"
+        case .antigravity: "Antigravity"
+        case .copilot: "GitHub Copilot"
+        case .opencode: "opencode"
+        }
+    }
+}
+
+/// One running agent: the outermost agent process and everything Amid saw it start. An agent started by another agent
+/// belongs to the outer one, so every process is counted in at most one session.
+public struct AgentSession: Identifiable, Sendable {
+    public let tool: AgentTool
+    public let root: ProcessSample
+    /// The agent first, then the rest in snapshot order.
+    public let processes: [ProcessSample]
+    public var id: String { root.id }
+    public var projectPath: String? { root.projectPath }
+    public var startedAt: Date { root.identity.startDate }
+    public var usage: ResourceGroup { ResourceGroup(id: id, name: tool.title, processes: processes) }
+    /// Ports opened by what the agent started. The agent's own private loopback port says nothing about its work.
+    public var listeners: [Endpoint] { processes.dropFirst().filter { AgentTool(runtime: $0.runtime) == nil }.flatMap(\.endpoints) }
+}
+
+/// Processes an agent started that are still running after it ended. Never evidence that they are safe to stop: a server may
+/// have been left on purpose.
+public struct AgentLeftover: Identifiable, Sendable {
+    public let sessionID: String
+    public let tool: AgentTool
+    public let projectPath: String?
+    /// The agent ended between these two samples. They are far apart when Amid was not watching.
+    public let lastSeen: Date, endedBy: Date
+    public let processes: [ProcessSample]
+    public var id: String { sessionID }
+    public var usage: ResourceGroup { ResourceGroup(id: id, name: tool.title, processes: processes) }
+    public var listeners: [Endpoint] { processes.flatMap(\.endpoints) }
+}
+
+public struct AgentActivity: Sendable {
+    public var sessions: [AgentSession] = []
+    public var leftovers: [AgentLeftover] = []
+    public init() {}
+}
+
+/// Follows which agent started which process, from the parent recorded in each sample. Kept in memory only. It cannot see a
+/// process that started and lost its parent between two samples, or before Amid launched; those are never guessed.
+public struct AgentTracker: Sendable {
+    private struct Origin: Sendable { let tool: AgentTool; let projectPath: String?; var lastSeen: Date; var endedBy: Date? }
+    private var origins: [ProcessIdentity: Origin] = [:]
+    private var owners: [ProcessIdentity: ProcessIdentity] = [:]
+    /// Agents hand work to a successor, and helpers take a moment to exit; neither is left over.
+    public static let grace: TimeInterval = 600
+    public init() {}
+    public mutating func reset() { origins.removeAll(); owners.removeAll() }
+
+    public mutating func observe(_ snapshot: Snapshot) -> AgentActivity {
+        // A failed reading says nothing about what has ended.
+        guard snapshot.availability == .available else { return AgentActivity() }
+        let processes = snapshot.processes, now = snapshot.timestamp
+        guard !owners.isEmpty || processes.contains(where: { AgentTool(runtime: $0.runtime) != nil }) else { return AgentActivity() }
+        var index: [Int32: Int] = Dictionary(minimumCapacity: processes.count)
+        for (position, process) in processes.enumerated() { index[process.identity.pid] = position }
+        func parent(_ position: Int) -> Int? {
+            let child = processes[position]
+            guard child.parentPID > 1, let candidate = index[child.parentPID], candidate != position else { return nil }
+            // A parent that started after its child is another process that took over the PID.
+            return processes[candidate].identity.startDate <= child.identity.startDate ? candidate : nil
+        }
+        var living: [Int?] = Array(repeating: nil, count: processes.count), visited = [Bool](repeating: false, count: processes.count)
+        /// The outermost running agent above this process, or itself.
+        func agent(_ start: Int) -> Int? {
+            var path: [Int] = [], position: Int? = start
+            while let current = position, !visited[current] { visited[current] = true; path.append(current); position = parent(current) }
+            var found = position.flatMap { living[$0] }
+            for current in path.reversed() {
+                if found == nil, AgentTool(runtime: processes[current].runtime) != nil { found = current }
+                living[current] = found
+            }
+            return living[start]
+        }
+        var nextOwners: [ProcessIdentity: ProcessIdentity] = [:], nextOrigins: [ProcessIdentity: Origin] = [:]
+        for position in processes.indices {
+            let identity = processes[position].identity
+            if let root = agent(position) {
+                let session = processes[root]
+                nextOwners[identity] = session.identity
+                if nextOrigins[session.identity] == nil, let tool = AgentTool(runtime: session.runtime) {
+                    nextOrigins[session.identity] = Origin(tool: tool, projectPath: session.projectPath, lastSeen: now)
+                }
+            }
+        }
+        /// A detached process keeps the session it was seen in, and passes it on to what it starts.
+        func inherited(_ start: Int) -> ProcessIdentity? {
+            var position: Int? = start, steps = 0
+            while let current = position, steps <= processes.count {
+                if let owner = owners[processes[current].identity] { return owner }
+                position = parent(current); steps += 1
+            }
+            return nil
+        }
+        for position in processes.indices where living[position] == nil {
+            let identity = processes[position].identity
+            guard let owner = inherited(position) else { continue }
+            if nextOrigins[owner] == nil {
+                guard var origin = origins[owner] else { continue }
+                // An update can rename a running agent's file, which loses its label but does not end it.
+                if let root = index[owner.pid], processes[root].identity == owner { origin.lastSeen = now }
+                else if origin.endedBy == nil { origin.endedBy = now }
+                nextOrigins[owner] = origin
+            }
+            nextOwners[identity] = owner
+        }
+        owners = nextOwners; origins = nextOrigins
+
+        var members: [ProcessIdentity: [ProcessSample]] = [:], roots: [ProcessIdentity: ProcessSample] = [:]
+        for process in processes {
+            guard let owner = owners[process.identity] else { continue }
+            if owner == process.identity { roots[owner] = process } else { members[owner, default: []].append(process) }
+        }
+        var activity = AgentActivity()
+        for (owner, origin) in origins {
+            if let root = roots[owner] {
+                activity.sessions.append(AgentSession(tool: origin.tool, root: root, processes: [root] + (members[owner] ?? [])))
+            } else if let endedBy = origin.endedBy, now.timeIntervalSince(endedBy) >= Self.grace, let left = members[owner] {
+                activity.leftovers.append(AgentLeftover(sessionID: owner.id, tool: origin.tool, projectPath: origin.projectPath,
+                                                        lastSeen: origin.lastSeen, endedBy: endedBy, processes: left))
+            }
+        }
+        // Oldest first, so rows keep their places while usage changes.
+        activity.sessions.sort { ($0.startedAt, $0.id) < ($1.startedAt, $1.id) }
+        activity.leftovers.sort { ($0.endedBy, $0.id) < ($1.endedBy, $1.id) }
+        return activity
+    }
+}

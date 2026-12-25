@@ -1,0 +1,107 @@
+import XCTest
+@testable import AmidCore
+
+final class AgentSessionsTests: XCTestCase, @unchecked Sendable {
+    private let base = Date(timeIntervalSince1970: 1_800_000_000)
+    private func process(_ pid: Int32, parent: Int32 = 1, runtime: String? = nil, project: String? = nil, port: UInt16? = nil, start: UInt64? = nil,
+                         cpu: Double? = 1, memory: UInt64? = 100) -> ProcessSample {
+        ProcessSample(identity: .init(bootID: "fixture", pid: pid, uid: 501, startSeconds: start ?? UInt64(1000 + pid), startMicroseconds: 0), parentPID: parent,
+                      executable: "/fixture/\(pid)", name: "p\(pid)", runtime: runtime, cpuPercent: cpu, memoryBytes: memory, memoryMethod: .footprint,
+                      projectPath: project, applicationID: "executable:/fixture/\(pid)", applicationName: "p\(pid)", groupingReason: "fixture",
+                      endpoints: port.map { [Endpoint(address: "127.0.0.1", port: $0, family: "IPv4", scope: "Loopback")] } ?? [], portAvailability: .available, observedSince: base)
+    }
+    private func claude(_ pid: Int32, parent: Int32 = 1, project: String? = "/work/site", port: UInt16? = nil) -> ProcessSample {
+        process(pid, parent: parent, runtime: "Claude Code CLI", project: project, port: port)
+    }
+    private func snapshot(_ seconds: Double, _ processes: [ProcessSample], _ availability: Availability = .available) -> Snapshot {
+        Snapshot(timestamp: base.addingTimeInterval(seconds), processes: processes, cadence: 5, expectedCadence: 5, availability: availability)
+    }
+    private func pids(_ processes: [ProcessSample]) -> [Int32] { processes.map(\.identity.pid) }
+
+    func testEachAgentIsOneRowWithEverythingItStarted() {
+        var tracker = AgentTracker()
+        let activity = tracker.observe(snapshot(0, [process(50), claude(100, parent: 50, port: 61000), process(101, parent: 100, port: 3000), process(102, parent: 101),
+                                                    claude(200, parent: 50, project: "/work/api"), process(201, parent: 200), process(300)]))
+        XCTAssertEqual(activity.sessions.map { pids($0.processes) }, [[100, 101, 102], [200, 201]])
+        XCTAssertEqual(activity.sessions.map(\.projectPath), ["/work/site", "/work/api"])
+        XCTAssertEqual(activity.sessions[0].usage.memoryBytes, 300); XCTAssertEqual(activity.sessions[0].usage.cpuPercent, 3)
+        XCTAssertEqual(activity.sessions[0].listeners.map(\.port), [3000], "The agent's own private port is not a server it started")
+        XCTAssertTrue(activity.leftovers.isEmpty)
+    }
+    func testAnAgentStartedByAnAgentBelongsToTheOuterOne() {
+        var tracker = AgentTracker()
+        let nested = process(120, parent: 110, runtime: "Codex CLI")
+        // Listed before its ancestors: the result must not depend on snapshot order.
+        let activity = tracker.observe(snapshot(0, [process(130, parent: 120), nested, process(110, parent: 100), claude(100)]))
+        XCTAssertEqual(activity.sessions.count, 1); XCTAssertEqual(activity.sessions[0].tool, .claudeCode)
+        XCTAssertEqual(pids(activity.sessions[0].processes), [100, 130, 120, 110])
+    }
+    func testAReusedParentPIDAndAParentLoopNeverJoinASession() {
+        var tracker = AgentTracker()
+        let orphan = process(90, parent: 100, start: 500) // Older than the agent that now has its parent's PID.
+        let a = process(210, parent: 211, start: 900), b = process(211, parent: 210, start: 900)
+        let activity = tracker.observe(snapshot(0, [orphan, claude(100), a, b]))
+        XCTAssertEqual(activity.sessions.map { pids($0.processes) }, [[100]])
+    }
+    func testADetachedProcessStaysWithItsRunningSession() {
+        var tracker = AgentTracker()
+        _ = tracker.observe(snapshot(0, [claude(100), process(101, parent: 100), process(102, parent: 101)]))
+        let activity = tracker.observe(snapshot(5, [claude(100), process(102, parent: 1), process(103, parent: 102)]))
+        XCTAssertEqual(activity.sessions.map { pids($0.processes) }, [[100, 102, 103]])
+    }
+    func testWhatOutlivesItsAgentIsLeftOverAfterTheGracePeriod() {
+        var tracker = AgentTracker()
+        _ = tracker.observe(snapshot(0, [claude(100), process(101, parent: 100, port: 3000)]))
+        let server = process(101, parent: 1, port: 3000)
+        XCTAssertTrue(tracker.observe(snapshot(5, [server])).leftovers.isEmpty, "Helpers take a moment to exit")
+        XCTAssertTrue(tracker.observe(snapshot(600, [server])).leftovers.isEmpty)
+        let left = tracker.observe(snapshot(605, [server, process(102, parent: 101)])).leftovers
+        XCTAssertEqual(left.count, 1); XCTAssertEqual(pids(left[0].processes), [101, 102], "What a leftover starts is left over too")
+        XCTAssertEqual(left[0].tool, .claudeCode); XCTAssertEqual(left[0].projectPath, "/work/site"); XCTAssertEqual(left[0].listeners.map(\.port), [3000])
+        XCTAssertEqual(left[0].lastSeen, base); XCTAssertEqual(left[0].endedBy, base.addingTimeInterval(5))
+        XCTAssertTrue(tracker.observe(snapshot(610, [process(900)])).leftovers.isEmpty)
+        XCTAssertTrue(tracker.observe(snapshot(2000, [process(101, port: 3000, start: 9999)])).leftovers.isEmpty, "A new process at the same PID was never the agent's")
+    }
+    func testANestedAgentThatOutlivesTheOuterOneBecomesItsOwnSession() {
+        var tracker = AgentTracker()
+        let inner = process(110, parent: 100, runtime: "Codex CLI", project: "/work/site"), work = process(111, parent: 110)
+        XCTAssertEqual(tracker.observe(snapshot(0, [claude(100), inner, work, process(120, parent: 100)])).sessions.map { pids($0.processes) }, [[100, 110, 111, 120]])
+        let orphan = process(110, parent: 1, runtime: "Codex CLI", project: "/work/site")
+        _ = tracker.observe(snapshot(5, [orphan, work, process(120)]))
+        let activity = tracker.observe(snapshot(700, [orphan, work, process(120)]))
+        XCTAssertEqual(activity.sessions.map { pids($0.processes) }, [[110, 111]]); XCTAssertEqual(activity.sessions[0].tool, .codex)
+        XCTAssertEqual(activity.leftovers.map { pids($0.processes) }, [[120]], "Only what no running agent owns is left over")
+    }
+    func testAnAgentWhoseFileWasRenamedByAnUpdateIsStillRunning() {
+        var tracker = AgentTracker()
+        _ = tracker.observe(snapshot(0, [claude(100), process(101, parent: 100)]))
+        var renamed = claude(100); renamed.runtime = nil
+        for second in [5.0, 700, 1400] {
+            let activity = tracker.observe(snapshot(second, [renamed, process(101, parent: 100)]))
+            XCTAssertEqual(activity.sessions.map { pids($0.processes) }, [[100, 101]], "\(second)"); XCTAssertTrue(activity.leftovers.isEmpty)
+        }
+        _ = tracker.observe(snapshot(1405, [process(101)]))
+        let left = tracker.observe(snapshot(2100, [process(101)])).leftovers
+        XCTAssertEqual(left.first?.lastSeen, base.addingTimeInterval(1400)); XCTAssertEqual(left.first?.endedBy, base.addingTimeInterval(1405))
+    }
+    func testAFailedReadingEndsNothingAndResetForgetsEverything() {
+        var tracker = AgentTracker()
+        _ = tracker.observe(snapshot(0, [claude(100), process(101, parent: 100)]))
+        _ = tracker.observe(snapshot(5, [], .unavailable))
+        XCTAssertEqual(tracker.observe(snapshot(10, [claude(100), process(101)])).sessions.map { pids($0.processes) }, [[100, 101]])
+        tracker.reset()
+        XCTAssertTrue(tracker.observe(snapshot(700, [process(101)])).leftovers.isEmpty)
+    }
+    func testADesktopAppIsNotItsCommandLineTool() {
+        for path in ["/Applications/Claude.app/Contents/MacOS/Claude", "/Applications/Codex.app/Contents/MacOS/Codex", "/Applications/Copilot.app/Contents/MacOS/Copilot"] {
+            XCTAssertNil(Sampler.runtime(path), path)
+        }
+        for (path, tool) in [("/Users/me/.local/share/claude/versions/bundles/2.1.358@ab12/claude.app/Contents/MacOS/claude", AgentTool.claudeCode),
+                             ("/Users/me/.local/share/claude/versions/2.1.358", .claudeCode), ("/Users/me/.codex/packages/standalone/releases/0.180.0/bin/codex", .codex),
+                             ("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex", .codex), ("/Users/me/.local/bin/agy", .antigravity),
+                             ("/opt/homebrew/bin/copilot", .copilot), ("/Users/me/.opencode/bin/opencode", .opencode)] {
+            XCTAssertEqual(AgentTool(runtime: Sampler.runtime(path)), tool, path)
+        }
+        for path in ["/usr/local/bin/node", "/usr/bin/swift", "/Applications/Claude.app/Contents/Helpers/chrome-native-host"] { XCTAssertNil(AgentTool(runtime: Sampler.runtime(path)), path) }
+    }
+}

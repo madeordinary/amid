@@ -297,9 +297,17 @@ public actor Sampler {
         if parts.count >= 3, parts[parts.count - 2] == "versions", parts[parts.count - 3] == "claude",
            let version = parts.last, version.first?.isNumber == true, version.contains("."),
            version.allSatisfy({ $0.isNumber || $0 == "." }) { return "Claude Code CLI" }
-        if name == "codex" { return "Codex CLI" }
-        if name == "claude" { return "Claude Code CLI" }
-        if name == "gemini" { return "Gemini CLI" }
+        // A desktop app may share its tool's name (Claude.app, Codex.app), so an app's main executable is not the tool. Claude
+        // Code's own bundle, claude.app, is.
+        let desktopApp = parts.count >= 4 && parts[parts.count - 2] == "MacOS" && parts[parts.count - 4].hasSuffix(".app") && parts[parts.count - 4] != "claude.app"
+        if !desktopApp {
+            if name == "codex" { return "Codex CLI" }
+            if name == "claude" { return "Claude Code CLI" }
+            if name == "gemini" { return "Gemini CLI" }
+            if name == "agy" { return "Antigravity CLI" }
+            if name == "copilot" { return "GitHub Copilot CLI" }
+            if name == "opencode" { return "opencode" }
+        }
         if name == "ollama" { return "Ollama" }
         let pythonVersion = name.hasPrefix("python3.") && !name.dropFirst(8).isEmpty &&
             name.dropFirst(8).split(separator: ".", omittingEmptySubsequences: false).allSatisfy {
