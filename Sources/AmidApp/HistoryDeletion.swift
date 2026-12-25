@@ -16,9 +16,10 @@ struct PendingHistoryDeletion {
         if impact.projects > 0 { parts.append(localizedFormat("%ld saved projects", impact.projects)) }
         if impact.quietProcesses { parts.append(localized("Other quiet processes")) }
         if !parts.isEmpty {
-            sentences.append(localizedFormat("The saved history of %@ will be deleted, because saved totals can't be split afterwards. Related alerts and Stop records may go too.", parts.formatted(.list(type: .and))))
+            sentences.append(localizedFormat("The saved history of %@ will be deleted, with any related alerts and Stop records.", parts.formatted(.list(type: .and))))
+            if impact.quietProcesses || (impact.applications > 0 && impact.projects > 0) { sentences.append(localized("Saved totals are included because one app or project can't be taken out of them afterwards.")) }
         }
-        sentences.append(localized("This can't be undone. New samples are recorded as usual."))
+        sentences.append(localized("This can't be undone."))
         return sentences.joined(separator: " ")
     }
 }

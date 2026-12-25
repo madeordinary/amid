@@ -988,8 +988,8 @@
 "Delete and Continue" = "Delete and Continue";
 "All saved measurements, alerts and Stop records will be deleted. This can't be undone." = "All saved measurements, alerts and Stop records will be deleted. This can't be undone.";
 "Saved history older than %@ will be deleted." = "Saved history older than %@ will be deleted.";
-"The saved history of %@ will be deleted, because saved totals can't be split afterwards. Related alerts and Stop records may go too." = "The saved history of %@ will be deleted, because saved totals can't be split afterwards. Related alerts and Stop records may go too.";
-"This can't be undone. New samples are recorded as usual." = "This can't be undone. New samples are recorded as usual.";
+"The saved history of %@ will be deleted, with any related alerts and Stop records." = "The saved history of %@ will be deleted, with any related alerts and Stop records.";
+"This can't be undone." = "This can't be undone.";
 "Recent history isn't being saved" = "Recent history isn't being saved";
 "Save now" = "Save now";
 "Retry history access" = "Retry history access";
@@ -998,3 +998,4 @@
 "All of these start off. You can change them in Settings." = "All of these start off. You can change them in Settings.";
 "Both start off. You can change them in Settings. This build makes no update requests." = "Both start off. You can change them in Settings. This build makes no update requests.";
 "5 seconds in the background; 2 seconds in detail; 10 seconds on battery or elevated thermal state. Sleep, a locked screen and fast user switching stop collection; the time is shown as a gap. Wake starts fresh counter baselines." = "5 seconds in the background; 2 seconds in detail; 10 seconds on battery or elevated thermal state. Sleep, a locked screen and fast user switching stop collection; the time is shown as a gap. Wake starts fresh counter baselines.";
+"Saved totals are included because one app or project can't be taken out of them afterwards." = "Saved totals are included because one app or project can't be taken out of them afterwards.";

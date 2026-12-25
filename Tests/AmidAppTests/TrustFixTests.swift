@@ -120,6 +120,9 @@ final class TrustFixTests: XCTestCase {
         XCTAssertEqual(model.settings.excludedApplications, [], "Unchanged until confirmed; quitting now deletes nothing")
         let message = PendingHistoryDeletion.message(pending.impact)
         XCTAssertTrue(message.contains("1 saved app"), message); XCTAssertTrue(message.contains("can't be undone"), message)
+        XCTAssertFalse(message.contains("totals"), "The reason for totals appears only when totals go: " + message)
+        var wide = pending.impact; wide.projects = 2; wide.quietProcesses = true
+        XCTAssertTrue(PendingHistoryDeletion.message(wide).contains("totals")); XCTAssertTrue(PendingHistoryDeletion.message(wide).contains("2 saved projects"))
         let before = await store.entities().count; XCTAssertEqual(before, 2)
         model.change(pending.change)
         XCTAssertEqual(model.settings.excludedApplications, ["bundle:/Applications/Editor.app"])
