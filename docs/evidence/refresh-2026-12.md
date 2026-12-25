@@ -155,3 +155,38 @@ Source `74cf840` shows Amid's Dock icon only while one of its windows is open. E
 - A preference change made while Clear is running can be lost (see the declined review items above).
 - Losing the update key means one manual reinstall. Amid requires a signed feed and never lets a feed failure expire, so a feed signed with a replacement key is refused. The encrypted offline backup of the key is the recovery plan.
 - An `exec` of the same binary keeps cached path and project metadata until the 30-second refresh. An exec into a different binary is detected in the same sample from rusage's executable UUID. Stop re-verifies the running code independently.
+
+## Trust fixes (0.1.0 build 6)
+
+Source `49668ad` groups every installed version of a tool as one app, asks before a setting deletes saved history, retries failed saves and deletions, marks unsaved time as a gap, and updates Sparkle to 2.11.1. The published image comes from this commit.
+
+- **Tests.** The full suite at `49668ad`: 390 run, 26 opt-in skips, 0 failures. The full-disk, Keychain and eight live Stop fixtures were then run separately and passed. New regression tests failed against the old behavior first.
+- **Review.** Gemini Neon reviewed the plan, the app and Stop code, history storage and app identity, and asked for changes each time. Its last review, of the final storage code, approved it with two minor issues left for the next build: under a parent folder that is itself named like a version, an older version's custom name can win; and two exclusion changes that both fail to save, then only partly recover across a minute boundary, can drop up to a minute of Other and project rows.
+- **Signing.** The same release scripts as build 5, from a clean export. Apple accepted the app and then `Amid.dmg`; both are stapled. The image and its mounted app passed Gatekeeper (`source=Notarized Developer ID`) and the pre-distribution check, and the mounted app matched the release app file for file (157 entries).
+- **Hash.** `Amid.dmg` SHA-256 `18b27aa5c417f28441f7b57777b368b0b60e548c2ccd22b54f6882ef5dda0482`.
+- **Published.** The draft's assets were downloaded again and checked against the signed feed, then published on 2026-12-24 as the latest release, `v0.1.0-build6`, tagged at `49668ad`. The release link and `releases/latest/download/Amid.dmg` returned the same bytes without GitHub credentials.
+- **Not checked.** The pause icon in the real menu bar, removal of delivered notifications, MacBook lid and battery, macOS 15, a clean Mac and VoiceOver.
+
+### CPU target missed
+
+Two 30-minute hidden runs of the signed app on the 16 GB M1 Mac mini, now on macOS 27.3.1, with a fresh seeded 7-day store each. Both completed with no unavailable samples, no invalid reasons and a longest gap of 5.7 s. Both exceed the 0.5% CPU target and stay under 150 MiB.
+
+| Run | Host load (1 min) | Samples | CPU (% of one core) | CPU per sample | Peak RSS |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1 | median 12, up to 379: another project's simulator and Xcode build | 339 | 0.610 | 32.4 ms | 84.7 MiB |
+| 2 | median 1.7; rose in the last two minutes | 348 | 0.663 | 34.3 ms | 119.6 MiB |
+
+In run 2 every two-minute interval after startup was between 0.61% and 0.71%, so other work does not explain the miss.
+
+The signed builds 4, 5 and 6 then ran at the same time, so each saw the same load, clock speed and processes: three rounds of 120 s after a 30 s warmup, with the launch order rotated.
+
+| Round | Build 4 | Build 5 | Build 6 |
+| --- | ---: | ---: | ---: |
+| 1 | 0.633 | 0.618 | 0.641 |
+| 2 | 0.477 | 0.469 | 0.486 |
+| 3 | 0.536 | 0.500 | 0.489 |
+| Mean | 0.549 | 0.529 | 0.539 |
+
+- **Not a build 6 regression.** The builds differ by far less than the rounds do. Instructions agree: 15.3, 14.5 and 15.6 million per second.
+- **Cause unknown.** Build 4 averaged 0.478% in 180 s runs on 2026-12-03. The mini was updated to macOS 27.3.1 on 2026-12-22. In one short build 6 run on a quiet host the processor averaged 1.4 GHz, against about 2.2 GHz under load, so the same work took more CPU time. Neither is shown to explain the change.
+- **Published anyway.** The owner approved publishing with the miss disclosed, because build 5 uses as much and build 6 fixes how history and exclusions are kept.
