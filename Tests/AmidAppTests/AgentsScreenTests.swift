@@ -86,9 +86,12 @@ final class AgentsScreenTests: XCTestCase {
         let directory = ProcessInfo.processInfo.environment["AMID_RENDER_DIRECTORY"]
         for (name, scheme) in [("light", ColorScheme.light), ("dark", .dark)] {
             let background = Color(nsColor: .windowBackgroundColor)
-            for (kind, view) in [("panel", AnyView(MenuPanel(model: model))), ("agents", AnyView(AgentsScreen(model: model).frame(width: 940, height: 1100)))] {
+            for (kind, view) in [("panel", AnyView(MenuPanel(model: model))), ("agents", AnyView(AgentsScreen(model: model).frame(width: 940, height: 1100))), ("window", AnyView(MainWindow(model: model).frame(width: 1180, height: 780)))] {
                 let host = NSHostingView(rootView: view.background(background).environment(\.colorScheme, scheme)); host.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
-                host.frame = NSRect(origin: .zero, size: host.fittingSize); host.layoutSubtreeIfNeeded()
+                host.frame = NSRect(origin: .zero, size: host.fittingSize)
+                // Never put on screen; a split view only lays itself out inside a window.
+                let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false); window.isReleasedWhenClosed = false
+                window.contentView = host; host.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.2)); model.fullWindowVisible = true; host.layoutSubtreeIfNeeded()
                 let image = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds)); host.cacheDisplay(in: host.bounds, to: image)
                 XCTAssertGreaterThan(image.pixelsHigh, 200)
                 if let directory { try XCTUnwrap(image.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: directory).appendingPathComponent("\(kind)-\(name).png")) }
