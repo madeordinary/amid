@@ -20,7 +20,30 @@ final class AppModel {
     /// Running agents and what ended ones left behind; live only, never saved.
     private(set) var agents = AgentActivity()
     @ObservationIgnored var agentTracker = AgentTracker()
-    let keepAwake = KeepAwakeController()
+    let keepAwake: KeepAwakeController
+    /// Hidden until Amid quits. An ended agent never comes back under the same ID.
+    private var dismissedLeftovers: Set<String> = []
+    var leftovers: [AgentLeftover] { agents.leftovers.filter { !dismissedLeftovers.contains($0.id) } }
+    func dismissLeftover(_ id: String) { dismissedLeftovers.insert(id) }
+    /// Tests show made-up agents without sampling this Mac.
+    func showAgentsForTesting(_ activity: AgentActivity, applications groups: [ResourceGroup] = []) { agents = activity; applications = groups }
+    var selectedAgentID: String?
+    func openAgent(_ id: String?) { if let id { selectedAgentID = id }; destination = .agents }
+    func agentName(_ projectPath: String?) -> String {
+        projectPath.map { alias($0, fallback: URL(fileURLWithPath: $0).lastPathComponent) } ?? localized("No project")
+    }
+    func holderName(_ holder: MemoryHolder) -> String {
+        if case .application(let id) = holder.kind { return displayName(id, fallback: holder.title) }
+        return holder.title
+    }
+    func startKeepAwake(_ choice: KeepAwakeChoice) {
+        guard !settingsLoading, !quitting else { return }
+        keepAwake.start(choice, batteryFloor: settings.keepAwakeBatteryFloor)
+    }
+    func setKeepAwakeBatteryFloor(_ floor: Int) {
+        settings.keepAwakeBatteryFloor = floor; keepAwake.setBatteryFloor(floor)
+        Task { await saveSettings() }
+    }
     var settings = HistorySettings() {
         didSet {
             settingsRevision += 1
@@ -170,9 +193,11 @@ final class AppModel {
     var updatesSupported: Bool { makeUpdater != nil }
     init(store: HistoryStore? = nil, arguments: [String] = CommandLine.arguments,
          updateService: (@MainActor () -> (any UpdateService)?)? = nil, notifier: (any AlertNotifier)? = nil, updateDefaults: UserDefaults = .standard,
+         keepAwake: KeepAwakeController? = nil,
          currentBuild: String? = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
          releaseChannel: String? = Bundle.main.object(forInfoDictionaryKey: "AmidReleaseChannel") as? String) {
         self.store = store
+        self.keepAwake = keepAwake ?? KeepAwakeController()
         let verification = arguments.contains("--verification") || arguments.contains("--performance-verification")
         makeUpdater = verification ? nil : updateService
         // A verification launch shares the installed app's identity, so it must not touch that app's notifications.
@@ -253,14 +278,17 @@ final class AppModel {
         default: return cpu() + " · " + memory()
         }
     }
-    /// Paused, or macOS reporting warning or critical memory pressure; the panel names the level.
-    var menuSymbol: String { paused ? "pause.circle" : pressureAttention ? "exclamationmark.triangle" : "circle.hexagongrid" }
+    /// Paused, macOS reporting warning or critical memory pressure (the panel names the level), or kept awake.
+    var menuSymbol: String {
+        paused ? "pause.circle" : pressureAttention ? "exclamationmark.triangle" : keepAwake.session != nil ? "cup.and.saucer.fill" : "circle.hexagongrid"
+    }
     /// Spoken menu bar value: the shown numbers plus the pressure level, so VoiceOver never depends on the icon.
     var menuAccessibilityValue: String {
-        guard !paused else { return localized("Monitoring paused") }
+        let awake = keepAwake.session.map { ". " + awakeUntilText($0.endsAt) } ?? ""
+        guard !paused else { return localized("Monitoring paused") + awake }
         let pressure = localizedFormat("Memory pressure %@", menuPressureText)
         let title = menuTitle
-        return title.isEmpty ? pressure : title + ". " + pressure
+        return (title.isEmpty ? pressure : title + ". " + pressure) + awake
     }
     /// Alias first, then a readable name for well-known shared services, then the observed name.
     func displayName(_ id: String, fallback: String) -> String { settings.aliases[id] ?? friendlyGroupName(fallback) }

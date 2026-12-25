@@ -15,6 +15,14 @@ public struct MemoryHolder: Identifiable, Sendable {
         case .application: name
         }
     }
+    /// Nothing says which agent or app asked for a virtual machine or a Simulator.
+    public var isShared: Bool {
+        switch kind {
+        case .virtualMachine: true
+        case .application(let id): id.hasPrefix("simruntime:")
+        case .agents: false
+        }
+    }
     static func isVirtualMachine(_ applicationID: String) -> Bool { applicationID.hasSuffix("/com.apple.Virtualization.VirtualMachine") }
 
     /// `excluded` leaves processes out entirely, for text that is saved or sent as a notification.

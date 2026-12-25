@@ -50,7 +50,7 @@ Preview builds receive preview releases.
 
 ## Using Amid
 
-- **Command-1** to **Command-7** switch between Overview, Applications, Projects, Ports, History, Alerts and Settings.
+- **Command-1** to **Command-8** switch between Overview, Agents, Applications, Projects, Ports, History, Alerts and Settings.
 - **Command-R** refreshes now; **Command-Shift-P** pauses or resumes monitoring.
 - Rename or exclude an app or project from its inspector. Add a project root in Settings when Amid groups a nested workspace too broadly.
 - Closing the window keeps Amid in the menu bar, and its Dock icon goes away until you open a window again. **Quit** in the menu panel exits.

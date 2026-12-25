@@ -219,6 +219,7 @@ public struct ResourceGroup: Identifiable, Sendable {
     public var id: String
     public var name: String
     public var processes: [ProcessSample]
+    public init(id: String, name: String, processes: [ProcessSample]) { self.id = id; self.name = name; self.processes = processes }
     // Allocation-free; same summation order as compactMap + reduce(0, +).
     public var cpuPercent: Double? {
         var sum = 0.0, known = false

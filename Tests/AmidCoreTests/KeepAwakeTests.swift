@@ -75,4 +75,10 @@ final class KeepAwakeTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(held().isEmpty); XCTAssertEqual(hold.hold(for: 30), .retaken); XCTAssertEqual(held().count, 1)
         hold.release(); hold.release(); XCTAssertTrue(held().isEmpty)
     }
+    func testTheBatteryFloorIsSavedAndStaysInRange() throws {
+        var settings = HistorySettings(); XCTAssertEqual(settings.keepAwakeBatteryFloor, 20); settings.keepAwakeBatteryFloor = 40
+        XCTAssertEqual(try JSONDecoder().decode(HistorySettings.self, from: JSONEncoder().encode(settings)).keepAwakeBatteryFloor, 40)
+        XCTAssertEqual(try JSONDecoder().decode(HistorySettings.self, from: Data("{}".utf8)).keepAwakeBatteryFloor, 20, "Settings saved by an earlier build")
+        var policy = KeepAwakePolicy(); policy.batteryFloor = 3; XCTAssertEqual(policy.batteryFloor, 10); policy.batteryFloor = 99; XCTAssertEqual(policy.batteryFloor, 50)
+    }
 }

@@ -2,6 +2,29 @@ import Foundation
 import Observation
 import AmidCore
 
+/// The lengths Amid offers. Every one ends by itself.
+enum KeepAwakeChoice: CaseIterable, Identifiable {
+    case oneHour, fourHours, eightHours, morning
+    var id: Self { self }
+    private static let morningHour = 7
+    func end(after now: Date) -> Date {
+        switch self {
+        case .oneHour: now.addingTimeInterval(3600)
+        case .fourHours: now.addingTimeInterval(4 * 3600)
+        case .eightHours: now.addingTimeInterval(8 * 3600)
+        case .morning: KeepAwakeSession.until(hour: Self.morningHour, after: now) ?? now.addingTimeInterval(8 * 3600)
+        }
+    }
+    var title: String {
+        switch self {
+        case .oneHour: localized("1 hour")
+        case .fourHours: localized("4 hours")
+        case .eightHours: localized("8 hours")
+        case .morning: localizedFormat("Until %@", end(after: Date()).formatted(.dateTime.hour()))
+        }
+    }
+}
+
 /// Runs one keep-awake session. It has its own timer because monitoring stops on pause and screen lock, and a session must
 /// not. Kept in memory only: after a quit or a crash the Mac sleeps normally again.
 @MainActor @Observable
@@ -11,6 +34,10 @@ final class KeepAwakeController {
     private(set) var lastEnd: KeepAwakeEnd?
     /// macOS dropped the hold during the session and Amid had to take it again, so the Mac may have slept.
     private(set) var interrupted = false
+    /// The length picked for the running session.
+    private(set) var choice: KeepAwakeChoice?
+    /// Without an internal battery, the battery and lid rules have nothing to say.
+    @ObservationIgnored private(set) lazy var hasBattery = reading().hasBattery
     @ObservationIgnored private var policy = KeepAwakePolicy()
     @ObservationIgnored private var timer: Task<Void, Never>?
     @ObservationIgnored private let holder: any PowerAssertionHolding
@@ -23,11 +50,17 @@ final class KeepAwakeController {
     init(holder: any PowerAssertionHolding = IOKitPowerAssertion(), reading: @escaping @MainActor () -> PowerReading = { .current() }, clock: @escaping @MainActor () -> Date = { Date() }) {
         self.holder = holder; self.reading = reading; self.clock = clock
     }
+    func start(_ choice: KeepAwakeChoice, batteryFloor: Int) {
+        start(until: choice.end(after: clock()), batteryFloor: batteryFloor)
+        if session != nil { self.choice = choice }
+    }
+    /// Applies to the running session at once.
+    func setBatteryFloor(_ floor: Int) { policy.batteryFloor = floor; check() }
     /// Starts a session, or replaces the running one's end time.
     func start(until end: Date, batteryFloor: Int) {
         timer?.cancel()
         let now = clock()
-        session = KeepAwakeSession(startedAt: now, endsAt: end); policy = KeepAwakePolicy(batteryFloor: batteryFloor); lastEnd = nil; interrupted = false
+        session = KeepAwakeSession(startedAt: now, endsAt: end); policy = KeepAwakePolicy(batteryFloor: batteryFloor); lastEnd = nil; interrupted = false; choice = nil
         check()
         guard session != nil else { return }
         timer = Task { [weak self] in
@@ -55,6 +88,6 @@ final class KeepAwakeController {
     private var nextWait: TimeInterval? { session.map { max(0.5, min(Self.checkInterval, $0.endsAt.timeIntervalSince(clock()))) } }
     private func end(_ reason: KeepAwakeEnd) {
         timer?.cancel(); timer = nil
-        holder.release(); session = nil; lastEnd = reason
+        holder.release(); session = nil; choice = nil; lastEnd = reason
     }
 }

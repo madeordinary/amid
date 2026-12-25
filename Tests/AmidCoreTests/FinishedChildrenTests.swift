@@ -60,6 +60,14 @@ final class FinishedChildrenTests: XCTestCase, @unchecked Sendable {
         XCTAssertFalse(second.processes.contains { $0.parentPID == pid }, "They had all ended")
         let third = await sampler.sample(); XCTAssertLessThan(shown(third, pid, over: third.timestamp.timeIntervalSince(second.timestamp)), 0.03, "Counted once")
     }
+    func testANewProcessCountsFromItsFirstReading() async throws {
+        let shell = try Shell(), pid = shell.process.processIdentifier; _ = shell.ask("true")
+        let sampler = Sampler(mode: .incremental()); _ = await sampler.sample(); let first = await sampler.sample()
+        shell.send("bash -c '\(burn); sleep 5'"); try await Task.sleep(for: .milliseconds(700))
+        let second = await sampler.sample(), child = try XCTUnwrap(second.processes.first { $0.parentPID == pid })
+        let counted = try XCTUnwrap(child.cpuPercent, "Not unknown until the next sample") / 100 * second.timestamp.timeIntervalSince(first.timestamp)
+        XCTAssertGreaterThan(counted, 0.05)
+    }
     func testWorkSeenWhileAChildRanIsNotCountedAgainWhenItEnds() async throws {
         let shell = try Shell(), pid = shell.process.processIdentifier; _ = shell.ask("true")
         let sampler = Sampler(mode: .incremental()); _ = await sampler.sample(); let before = shell.seconds()
@@ -79,10 +87,11 @@ final class FinishedChildrenTests: XCTestCase, @unchecked Sendable {
         // The shell becomes `sleep`, which never collects the child it inherited.
         let shell = try Shell("/bin/bash", ["-c", "sleep 0.6 & echo $!; exec sleep 30"]), pid = shell.process.processIdentifier
         let child = try XCTUnwrap(Int32(String(decoding: shell.output.fileHandleForReading.availableData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)))
-        let sampler = Sampler(mode: .incremental()); let running = await sampler.sample()
-        XCTAssertTrue(running.processes.contains { $0.identity.pid == child })
+        // The second sampler treats the child as long known, so it takes the one-read path that a zombie still answers.
+        let samplers = [Sampler(mode: .incremental()), Sampler(mode: .incremental(metadataRefresh: 3600, youngProcessAge: 0, markerRefresh: 3600))]
+        for sampler in samplers { let running = await sampler.sample(); XCTAssertTrue(running.processes.contains { $0.identity.pid == child }) }
         try await Task.sleep(for: .seconds(1)); XCTAssertEqual(kill(child, 0), 0, "Still held as a zombie")
-        for _ in 0..<2 { let later = await sampler.sample(); XCTAssertFalse(later.processes.contains { $0.identity.pid == child }); XCTAssertTrue(later.processes.contains { $0.identity.pid == pid }) }
+        for sampler in samplers + samplers { let later = await sampler.sample(); XCTAssertFalse(later.processes.contains { $0.identity.pid == child }); XCTAssertTrue(later.processes.contains { $0.identity.pid == pid }) }
     }
     func testAParentThatIgnoresItsChildrenIsNotCreditedTwiceTheirWork() async throws {
         let perl = "$SIG{CHLD}='IGNORE'; $|=1; print \"ready\\n\"; while(<STDIN>){ my $p=fork(); if(!$p){ my $i=0; $i++ while $i<6000000; exit 0 } waitpid($p,0); print \"done\\n\" }"

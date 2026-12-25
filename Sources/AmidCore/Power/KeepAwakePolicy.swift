@@ -34,14 +34,15 @@ public struct PowerReading: Equatable, Sendable {
 
 /// Decides when a session must end. Pure, so every rule is tested without touching the Mac's power state.
 public struct KeepAwakePolicy: Sendable {
-    public static let batteryFloors = 10...50
+    public static let batteryFloors = 10...50, defaultBatteryFloor = 20
     /// Sustained heat ends a session only on battery. Plugged in, macOS slows the Mac by itself.
     static let seriousHeatLimit: TimeInterval = 600
     static let missingReadingLimit: TimeInterval = 300
-    public var batteryFloor: Int
+    public var batteryFloor: Int { didSet { batteryFloor = Self.allowed(batteryFloor) } }
     private var seriousSince: Date?
     private var missingSince: Date?
-    public init(batteryFloor: Int = 20) { self.batteryFloor = min(max(batteryFloor, Self.batteryFloors.lowerBound), Self.batteryFloors.upperBound) }
+    public init(batteryFloor: Int = defaultBatteryFloor) { self.batteryFloor = Self.allowed(batteryFloor) }
+    private static func allowed(_ floor: Int) -> Int { min(max(floor, batteryFloors.lowerBound), batteryFloors.upperBound) }
 
     /// Nil while the session may continue.
     public mutating func evaluate(_ session: KeepAwakeSession, reading: PowerReading, now: Date) -> KeepAwakeEnd? {

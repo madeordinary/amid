@@ -41,10 +41,15 @@ struct MenuPanel: View {
                 }
                 StatusBadge.pressure(system.memory.pressure, availability: model.snapshot.availability)
                 Divider()
-                let busiest = Self.busiest(model.applications, count: 3)
-                list(title: localized("BUSIEST NOW"), groups: busiest) { macShare($0.cpuPercent, cores: cores) }
-                list(title: localized("LARGEST NOW"), groups: Array(model.applications.prefix(3))) { bytes($0.memoryBytes) }
+                if model.agents.sessions.isEmpty {
+                    let busiest = Self.busiest(model.applications, count: 3)
+                    list(title: localized("BUSIEST NOW"), groups: busiest) { macShare($0.cpuPercent, cores: cores) }
+                } else { agents(model.agents.sessions, cores: cores) }
+                leftRunning
                 Divider()
+                KeepAwakeSection(model: model)
+                Divider()
+                largest
                 HStack(spacing: 8) {
                     chip(localizedFormat("%ld projects", model.projects.count), symbol: "folder") { open(.projects) }
                     chip(localizedFormat("%ld listeners", OverviewPresentation.listenerCount(model.snapshot.processes)), symbol: "network") { open(.ports) }
@@ -72,6 +77,58 @@ struct MenuPanel: View {
                 Button("Quit") { NSApplication.shared.terminate(nil) }.keyboardShortcut("q")
             }
         }.padding(18).frame(width: 380)
+    }
+    /// The busiest agents, with the rest one click away.
+    private func agents(_ sessions: [AgentSession], cores: Int) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(verbatim: localizedFormat("%ld agents", sessions.count).localizedUppercase).font(.system(size: 9, weight: .semibold)).tracking(1).foregroundStyle(.secondary)
+            ForEach(Self.busiest(sessions, count: 4)) { session in
+                let usage = session.usage
+                Button { model.openAgent(session.id); showWindow() } label: {
+                    HStack(spacing: 6) {
+                        Text(verbatim: model.agentName(session.projectPath)).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                        Text(verbatim: session.tool.title).foregroundStyle(.secondary).lineLimit(1).layoutPriority(-1)
+                        Spacer()
+                        Text(verbatim: macShare(usage.cpuPercent, cores: cores)).monospacedDigit().frame(width: 54, alignment: .trailing)
+                        Text(verbatim: bytes(usage.memoryBytes)).monospacedDigit().frame(width: 72, alignment: .trailing)
+                    }.font(.callout).padding(.vertical, 2).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityElement(children: .combine).accessibilityAddTraits(.isButton).accessibilityHint(localized("Open agent details"))
+            }
+            if sessions.count > 4 { Button(localizedFormat("All %ld agents", sessions.count)) { open(.agents) }.buttonStyle(.link).font(.callout) }
+        }
+    }
+    static func busiest(_ sessions: [AgentSession], count: Int) -> [AgentSession] {
+        let measured = sessions.map { (session: $0, cpu: $0.usage.cpuPercent ?? -1) }
+        return measured.sorted { ($1.cpu, $0.session.id) < ($0.cpu, $1.session.id) }.prefix(count).map(\.session)
+    }
+    @ViewBuilder
+    private var leftRunning: some View {
+        let leftovers = model.leftovers
+        if let first = leftovers.first {
+            Button { open(.agents) } label: {
+                Label { Text(verbatim: leftovers.count == 1 ? localizedFormat("Left running: %@", leftoverTitle(first)) : localizedFormat("Left running by %ld agents", leftovers.count)) } icon: { Image(systemName: "hourglass") }
+                    .font(.callout).lineLimit(1).truncationMode(.middle)
+            }.buttonStyle(.link)
+        }
+    }
+    private var largest: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("LARGEST NOW").font(.system(size: 9, weight: .semibold)).tracking(1).foregroundStyle(.secondary)
+            ForEach(MemoryHolder.largest(3, applications: model.applications, sessions: model.agents.sessions)) { holder in
+                Button {
+                    if case .application(let id) = holder.kind { model.openGroup(id, projects: false) } else { model.openAgent(nil) }
+                    showWindow()
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(verbatim: model.holderName(holder)).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Text(verbatim: bytes(holder.memoryBytes)).monospacedDigit()
+                        Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary).accessibilityHidden(true)
+                    }.font(.callout).padding(.vertical, 2).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
+            }
+            if model.applications.isEmpty { Text("Waiting for the first sample.").font(.caption).foregroundStyle(.secondary) }
+        }
     }
     /// Top groups by CPU across every application group; groups without a CPU reading are not ranked.
     static func busiest(_ groups: [ResourceGroup], count: Int) -> [ResourceGroup] {

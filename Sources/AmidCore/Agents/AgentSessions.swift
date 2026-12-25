@@ -30,6 +30,26 @@ public struct AgentSession: Identifiable, Sendable {
     public var usage: ResourceGroup { ResourceGroup(id: id, name: tool.title, processes: processes) }
     /// Ports opened by what the agent started. The agent's own private loopback port says nothing about its work.
     public var listeners: [Endpoint] { processes.dropFirst().filter { AgentTool(runtime: $0.runtime) == nil }.flatMap(\.endpoints) }
+    public struct Row: Identifiable, Sendable {
+        public let process: ProcessSample
+        /// 0 for the agent, 1 for what it started, and so on. A detached process counts as started by the agent.
+        public let depth: Int
+        public var id: String { process.id }
+    }
+    /// The processes as a tree, oldest first under each parent, so rows keep their places while usage changes.
+    public var outline: [Row] {
+        let known = Set(processes.map(\.identity.pid)), rootPID = root.identity.pid
+        let children = Dictionary(grouping: processes.dropFirst()) { known.contains($0.parentPID) && $0.parentPID != $0.identity.pid ? $0.parentPID : rootPID }
+        var rows: [Row] = [], waiting = [(process: root, depth: 0)], placed: Set<Int32> = []
+        while let next = waiting.popLast() {
+            guard placed.insert(next.process.identity.pid).inserted else { continue }
+            rows.append(Row(process: next.process, depth: next.depth))
+            let started = (children[next.process.identity.pid] ?? []).sorted { ($0.identity.startDate, $0.identity.pid) > ($1.identity.startDate, $1.identity.pid) }
+            waiting += started.map { (process: $0, depth: next.depth + 1) }
+        }
+        // Parents recorded a moment apart could point at each other; nothing is dropped for it.
+        return rows + processes.filter { !placed.contains($0.identity.pid) }.map { Row(process: $0, depth: 1) }
+    }
 }
 
 /// Processes an agent started that are still running after it ended. Never evidence that they are safe to stop: a server may

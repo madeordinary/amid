@@ -91,6 +91,17 @@ struct SettingsScreen: View {
                     Text("This build makes no update requests.").font(.caption).foregroundStyle(.secondary)
                 }
             }
+            Section("Keep awake") {
+                if model.keepAwake.hasBattery {
+                    Picker("Stop at battery level", selection: Binding(get: { model.settings.keepAwakeBatteryFloor }, set: { model.setKeepAwakeBatteryFloor($0) })) {
+                        ForEach(Array(stride(from: KeepAwakePolicy.batteryFloors.lowerBound, through: KeepAwakePolicy.batteryFloors.upperBound, by: 10)), id: \.self) { floor in
+                            Text(verbatim: (Double(floor) / 100).formatted(.percent.precision(.fractionLength(0)))).tag(floor)
+                        }
+                    }
+                }
+                Text("Start it from the menu bar panel or the Agents screen. It always has an end time, and ends when you quit Amid.").font(.callout).foregroundStyle(.secondary)
+                Text(verbatim: keepAwakeLimits(hasBattery: model.keepAwake.hasBattery, floor: model.settings.keepAwakeBatteryFloor)).font(.caption).foregroundStyle(.secondary)
+            }
             Section("Alert rules") {
                 ForEach(AlertCategory.allCases, id: \.rawValue) { category in
                     Toggle(localized(category.title), isOn: Binding(get: { model.settings.alertEnabledRules.contains(category.rawValue) }, set: { enabled in

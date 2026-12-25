@@ -35,6 +35,7 @@ struct MainWindow: View {
                         Text(model.destination.subtitle).font(.callout).foregroundStyle(.secondary)
                     }
                     Spacer()
+                    if model.destination == .agents { KeepAwakeMenu(model: model) }
                     if model.isVerification { Text("VERIFICATION").font(.caption2.weight(.semibold)).padding(7).background(.quaternary, in: Capsule()) }
                     Button { model.togglePause() } label: { Image(systemName: model.paused ? "play" : "pause") }
                         .disabled(model.settingsLoading)
@@ -58,6 +59,7 @@ struct MainWindow: View {
                         if model.shouldSuppressHiddenOverview { Color.clear }
                         else { OverviewScreen(model: model) }
                     // These stay mounted so search, sort and selection survive hiding; they skip row work while hidden.
+                    case .agents: AgentsScreen(model: model)
                     case .applications: GroupsScreen(model: model, projects: false)
                     case .projects: GroupsScreen(model: model, projects: true)
                     case .ports: PortsScreen(model: model)

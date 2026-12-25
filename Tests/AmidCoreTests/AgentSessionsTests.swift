@@ -28,6 +28,14 @@ final class AgentSessionsTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(activity.sessions[0].listeners.map(\.port), [3000], "The agent's own private port is not a server it started")
         XCTAssertTrue(activity.leftovers.isEmpty)
     }
+    func testTheTreeShowsWhoStartedWhat() {
+        let agent = claude(100), detached = process(140, parent: 1), first = process(110, parent: 100), second = process(120, parent: 100), child = process(130, parent: 110)
+        let session = AgentSession(tool: .claudeCode, root: agent, processes: [agent, detached, second, child, first])
+        XCTAssertEqual(pids(session.outline.map(\.process)), [100, 110, 130, 120, 140]); XCTAssertEqual(session.outline.map(\.depth), [0, 1, 2, 1, 1])
+        // Two processes recorded as each other's parent are still both listed, once.
+        let loop = AgentSession(tool: .codex, root: agent, processes: [agent, process(210, parent: 211), process(211, parent: 210)])
+        XCTAssertEqual(Set(pids(loop.outline.map(\.process))), [100, 210, 211]); XCTAssertEqual(loop.outline.count, 3)
+    }
     func testAnAgentStartedByAnAgentBelongsToTheOuterOne() {
         var tracker = AgentTracker()
         let nested = process(120, parent: 110, runtime: "Codex CLI")

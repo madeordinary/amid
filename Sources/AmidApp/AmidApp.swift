@@ -76,13 +76,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 enum Destination: String, CaseIterable, Identifiable {
-    case overview = "Overview", applications = "Applications", projects = "Projects", ports = "Ports"
+    case overview = "Overview", agents = "Agents", applications = "Applications", projects = "Projects", ports = "Ports"
     case history = "History", alerts = "Alerts", settings = "Settings"
     var id: String { rawValue }
     var title: String { localized(rawValue) }
     var symbol: String {
         switch self {
         case .overview: "square.grid.2x2"
+        case .agents: "sparkles"
         case .applications: "app.dashed"
         case .projects: "folder"
         case .ports: "network"
@@ -95,6 +96,7 @@ enum Destination: String, CaseIterable, Identifiable {
     var subtitle: String {
         let key: String = switch self {
         case .overview: "A clear view of what your Mac is doing."
+        case .agents: "Each running agent and everything it started."
         case .applications: "Observed processes, grouped by their application evidence."
         case .projects: "Native workloads connected to accessible project roots."
         case .ports: "Listening TCP endpoints and the processes that own them."

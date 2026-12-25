@@ -20,6 +20,8 @@ public struct HistorySettings: Codable, Sendable, Equatable {
     public var launchAtLogin: Bool = false
     public var updateChecks: Bool = false
     public var projectBoundaries: [String] = []
+    /// Keep awake ends at this battery level (`KeepAwakePolicy.batteryFloors`).
+    public var keepAwakeBatteryFloor: Int = KeepAwakePolicy.defaultBatteryFloor
     public var retention: HistoryRetention?
     public var paused: Bool
     public var aliases: [String: String]
@@ -99,7 +101,7 @@ public struct EphemeralHistoryKeyProvider: HistoryKeyProvider {
 }
 
 extension HistorySettings {
-    private enum CodingKeys: String, CodingKey { case retention, paused, aliases, excludedApplications, excludedProjects, numericMenuMetric, notificationsEnabled, launchAtLogin, updateChecks, projectBoundaries, alertEnabledRules, diskThresholdBytes }
+    private enum CodingKeys: String, CodingKey { case retention, paused, aliases, excludedApplications, excludedProjects, numericMenuMetric, notificationsEnabled, launchAtLogin, updateChecks, projectBoundaries, alertEnabledRules, diskThresholdBytes, keepAwakeBatteryFloor }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy:CodingKeys.self)
         retention = try c.decodeIfPresent(HistoryRetention.self,forKey:.retention)
@@ -113,6 +115,7 @@ extension HistorySettings {
         updateChecks = try c.decodeIfPresent(Bool.self,forKey:.updateChecks) ?? false
         projectBoundaries = try c.decodeIfPresent([String].self,forKey:.projectBoundaries) ?? []
         alertEnabledRules = try c.decodeIfPresent([String].self,forKey:.alertEnabledRules) ?? AlertCategory.allCases.map(\.rawValue)
+        keepAwakeBatteryFloor = try c.decodeIfPresent(Int.self,forKey:.keepAwakeBatteryFloor) ?? KeepAwakePolicy.defaultBatteryFloor
         diskThresholdBytes = try c.decodeIfPresent(UInt64.self,forKey:.diskThresholdBytes) ?? 10 * 1024 * 1024 * 1024
     }
 }

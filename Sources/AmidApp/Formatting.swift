@@ -118,3 +118,60 @@ func collectionStatusMessage(_ status: CollectionStatus?, empty: Bool, volumes: 
     case .unavailable, nil: return localized(volumes ? "Volume collection unavailable" : "Interface collection unavailable")
     }
 }
+
+// MARK: Agents
+/// "3h 12m": at most two units, never seconds.
+func durationText(_ seconds: TimeInterval) -> String {
+    guard seconds >= 60 else { return localized("under 1 min") }
+    return Duration.seconds(seconds).formatted(.units(allowed: [.days, .hours, .minutes], width: .abbreviated, maximumUnitCount: 2, fractionalPart: .hide(rounded: .down)))
+}
+func runningTime(since start: Date, now: Date) -> String { durationText(now.timeIntervalSince(start)) }
+/// The time alone today, with the day otherwise.
+func clockText(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+    calendar.isDate(date, inSameDayAs: now) ? date.formatted(date: .omitted, time: .shortened) : date.formatted(.dateTime.month().day().hour().minute())
+}
+/// "at 6:18 PM" today, "on Dec 31 at 6:18 PM" otherwise.
+func momentText(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+    localizedFormat(calendar.isDate(date, inSameDayAs: now) ? "at %@" : "on %@", clockText(date, now: now, calendar: calendar))
+}
+/// Distinct ports in order, or nil without any.
+func portList(_ endpoints: [Endpoint]) -> String? {
+    let ports = Set(endpoints.map(\.port)).sorted()
+    return ports.isEmpty ? nil : ports.map(String.init).joined(separator: " · ")
+}
+func processTitle(_ process: ProcessSample) -> String {
+    portList(process.endpoints).map { localizedFormat("%@ on port %@", process.name, $0) } ?? process.name
+}
+/// "node on port 4000", or "node and 2 more on port 4000 · 5173". A process with a port names the group.
+func leftoverTitle(_ leftover: AgentLeftover) -> String {
+    guard let first = leftover.processes.first(where: { !$0.endpoints.isEmpty }) ?? leftover.processes.first else { return "" }
+    let name = leftover.processes.count == 1 ? first.name : localizedFormat("%@ and %ld more", first.name, leftover.processes.count - 1)
+    return portList(leftover.listeners).map { localizedFormat("%@ on port %@", name, $0) } ?? name
+}
+/// Who started it and when that agent ended, as closely as two samples can say.
+func leftoverOrigin(_ leftover: AgentLeftover, project: String?, now: Date = Date()) -> String {
+    let tool = leftover.tool.title
+    if leftover.endedBy.timeIntervalSince(leftover.lastSeen) < 120 {
+        let ended = momentText(leftover.endedBy, now: now)
+        return project.map { localizedFormat("Started by %@ in %@, which ended %@.", tool, $0, ended) } ?? localizedFormat("Started by %@, which ended %@.", tool, ended)
+    }
+    let seen = clockText(leftover.lastSeen, now: now), ended = clockText(leftover.endedBy, now: now)
+    return project.map { localizedFormat("Started by %@ in %@, which ended between %@ and %@.", tool, $0, seen, ended) } ?? localizedFormat("Started by %@, which ended between %@ and %@.", tool, seen, ended)
+}
+
+// MARK: Keep awake
+func awakeUntilText(_ end: Date) -> String { localizedFormat("Awake until %@", end.formatted(date: .omitted, time: .shortened)) }
+/// What keep awake cannot do, and what ends it early.
+func keepAwakeLimits(hasBattery: Bool, floor: Int) -> String {
+    hasBattery ? localizedFormat("The display can still turn off. Closing the lid can still put this Mac to sleep. Stops at %ld%% battery or if this Mac gets too hot.", floor)
+        : localized("The display can still turn off. Stops if this Mac gets too hot.")
+}
+func keepAwakeNote(lastEnd: KeepAwakeEnd?, interrupted: Bool) -> String? {
+    switch lastEnd {
+    case .lowBattery(let percent): localizedFormat("Keep awake stopped at %ld%% battery.", percent)
+    case .heat: localized("Keep awake stopped because this Mac got too hot.")
+    case .noPowerReading: localized("Keep awake stopped because macOS gave no battery reading.")
+    case .refused: localized("macOS refused to keep this Mac awake.")
+    case .timeReached, .stopped, nil: interrupted ? localized("macOS dropped keep awake for a while, so this Mac may have slept.") : nil
+    }
+}
