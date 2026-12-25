@@ -202,7 +202,7 @@ struct KeepAwakeMenu: View {
             KeepAwakeChoices(model: model)
             if model.keepAwake.session != nil { Divider(); Button("Turn off") { model.keepAwake.stop() } }
         } label: {
-            Label { Text(verbatim: model.keepAwake.session.map { awakeUntilText($0.endsAt) } ?? localized("Keep awake")) } icon: { Image(systemName: "cup.and.saucer") }.labelStyle(.titleAndIcon)
+            Label { Text(verbatim: model.keepAwake.endsAt.map { awakeUntilText($0) } ?? localized("Keep awake")) } icon: { Image(systemName: "cup.and.saucer") }.labelStyle(.titleAndIcon)
         }.fixedSize().disabled(model.settingsLoading)
             .help(limits).accessibilityHint(Text(verbatim: limits))
     }
@@ -223,9 +223,9 @@ struct KeepAwakeSection: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("KEEP AWAKE").font(.system(size: 9, weight: .semibold)).tracking(1).foregroundStyle(.secondary)
-                    if let session = model.keepAwake.session {
+                    if let end = model.keepAwake.endsAt {
                         TimelineView(.periodic(from: .now, by: 30)) { context in
-                            Text(verbatim: localizedFormat("Until %@, %@ left", session.endsAt.formatted(date: .omitted, time: .shortened), durationText(session.endsAt.timeIntervalSince(context.date))))
+                            Text(verbatim: localizedFormat("Until %@, %@ left", end.formatted(date: .omitted, time: .shortened), durationText(end.timeIntervalSince(context.date))))
                                 .font(.callout.weight(.semibold))
                         }
                     }

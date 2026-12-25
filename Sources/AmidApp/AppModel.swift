@@ -26,7 +26,11 @@ final class AppModel {
     var leftovers: [AgentLeftover] { agents.leftovers.filter { !dismissedLeftovers.contains($0.id) } }
     private func forgetAgents() { agentTracker.reset(); dismissedLeftovers = []; selectedAgentID = nil }
     /// With history Off nothing may outlive a lock. Notifications name apps, so they go too; one still on its way is dropped when it arrives.
-    private func forgetWithoutHistory() { forgetAgents(); notificationEpoch += 1; notifier?.withdrawAll(); dismissedAlertIDs.removeAll() }
+    private func forgetWithoutHistory() {
+        forgetAgents(); selectedProcess = nil; selectedGroupID = nil; historyEntity = "system"
+        notificationEpoch += 1; notifier?.withdrawAll(); dismissedAlertIDs.removeAll(); alertEvents = []
+    }
+    @ObservationIgnored private var suspensionWork: Task<Void, Never>?
     func dismissLeftover(_ id: String) { dismissedLeftovers.insert(id) }
     /// Tests show made-up agents without sampling this Mac.
     func showAgentsForTesting(_ activity: AgentActivity, applications groups: [ResourceGroup] = []) { agents = activity; applications = groups }
@@ -50,6 +54,8 @@ final class AppModel {
     var settings = HistorySettings() {
         didSet {
             settingsRevision += 1
+            // At once: a notification already on its way may name what was just excluded.
+            if settings.excludedApplications != oldValue.excludedApplications || settings.excludedProjects != oldValue.excludedProjects { notificationEpoch += 1 }
             if settings.retention != oldValue.retention || settings.excludedApplications != oldValue.excludedApplications || settings.excludedProjects != oldValue.excludedProjects { invalidateHistoryPresentation(); markHistoryPresentationPending() }
             // A Stop preview names its project from the roots it was made with; new roots need a new preview, saved or not.
             if settings.projectBoundaries != oldValue.projectBoundaries { Task { await actions.resetObservation() } }
@@ -291,7 +297,7 @@ final class AppModel {
     }
     /// Spoken menu bar value: the shown numbers plus the pressure level, so VoiceOver never depends on the icon.
     var menuAccessibilityValue: String {
-        let awake = keepAwake.session.map { ". " + awakeUntilText($0.endsAt) } ?? ""
+        let awake = keepAwake.endsAt.map { ". " + awakeUntilText($0) } ?? ""
         guard !paused else { return localized("Monitoring paused") + awake }
         let pressure = localizedFormat("Memory pressure %@", menuPressureText)
         let title = menuTitle
@@ -514,9 +520,7 @@ final class AppModel {
             guard !settingsLoading, !quitting else { break }
             let revision = settingsRevision
             let requested = settings
-            // The engine takes the new exclusions first, so an evaluation that runs meanwhile cannot use the old ones, and
-            // a notification already on its way with them is not shown.
-            if let previous, previous.excludedApplications != requested.excludedApplications || previous.excludedProjects != requested.excludedProjects { notificationEpoch += 1 }
+            // The engine takes the new exclusions first, so an evaluation that runs meanwhile cannot use the old ones.
             await configureAlerts()
             await store?.updateSettings(requested)
             // Open alerts History purged for an exclusion change must not be revived by the engine's later observations.
@@ -681,9 +685,9 @@ final class AppModel {
         guard expired || stale else { if storeError != nil { await syncStore() }; return }
         if expired { memoryHistoryRevision += 1 }
         if stale {
-            snapshot = .empty; snapshot.availability = .stale
+            // It keeps its time, so turning history Off later still knows how old everything is.
+            snapshot = Snapshot(timestamp: snapshot.timestamp, availability: .stale)
             applications = []; projects = []; agents = AgentActivity(); selectedProcess = nil
-            if settings.retention == .off { selectedGroupID = nil; historyEntity = "system" }
         }
         await syncStore()
     }
@@ -877,29 +881,38 @@ final class AppModel {
     func setSuspension(_ reason: String, enabled: Bool) async {
         if enabled { benchmarkSession?.invalidate("Monitoring suspended: " + reason) }
         if enabled, reason == "sleep" { keepAwake.macWillSleep() }
-        // At once: a quick unlock while the rest waits must not skip it.
-        if enabled, settings.retention == .off { forgetWithoutHistory() }
         generation += 1
         switch reason {
         case "sleep": sleeping = enabled
         case "screen": screenLocked = enabled
         default: sessionInactive = enabled
         }
-        if sleeping || locked { invalidateHistoryPresentation(); overviewSourceCleared = true; overviewPresentation = OverviewPresentation() }
-        await sampler.resetBaselines(); lastRefresh = nil
-        await actions.resetObservation()
-        if enabled || sleeping || locked {
-            await store?.clearMemory()
-            if settings.retention == .off { await alerts.reset() } else { await alerts.suspendObservation() }
-        }
+        // At once: a quick unlock while the rest waits must not skip any of it.
+        if enabled, settings.retention == .off { forgetWithoutHistory() }
         if sleeping || locked {
+            invalidateHistoryPresentation(); overviewSourceCleared = true; overviewPresentation = OverviewPresentation()
             snapshot = .empty; snapshot.availability = sleeping ? .sleeping : .unavailable
             applications = []; projects = []; agents = AgentActivity()
             recentHistoryPoints = []; recentHistoryNames = ["system": "System"]
             selectedProcess = nil; selectedGroupID = nil
             historyEntity = "system"
+        }
+        // One after another, so a lock never clears what the unlock after it has just measured.
+        let earlier = suspensionWork, clears = enabled || sleeping || locked, current = generation
+        let work = Task { await earlier?.value; await finishSuspension(clears: clears, generation: current) }
+        suspensionWork = work
+        await work.value
+    }
+    private func finishSuspension(clears: Bool, generation current: Int) async {
+        await sampler.resetBaselines(); lastRefresh = nil
+        await actions.resetObservation()
+        if clears {
+            let off = settings.retention == .off
+            await store?.clearMemory(records: off)
+            if off { await alerts.reset() } else { await alerts.suspendObservation() }
             await syncStore()
-        } else { await refresh() }
+        }
+        if !sleeping, !locked, current == generation { await refresh() }
     }
     /// Whether a relaunch for an update may quit the app now: never during a Clear, a settings import or save, or a Stop.
     /// Once quit begins, a held relaunch never runs; Sparkle installs the update as Amid exits instead.

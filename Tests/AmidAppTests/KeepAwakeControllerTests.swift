@@ -48,7 +48,9 @@ final class KeepAwakeControllerTests: XCTestCase {
     func testAClockSetBackDoesNotKeepTheMacAwakeLonger() {
         let hold = FakeHold(), awake = controller(hold); awake.start(until: base.addingTimeInterval(3600), batteryFloor: 20)
         clockChange = -7200; now = base.addingTimeInterval(3500); awake.check(); XCTAssertEqual(hold.lengths.last, 100)
-        XCTAssertEqual(awake.session?.endsAt, base.addingTimeInterval(-3600), "It shows the end it will really have"); awake.check(); XCTAssertEqual(hold.lengths.last, 100)
+        XCTAssertEqual(awake.endsAt, base.addingTimeInterval(-3600), "It shows the end it will really have")
+        clockChange = 0; now = base.addingTimeInterval(3550); awake.check()
+        XCTAssertNotNil(awake.session, "Correcting the clock again does not end it early"); XCTAssertEqual(awake.endsAt, base.addingTimeInterval(3600)); clockChange = -7200
         now = base.addingTimeInterval(3600); awake.check(); XCTAssertEqual(awake.lastEnd, .timeReached)
     }
     func testANewEndTimeDoesNotForgetHowLongTheMacHasBeenHot() {

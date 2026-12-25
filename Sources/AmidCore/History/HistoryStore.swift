@@ -801,7 +801,8 @@ public actor HistoryStore {
         return true
     }
     public func suspendObservation() { observationInterrupted = true; clearQueryCache() }
-    public func clearMemory() { clearQueryCache(); rolledHour = nil; recent.removeAll(); recentIntervals.removeAll(); recentHistoryCache = nil; recentEntitiesCache = nil; excludedAlertIDs.removeAll(); actionOwners.removeAll(); promoted.removeAll(); observationInterrupted = true; if settings.retention == .off || settings.retention == nil { alerts.removeAll(); actions.removeAll() } }
+    /// `records` says history is Off even if that choice has not been saved here yet, so alerts and actions go too.
+    public func clearMemory(records: Bool = false) { clearQueryCache(); rolledHour = nil; recent.removeAll(); recentIntervals.removeAll(); recentHistoryCache = nil; recentEntitiesCache = nil; excludedAlertIDs.removeAll(); actionOwners.removeAll(); promoted.removeAll(); observationInterrupted = true; if records || settings.retention == .off || settings.retention == nil { alerts.removeAll(); actions.removeAll() } }
     /// The committed manifest's preferences when it authenticates with the current key, else nil. Such a store is re-committed
     /// empty before anything is deleted, whatever an earlier failed save or interrupted Clear left in `failure`.
     private func manifestSettings() -> HistorySettings? {

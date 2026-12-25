@@ -91,11 +91,57 @@ final class TrustFixTests: XCTestCase {
         let store = HistoryStore(directory: directory, keyProvider: EphemeralHistoryKeyProvider()), notifier = FakeNotifier()
         let model = AppModel(store: store, arguments: ["Amid"], notifier: notifier)
         model.settings.retention = .off; await model.saveSettings(); await store.ingest(sample(Date())); model.settings.paused = true
-        await model.deliver(try event()); model.selectedAgentID = "agent"
+        let alert = try event(); await store.recordAlerts([alert]); await model.refreshHistoryPresentation(); XCTAssertEqual(model.alertEvents.count, 1)
+        await model.deliver(try event()); model.selectedAgentID = "agent"; model.snapshot = sample(Date()); model.selectedGroupID = "bundle:/Applications/Editor.app"
         let lock = Task { await model.setSuspension("screen", enabled: true) }
         await Task.yield(); await model.setSuspension("screen", enabled: false); await lock.value
         XCTAssertEqual(notifier.shown, []); XCTAssertNil(model.selectedAgentID)
+        XCTAssertTrue(model.snapshot.processes.isEmpty); XCTAssertNil(model.selectedGroupID); XCTAssertTrue(model.alertEvents.isEmpty)
         let state = await store.state(); XCTAssertTrue(state.recentSnapshots.isEmpty)
+    }
+
+    @MainActor
+    func testALockForgetsAlertsEvenBeforeTurningHistoryOffIsSaved() async throws {
+        let directory = location(); defer { try? FileManager.default.removeItem(at: directory) }
+        let store = HistoryStore(directory: directory, keyProvider: EphemeralHistoryKeyProvider()), model = AppModel(store: store, arguments: ["Amid"])
+        model.settings.retention = .week; await model.saveSettings(); await store.recordAlerts([try event()])
+        model.settings.retention = .off; model.settings.paused = true
+        await model.setSuspension("screen", enabled: true)
+        let state = await store.state(); XCTAssertEqual(state.settings.retention, .week); XCTAssertTrue(state.alerts.isEmpty); XCTAssertTrue(model.alertEvents.isEmpty)
+    }
+
+    @MainActor
+    func testTurningHistoryOffLateInAPauseForgetsAtOnce() async throws {
+        let directory = location(); defer { try? FileManager.default.removeItem(at: directory) }
+        let model = AppModel(store: HistoryStore(directory: directory, keyProvider: EphemeralHistoryKeyProvider()), arguments: ["Amid"]), now = Date()
+        model.settings.retention = .week; await model.saveSettings(); model.snapshot = sample(now.addingTimeInterval(-905)); model.settings.paused = true; model.selectedAgentID = "agent"
+        await model.expireMemoryHistory(now: now); XCTAssertEqual(model.snapshot.availability, .stale); XCTAssertNotNil(model.selectedAgentID)
+        model.settings.retention = .off; model.selectedGroupID = "group"
+        await model.expireMemoryHistory(now: now.addingTimeInterval(5)); XCTAssertNil(model.selectedAgentID); XCTAssertNil(model.selectedGroupID)
+    }
+
+    @MainActor
+    func testAnUnlockDuringALockMeasuresOnceAndKeepsIt() async throws {
+        let directory = location(); defer { try? FileManager.default.removeItem(at: directory) }
+        let store = HistoryStore(directory: directory, keyProvider: EphemeralHistoryKeyProvider()), model = AppModel(store: store, arguments: ["Amid"])
+        model.settings.retention = .off; await model.saveSettings()
+        for _ in 0..<3 {
+            let lock = Task { await model.setSuspension("screen", enabled: true) }
+            await Task.yield(); await model.setSuspension("screen", enabled: false); await lock.value
+            let state = await store.state(); XCTAssertEqual(state.recentSnapshots.count, 1); XCTAssertFalse(model.snapshot.processes.isEmpty)
+        }
+    }
+
+    @MainActor
+    func testExcludingAnAppStopsANotificationAlreadyOnItsWay() async throws {
+        let directory = location(); defer { try? FileManager.default.removeItem(at: directory) }
+        let notifier = FakeNotifier(), model = AppModel(store: HistoryStore(directory: directory, keyProvider: EphemeralHistoryKeyProvider()), arguments: ["Amid"], notifier: notifier)
+        model.settings.retention = .week; await model.saveSettings()
+        // Both measured before the exclusion, which has not been saved yet.
+        let pressure = try event("system", category: "memoryPressure"), before = model.notificationEpoch
+        notifier.whileAdding = { model.settings.excludedApplications = ["fixture.app"] }
+        await model.deliver(pressure, epoch: before); XCTAssertEqual(notifier.shown, [])
+        notifier.whileAdding = nil; await model.deliver(pressure, epoch: before); XCTAssertEqual(notifier.shown, [])
     }
 
     @MainActor
