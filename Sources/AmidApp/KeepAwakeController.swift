@@ -63,17 +63,20 @@ final class KeepAwakeController {
     /// Starts a session, or replaces the running one's end time.
     func start(until end: Date, batteryFloor: Int) {
         timer?.cancel()
-        let now = clock(); steadyStart = steadyClock()
-        session = KeepAwakeSession(startedAt: now, endsAt: end); policy = KeepAwakePolicy(batteryFloor: batteryFloor); lastEnd = nil; interrupted = false; choice = nil
+        let now = clock(), steady = steadyClock()
+        if session == nil { policy = KeepAwakePolicy() } else { policy.sessionReplaced(after: steady - steadyStart) }
+        policy.batteryFloor = batteryFloor; steadyStart = steady
+        session = KeepAwakeSession(startedAt: now, endsAt: end); lastEnd = nil; interrupted = false; choice = nil
         check()
         // A hold left over from the session this replaces says nothing about the new one.
         interrupted = false
         guard session != nil else { return }
         timer = Task { [weak self] in
             while !Task.isCancelled {
-                guard let wait = self?.nextWait else { return }
-                // The last wait is exact, so "awake" is not shown after the hold is over.
-                try? await Task.sleep(for: .seconds(wait), tolerance: wait < Self.checkInterval ? .zero : .seconds(5))
+                guard let left = self?.timeLeft else { return }
+                let wait = max(0.05, min(Self.checkInterval, left))
+                // Never later than the end, so "awake" is not shown after the hold is over.
+                try? await Task.sleep(for: .seconds(wait), tolerance: .seconds(max(0, min(5, left - wait))))
                 guard !Task.isCancelled else { return }
                 self?.check()
             }
@@ -87,14 +90,16 @@ final class KeepAwakeController {
         guard let session else { return }
         let now = clock(), elapsed = steadyClock() - steadyStart
         if let reason = policy.evaluate(session, reading: reading(), now: now, elapsed: elapsed) { end(reason); return }
-        let length = min(Self.holdLength, session.remaining(now: now, elapsed: elapsed))
-        switch holder.hold(for: length) {
+        let left = session.remaining(now: now, elapsed: elapsed)
+        // The clock was set back: show the end it will really have.
+        if session.endsAt.timeIntervalSince(now) > left + 1 { self.session = KeepAwakeSession(startedAt: now.addingTimeInterval(-elapsed), endsAt: now.addingTimeInterval(left)) }
+        switch holder.hold(for: min(Self.holdLength, left)) {
         case .held: break
         case .retaken: interrupted = true
         case .refused: end(.refused)
         }
     }
-    private var nextWait: TimeInterval? { session.map { max(0.05, min(Self.checkInterval, $0.remaining(now: clock(), elapsed: steadyClock() - steadyStart))) } }
+    private var timeLeft: TimeInterval? { session.map { $0.remaining(now: clock(), elapsed: steadyClock() - steadyStart) } }
     private func end(_ reason: KeepAwakeEnd) {
         timer?.cancel(); timer = nil
         holder.release(); session = nil; choice = nil; lastEnd = reason

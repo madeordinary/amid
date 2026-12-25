@@ -48,7 +48,22 @@ final class KeepAwakeControllerTests: XCTestCase {
     func testAClockSetBackDoesNotKeepTheMacAwakeLonger() {
         let hold = FakeHold(), awake = controller(hold); awake.start(until: base.addingTimeInterval(3600), batteryFloor: 20)
         clockChange = -7200; now = base.addingTimeInterval(3500); awake.check(); XCTAssertEqual(hold.lengths.last, 100)
+        XCTAssertEqual(awake.session?.endsAt, base.addingTimeInterval(-3600), "It shows the end it will really have"); awake.check(); XCTAssertEqual(hold.lengths.last, 100)
         now = base.addingTimeInterval(3600); awake.check(); XCTAssertEqual(awake.lastEnd, .timeReached)
+    }
+    func testANewEndTimeDoesNotForgetHowLongTheMacHasBeenHot() {
+        let hold = FakeHold(), awake = controller(hold); power = .init(onBattery: true, batteryPercent: 90, heat: .serious, hasBattery: true)
+        awake.start(until: base.addingTimeInterval(3600), batteryFloor: 20)
+        now = base.addingTimeInterval(540); awake.start(until: base.addingTimeInterval(7200), batteryFloor: 20); XCTAssertNotNil(awake.session)
+        now = base.addingTimeInterval(599); awake.check(); XCTAssertNotNil(awake.session)
+        now = base.addingTimeInterval(600); awake.check(); XCTAssertEqual(awake.lastEnd, .heat)
+        awake.start(until: base.addingTimeInterval(7200), batteryFloor: 20); XCTAssertNotNil(awake.session, "A later session starts counting again")
+    }
+    func testItEndsBeforeMacOSIsToldAmidIsReadyToSleep() {
+        let hold = FakeHold(), awake = controller(hold), model = AppModel(arguments: ["Amid"], keepAwake: awake)
+        model.settings.paused = true; model.installLifecycleObservers(); awake.start(until: base.addingTimeInterval(3600), batteryFloor: 20)
+        NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.willSleepNotification, object: nil)
+        XCTAssertEqual(awake.lastEnd, .slept); XCTAssertEqual(hold.releases, 1)
     }
     func testPuttingTheMacToSleepEndsIt() async {
         let hold = FakeHold(), awake = controller(hold), model = AppModel(arguments: ["Amid"], keepAwake: awake)

@@ -44,10 +44,11 @@ final class FinishedChildrenTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(leaf.parent, 10); XCTAssertEqual(other.parent, 20, "Still running, so macOS will say who has it now")
         XCTAssertEqual(settle([10: top], [30: leaf.ended(ownCPU: 280)]), [10: 20]); XCTAssertEqual(top.children, 350)
     }
-    func testABranchCollectedAfterItsGrandparentWasReadIsRememberedForTheNextSample() {
-        let top = Account(), leaf = Account(parent: 20)
-        XCTAssertEqual(settle([10: top, 30: leaf], [20: Ended(parent: 10, counted: 50)], gone: [30]), [:]); XCTAssertEqual(leaf.parent, 10)
-        top.childrenRead = 400; XCTAssertEqual(settle([10: top], [30: leaf.ended(ownCPU: 280)]), [10: 120])
+    func testAnEndedProcessOfUnknownAgeIsNeverCreditedEvenWhenCollectedDuringASample() {
+        // It was already waiting at the first sample, so nobody knows how much of its CPU is old.
+        let parent = Account(), waiting = Account(parent: 10, zombie: true); FinishedChildren.restart([10: parent, 20: waiting])
+        parent.childrenRead = 500; XCTAssertEqual(settle([10: parent, 20: waiting], [:], gone: [20]), [:])
+        XCTAssertEqual(settle([10: parent], [20: waiting.ended(ownCPU: nil)]), [10: 0]); XCTAssertEqual(parent.children, 500)
     }
     func testAParentThatIgnoredItsChildrenPassesOnNothing() {
         let ignoring = Account(parent: 10, read: 2000); ignoring.ignoresChildren = true
@@ -145,6 +146,27 @@ final class FinishedChildrenTests: XCTestCase, @unchecked Sendable {
             let sample = await sampler.sample(); XCTAssertLessThan(sample.processes.first { $0.identity.pid == pid }?.cpuPercent ?? 0, 20)
             try await Task.sleep(for: .milliseconds(200))
         }
+    }
+    /// Perl starts one process, which runs `work` and ends; Perl collects it only when told, then prints its own count of that CPU.
+    private func collectedLate(_ work: String, firstSampleAfterItEnded: Bool) async throws -> (shown: Double, truth: Double) {
+        let perl = "$|=1; my $p; while(<STDIN>){ if(/go/){ $p=fork(); if(!$p){ \(work); exit 0 } sleep 1; print \"ended\\n\" } else { waitpid($p,0); my @t=times; print $t[2]+$t[3],\"\\n\" } }"
+        let shell = try Shell("/usr/bin/perl", ["-e", perl]), pid = shell.process.processIdentifier, sampler = Sampler(mode: .incremental())
+        if !firstSampleAfterItEnded { _ = await sampler.sample() }
+        shell.send("go"); _ = shell.output.fileHandleForReading.availableData; var last = await sampler.sample(), shown = 0.0
+        shell.send("collect"); let truth = Double(String(decoding: shell.output.fileHandleForReading.availableData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+        for _ in 0..<2 {
+            try await Task.sleep(for: .milliseconds(300)); let next = await sampler.sample()
+            shown += (next.processes.first { $0.identity.pid == pid }?.cpuPercent ?? 0) / 100 * next.timestamp.timeIntervalSince(last.timestamp); last = next
+        }
+        return (shown, truth)
+    }
+    func testAnEndedProcessThatIgnoredItsChildrenIsNotCreditedTwiceTheirWork() async throws {
+        let result = try await collectedLate("$SIG{CHLD}='IGNORE'; if(!fork()){ 1 while (times)[0] < 0.3; exit 0 } wait()", firstSampleAfterItEnded: false)
+        XCTAssertLessThan(result.shown, 0.1, "macOS passes the 0.3 s on as 0.6")
+    }
+    func testWorkFromBeforeTheFirstSampleIsNeverShown() async throws {
+        let result = try await collectedLate("1 while (times)[0] < 0.3", firstSampleAfterItEnded: true)
+        XCTAssertGreaterThan(result.truth, 0.25); XCTAssertLessThan(result.shown, 0.1)
     }
     func testWorkCollectedLateThroughAnEndedParentIsNotCountedTwice() async throws {
         // Perl starts a process that starts a worker, and collects it only when told.

@@ -787,7 +787,13 @@ public actor HistoryStore {
         retryFailedSave(now:now)
         let oldCount = recent.count
         recent.removeAll { now.timeIntervalSince($0.timestamp) > 900 }
-        guard oldCount != recent.count else { return false }
+        var expired = false
+        if settings.retention == .off || settings.retention == nil {
+            let kept = alerts.count + actions.count
+            alerts.removeAll { now.timeIntervalSince($0.updatedAt) > 900 }; actions.removeAll { now.timeIntervalSince($0.timestamp) > 900 }
+            expired = kept != alerts.count + actions.count
+        }
+        guard oldCount != recent.count else { return expired }
         let timestamps = Set(recent.map(\.timestamp))
         recentIntervals = recentIntervals.filter { timestamps.contains($0.key) }
         recentHistoryCache = nil; recentEntitiesCache = nil

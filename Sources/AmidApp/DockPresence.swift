@@ -102,6 +102,7 @@ struct MenuBarPanelMarker: NSViewRepresentable {
             visibility = nil
             guard let window else { return }
             DockPresenceController.menuBarPanels.add(window)
+            if window.isVisible { shown(true) }
             // Said the moment it opens, so its content is there before it is drawn. AppKit changes windows on the main thread.
             visibility = window.observe(\.isVisible) { [weak self] window, _ in
                 MainActor.assumeIsolated { self?.shown(window.isVisible) }

@@ -86,6 +86,53 @@ final class TrustFixTests: XCTestCase {
     }
 
     @MainActor
+    func testAQuickUnlockDoesNotSkipWhatALockMustForget() async throws {
+        let directory = location(); defer { try? FileManager.default.removeItem(at: directory) }
+        let store = HistoryStore(directory: directory, keyProvider: EphemeralHistoryKeyProvider()), notifier = FakeNotifier()
+        let model = AppModel(store: store, arguments: ["Amid"], notifier: notifier)
+        model.settings.retention = .off; await model.saveSettings(); await store.ingest(sample(Date())); model.settings.paused = true
+        await model.deliver(try event()); model.selectedAgentID = "agent"
+        let lock = Task { await model.setSuspension("screen", enabled: true) }
+        await Task.yield(); await model.setSuspension("screen", enabled: false); await lock.value
+        XCTAssertEqual(notifier.shown, []); XCTAssertNil(model.selectedAgentID)
+        let state = await store.state(); XCTAssertTrue(state.recentSnapshots.isEmpty)
+    }
+
+    @MainActor
+    func testWithHistoryOffALongPauseForgetsAlertsAndTheirNotifications() async throws {
+        for (retention, kept) in [(HistoryRetention.week, 1), (.off, 0)] {
+            let directory = location(); defer { try? FileManager.default.removeItem(at: directory) }
+            let store = HistoryStore(directory: directory, keyProvider: EphemeralHistoryKeyProvider()), notifier = FakeNotifier()
+            let model = AppModel(store: store, arguments: ["Amid"], notifier: notifier), now = Date()
+            model.settings.retention = retention; await model.saveSettings()
+            let value = try event(); await store.recordAlerts([value]); await model.refreshHistoryPresentation(); await model.deliver(value)
+            // The last sample before the pause failed.
+            model.snapshot = Snapshot(timestamp: now, cadence: 5, expectedCadence: 5, availability: .unavailable); model.settings.paused = true; model.selectedAgentID = "agent"
+            await model.expireMemoryHistory(now: now.addingTimeInterval(880)); XCTAssertEqual(notifier.shown.count, 1); XCTAssertNotNil(model.selectedAgentID)
+            await model.expireMemoryHistory(now: now.addingTimeInterval(910))
+            XCTAssertEqual(notifier.shown.count, kept, "\(retention)"); XCTAssertEqual(model.selectedAgentID == nil, kept == 0)
+            let state = await store.state(); XCTAssertEqual(state.alerts.count, kept); XCTAssertEqual(model.alertEvents.count, kept)
+        }
+    }
+
+    @MainActor
+    func testAlertsHonorANewExclusionBeforeHistoryDoes() async throws {
+        // An alert measured in between would name the app, and History would take it for a later one.
+        let directory = location(); defer { try? FileManager.default.removeItem(at: directory) }
+        let store = HistoryStore(directory: directory, keyProvider: EphemeralHistoryKeyProvider()), model = AppModel(store: store, arguments: ["Amid"]), engine = model.alerts
+        model.settings.retention = .week; await model.saveSettings()
+        for round in 0..<12 {
+            let app = "fixture.\(round)"
+            let watcher = Task.detached { () -> Bool in
+                for _ in 0..<20000 { if await store.metadata().settings.excludedApplications.contains(app) { return await engine.settings.excludedApplications.contains(app) }; await Task.yield() }
+                return false
+            }
+            await Task.yield(); model.settings.excludedApplications.insert(app); await model.saveSettings()
+            let ready = await watcher.value; XCTAssertTrue(ready, app)
+        }
+    }
+
+    @MainActor
     func testVerificationLaunchesNeverTouchNotifications() async throws {
         let notifier = FakeNotifier(); notifier.shown = ["real"]
         let model = AppModel(arguments: ["Amid", "--verification"], notifier: notifier)

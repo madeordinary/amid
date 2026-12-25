@@ -49,6 +49,10 @@ public struct KeepAwakePolicy: Sendable {
     public init(batteryFloor: Int = defaultBatteryFloor) { self.batteryFloor = Self.allowed(batteryFloor) }
     private static func allowed(_ floor: Int) -> Int { min(max(floor, batteryFloors.lowerBound), batteryFloors.upperBound) }
 
+    /// A new end time does not make a hot Mac cooler: what was counted during the session it replaces still counts.
+    public mutating func sessionReplaced(after elapsed: TimeInterval) {
+        seriousSince = seriousSince.map { $0 - elapsed }; missingSince = missingSince.map { $0 - elapsed }
+    }
     /// Nil while the session may continue. `elapsed` is measured on a clock nobody can set.
     public mutating func evaluate(_ session: KeepAwakeSession, reading: PowerReading, now: Date, elapsed: TimeInterval) -> KeepAwakeEnd? {
         guard session.remaining(now: now, elapsed: elapsed) > 0 else { return .timeReached }

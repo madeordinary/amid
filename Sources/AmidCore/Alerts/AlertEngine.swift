@@ -48,7 +48,7 @@ public actor AlertEngine {
     }
     /// Same style as the app's byte formatting, so alert amounts match Overview, Applications and the Settings threshold.
     private static func bytesText(_ value: UInt64) -> String { ByteCountFormatter.string(fromByteCount: Int64(clamping: value), countStyle: .memory) }
-    private var settings: AlertSettings
+    private(set) var settings: AlertSettings
     /// A rule and the entity it watches; a struct key avoids building a string per entity per sample.
     private struct Key: Hashable, Sendable { let category: AlertCategory; let entity: String }
     /// `stamp` is the evaluation that last observed the window; unobserved windows are dropped after each evaluation.

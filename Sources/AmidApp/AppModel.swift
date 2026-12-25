@@ -25,6 +25,8 @@ final class AppModel {
     private var dismissedLeftovers: Set<String> = []
     var leftovers: [AgentLeftover] { agents.leftovers.filter { !dismissedLeftovers.contains($0.id) } }
     private func forgetAgents() { agentTracker.reset(); dismissedLeftovers = []; selectedAgentID = nil }
+    /// With history Off nothing may outlive a lock. Notifications name apps, so they go too; one still on its way is dropped when it arrives.
+    private func forgetWithoutHistory() { forgetAgents(); notificationEpoch += 1; notifier?.withdrawAll(); dismissedAlertIDs.removeAll() }
     func dismissLeftover(_ id: String) { dismissedLeftovers.insert(id) }
     /// Tests show made-up agents without sampling this Mac.
     func showAgentsForTesting(_ activity: AgentActivity, applications groups: [ResourceGroup] = []) { agents = activity; applications = groups }
@@ -171,6 +173,8 @@ final class AppModel {
     private var loop: Task<Void, Never>?
     private var observers: [NSObjectProtocol] = []
     private var dismissedAlertIDs: Set<UUID> = []
+    /// The last sample whose 15 minutes ran out with history Off, so its traces are forgotten once.
+    private var forgottenSample: Date?
     private var lastRefresh: Date?
     /// Update checks and installs. The updater is created on first use and never for verification launches.
     private(set) var updateStatus: UpdateStatus
@@ -510,9 +514,11 @@ final class AppModel {
             guard !settingsLoading, !quitting else { break }
             let revision = settingsRevision
             let requested = settings
-            await store?.updateSettings(requested)
-            // The engine takes the new exclusions first, so an evaluation that runs meanwhile cannot use the old ones.
+            // The engine takes the new exclusions first, so an evaluation that runs meanwhile cannot use the old ones, and
+            // a notification already on its way with them is not shown.
+            if let previous, previous.excludedApplications != requested.excludedApplications || previous.excludedProjects != requested.excludedProjects { notificationEpoch += 1 }
             await configureAlerts()
+            await store?.updateSettings(requested)
             // Open alerts History purged for an exclusion change must not be revived by the engine's later observations.
             // Their notifications go too, as do those of alerts a shorter retention removed.
             if let previous, previous.excludedApplications != requested.excludedApplications || previous.excludedProjects != requested.excludedProjects || previous.retention != requested.retention,
@@ -667,13 +673,17 @@ final class AppModel {
         let expired = await store?.expireRecent(now: now) == true
         // While paused nothing replaces the last sample; after 15 minutes it is no longer shown, whatever the retention.
         let stale = snapshot.availability == .available && now.timeIntervalSince(snapshot.timestamp) > 900
+        // With history Off nothing outlives 15 minutes without a sample, however the last one ended.
+        if settings.retention == .off, now.timeIntervalSince(snapshot.timestamp) > 900, forgottenSample != snapshot.timestamp {
+            forgottenSample = snapshot.timestamp; forgetWithoutHistory(); await alerts.reset()
+        }
         // The store may just have saved what it could not before, so its notice is refreshed.
         guard expired || stale else { if storeError != nil { await syncStore() }; return }
         if expired { memoryHistoryRevision += 1 }
         if stale {
             snapshot = .empty; snapshot.availability = .stale
             applications = []; projects = []; agents = AgentActivity(); selectedProcess = nil
-            if settings.retention == .off { selectedGroupID = nil; historyEntity = "system"; forgetAgents() }
+            if settings.retention == .off { selectedGroupID = nil; historyEntity = "system" }
         }
         await syncStore()
     }
@@ -851,9 +861,13 @@ final class AppModel {
         let removed = await notifier.delivered().filter { !kept.contains($0) }
         if !removed.isEmpty { notifier.withdraw(removed) }
     }
-    private func installLifecycleObservers() {
+    func installLifecycleObservers() {
         let center = NSWorkspace.shared.notificationCenter
-        observers.append(center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in Task { @MainActor in await self?.setSuspension("sleep", enabled: true) } })
+        observers.append(center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            // Before this returns, because the Mac may be asleep before a task gets to run.
+            MainActor.assumeIsolated { self?.keepAwake.macWillSleep() }
+            Task { @MainActor in await self?.setSuspension("sleep", enabled: true) }
+        })
         observers.append(center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in Task { @MainActor in await self?.setSuspension("sleep", enabled: false) } })
         observers.append(center.addObserver(forName: NSWorkspace.sessionDidResignActiveNotification, object: nil, queue: .main) { [weak self] _ in Task { @MainActor in await self?.setSuspension("session", enabled: true) } })
         observers.append(center.addObserver(forName: NSWorkspace.sessionDidBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in Task { @MainActor in await self?.setSuspension("session", enabled: false) } })
@@ -863,6 +877,8 @@ final class AppModel {
     func setSuspension(_ reason: String, enabled: Bool) async {
         if enabled { benchmarkSession?.invalidate("Monitoring suspended: " + reason) }
         if enabled, reason == "sleep" { keepAwake.macWillSleep() }
+        // At once: a quick unlock while the rest waits must not skip it.
+        if enabled, settings.retention == .off { forgetWithoutHistory() }
         generation += 1
         switch reason {
         case "sleep": sleeping = enabled
@@ -872,14 +888,11 @@ final class AppModel {
         if sleeping || locked { invalidateHistoryPresentation(); overviewSourceCleared = true; overviewPresentation = OverviewPresentation() }
         await sampler.resetBaselines(); lastRefresh = nil
         await actions.resetObservation()
-        if sleeping || locked {
+        if enabled || sleeping || locked {
             await store?.clearMemory()
-            // Without saved history nothing may outlive a lock; otherwise only memory remembers who started what.
-            if settings.retention == .off {
-                // Delivered alerts name apps, so they go with the rest; one still on its way is dropped when it arrives.
-                forgetAgents(); notificationEpoch += 1; notifier?.withdrawAll(); dismissedAlertIDs.removeAll(); await alerts.reset()
-            }
-            else { await alerts.suspendObservation() }
+            if settings.retention == .off { await alerts.reset() } else { await alerts.suspendObservation() }
+        }
+        if sleeping || locked {
             snapshot = .empty; snapshot.availability = sleeping ? .sleeping : .unavailable
             applications = []; projects = []; agents = AgentActivity()
             recentHistoryPoints = []; recentHistoryNames = ["system": "System"]

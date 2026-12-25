@@ -170,9 +170,12 @@ public actor Sampler {
         }
         /// It has ended, before or during this sample. Its parent has its CPU only once it collects it, perhaps samples later.
         func finished(_ row: AmidRow?) {
-            guard let row, previous != nil || tracked[row.pid] != nil, unreadable[row.pid]?.key != ProcessKey(row) else { unread(row); return }
+            guard let row, unreadable[row.pid]?.key != ProcessKey(row) else { unread(row); return }
             let entry = tracked[row.pid] ?? Tracked(key: ProcessKey(row), seen: date)
-            if tracked[row.pid] == nil { entry.cpu = (0, start) } // Never shown, so nothing is taken off its parent's total.
+            // One that began since the last sample was never shown, so nothing is taken off its parent's total. Without a last
+            // sample nobody knows, and `FinishedChildren.restart` says so.
+            if tracked[row.pid] == nil { entry.cpu = (0, start) }
+            if row.no_wait != 0 { entry.ignoresChildren = true }
             entry.parent = row.parent; entry.zombie = true; entry.pass = pass; tracked[row.pid] = entry; inaccessible += 1
         }
         let caller = geteuid()
@@ -225,6 +228,8 @@ public actor Sampler {
             guard processStatus == 1 else { if processStatus == 3 { finished(row) } else { unread(row) }; continue }
             let identity = ProcessIdentity(bootID: bootID, pid: pid, uid: raw.uid, startSeconds: raw.seconds, startMicroseconds: raw.micros)
             let key = ProcessKey(identity)
+            // The listed process ended and another took its ID a moment later; the next sample lists that one.
+            if let row, ProcessKey(row) != key { finished(row); continue }
             let entry = prior.flatMap { $0.key == key && !$0.zombie ? $0 : nil } ?? Tracked(key: key, seen: date)
             let executable = cString(raw.executable)
             let name = cString(raw.name)

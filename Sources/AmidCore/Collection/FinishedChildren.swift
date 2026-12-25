@@ -47,10 +47,7 @@ struct FinishedChildren {
             }
             // A process read a moment before it was collected is in both readings. The next sample, without it, sorts that out.
             let receiver = finished.receiver(account.parent)
-            if grown.contains(receiver) || receiver != account.parent, hasGone(pid, account) {
-                if grown.contains(receiver) { early.insert(receiver) }
-                account.parent = receiver
-            }
+            if grown.contains(receiver), hasGone(pid, account) { early.insert(receiver); account.parent = receiver }
         }
         var credit: [Int32: UInt64] = [:]
         for pid in grown {
