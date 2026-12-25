@@ -3,7 +3,7 @@
 Usage: check-bundle.py <Amid.app> [signed]
 
 Checks the exact code inventory (Amid, the development fixture, and Sparkle's framework, Autoupdate and Updater),
-architectures, minimum macOS, imported libraries, search paths, the update settings in Info.plist and the fixture's
+that no file names a home folder, architectures, minimum macOS, imported libraries, search paths, the update settings in Info.plist and the fixture's
 SHA-256 and CDHash pins. In signed mode it also requires Developer ID from AMID_TEAM_ID, the hardened runtime, a
 secure timestamp and no entitlements on every signed item.
 """
@@ -36,6 +36,7 @@ for key, value in {
     "SUFeedURL": "https://raw.githubusercontent.com/madeordinary/amid/main/appcast.xml",
     "SURequireSignedFeed": True, "SUVerifyUpdateBeforeExtraction": True, "SUSignedFeedFailureExpirationInterval": 0,
     "SUEnableAutomaticChecks": False, "SUAllowsAutomaticUpdates": False, "SUAutomaticallyUpdate": False,
+    "SUAllowsPackageUpdates": False,
     "SUEnableSystemProfiling": False,
 }.items():
     require(info.get(key) == value and type(info.get(key)) is type(value), f"Unexpected {key}: {info.get(key)!r}")
@@ -54,11 +55,16 @@ updater_app = framework / "Versions/B/Updater.app"
 updater = updater_app / "Contents/MacOS/Updater"
 
 found = set()
+home_folder = re.compile(rb"/Users/[^/\x00\s\"']+/")
 for item in app.rglob("*"):
     if item.is_symlink():
         # Only the framework's own version links, each resolving inside the framework.
         require(framework in item.parents and framework.resolve() in item.resolve().parents, f"Unexpected symlink {item}")
         continue
+    # Debug symbols name the build machine's home folder. Read every byte: `strings` skips parts of a Mach-O.
+    if item.is_file():
+        named = len(home_folder.findall(item.read_bytes()))
+        require(not named, f"{item.relative_to(app)} names a home folder {named} times")
     if item.is_file() and "Mach-O" in run("/usr/bin/file", "-b", item):
         found.add(item)
 require(found == {main, fixture, sparkle, autoupdate, updater}, f"Review code inventory: {sorted(map(str, found))}")

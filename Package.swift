@@ -12,8 +12,8 @@ let package = Package(
     targets: [
         // Amid's only runtime dependency: Sparkle verifies and installs updates after the person asks. Pinned by checksum.
         .binaryTarget(name: "Sparkle",
-                      url: "https://github.com/sparkle-project/Sparkle/releases/download/2.10.1/Sparkle-for-Swift-Package-Manager.zip",
-                      checksum: "4c2e48a3e50ebcc2c88a58a4c7264a1a99c3c31857ce754357afb9cdb323022a"),
+                      url: "https://github.com/sparkle-project/Sparkle/releases/download/2.11.1/Sparkle-for-Swift-Package-Manager.zip",
+                      checksum: "a2117a9371eae8058cee212525e16c0613b553ab068e66e70642e3b0a3ef9628"),
         .target(name: "CAmid", publicHeadersPath: "include"),
         .target(name: "AmidCore", dependencies: ["CAmid"]),
         .executableTarget(name: "AmidApp", dependencies: ["AmidCore", "Sparkle"],
