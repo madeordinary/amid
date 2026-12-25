@@ -1,6 +1,6 @@
 # Repository hygiene
 
-The public repository contains source, tests, original assets, build scripts, the MIT license and dependency notices, the PRD, reusable Serel Memory/Kit workflows, contributor instructions, architecture and testing documentation, and reviewed evidence summaries. Source publication is a development preview; it is not a signed/notarized application release or an acceptance pass.
+The public repository contains source, tests, original assets, build scripts, the MIT license and dependency notices, the PRD, reusable Serel Memory/Kit workflows, contributor instructions, architecture and testing documentation, and reviewed evidence summaries. Builds published on the GitHub Releases page are signed and notarized development previews. Neither the source nor a preview is an acceptance pass; open gates are in [release gates](release-gates.md).
 
 The entire `memory-bank/` directory is private, local and gitignored, including core files, session checkpoints, working verification maps and archives. Both agent adapters can use the same local bank. Public clones do not need it to build or test; `AGENTS.md` describes the public documentation fallback. Keep durable public explanations in reviewed `docs/` files without copying private session history into them.
 

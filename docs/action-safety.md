@@ -80,6 +80,8 @@ One SIGTERM is sent through `proc_signal_with_audittoken`. Listed descendants ar
 
 **Verification and reporting:**
 - The ten-second window is watched in full, so a delayed replacement listener is seen.
+- Preview, confirmation and verification derive the project from the same project roots, stored with the preview and never exposed on it. Changing the roots invalidates open previews. The whole disk is never a root.
+- `StopConfirmationTests` drives the real preview and confirmation with a fake macOS in the default suite: each changed fact must send no signal, and a confirmed stop sends exactly one SIGTERM. The live fixtures stay opt-in.
 - When the token disappears, a read-only lookup of the same PID, user and start time tells exit from `exec`. It reports "already exited", "switched to another program", or "unavailable" when it cannot tell, including when the same start time now belongs to another user.
 - Only a process with a different identity counts as a new owner of the port; the target's own last-sampled endpoint never does. A new owner is reported as possibly restarted by a supervisor, with no retry.
 - The token-loss lookup at confirm time and after a rejected dispatch is shared by all adapters. The fixture and darkhttpd paths can now also report a program switch, or "validation unavailable" when the lookup is denied, where they previously always reported "already exited". Their post-signal verification is unchanged.

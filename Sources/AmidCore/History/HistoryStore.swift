@@ -680,7 +680,7 @@ public actor HistoryStore {
                 if let memory, memory.isFinite { aggregates[index].memoryObservedSeconds += duration; aggregates[index].memoryMethods.formUnion(methods) }
                 aggregates[index].cpu.add(cpu); aggregates[index].memory.add(memory)
             }
-            else { aggregates[index].gapSeconds += interval }
+            else { aggregates[index].gapSeconds += max(0,interval) }
         }
         gapStart = nil; lastIngested = snapshot.timestamp
         revision &+= 1
