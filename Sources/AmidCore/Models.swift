@@ -329,11 +329,10 @@ public enum ApplicationIdentity {
         return tool == nil ? prefix + "/" + path : "executable:/" + path + "/" + anyVersion
     }
     /// The first version component of an executable or outer bundle path, as shown to a person.
-    static func version(in components: [Substring], executable: Bool) -> (index: Int, text: String)? {
-        for (index, component) in components.enumerated() where isVersion(component, in: components, at: index, fileName: executable && index == components.count - 1) {
-            return (index, String(component.prefix { $0 != "@" }))
-        }
-        return nil
+    static func version(in components: [Substring], executable: Bool) -> (index: Int, text: String)? { versions(in: components, executable: executable).first }
+    static func versions(in components: [Substring], executable: Bool) -> [(index: Int, text: String)] {
+        components.indices.filter { isVersion(components[$0], in: components, at: $0, fileName: executable && $0 == components.count - 1) }
+            .map { ($0, String(components[$0].prefix { $0 != "@" })) }
     }
     /// Claude Code keeps releases as `…/claude/versions/<version>` or `…/claude/versions/bundles/<version>@…/claude.app`;
     /// both are the same tool. A program nested deeper keeps its own identity.
@@ -386,11 +385,15 @@ public enum ExclusionMigration {
     static func aliases(_ aliases: [String: String]) -> [String: String] {
         var result = aliases
         // By version, not by whole path: a tool's newer layout can sort before its older one.
-        func version(_ id: String) -> String {
-            let path = id.drop { $0 != "/" }.split(separator: "/")
-            return ApplicationIdentity.version(in: path, executable: id.contains("executable:"))?.text ?? ""
+        func versions(_ id: String) -> [String] { ApplicationIdentity.versions(in: id.drop { $0 != "/" }.split(separator: "/"), executable: id.contains("executable:")).map(\.text) }
+        func older(_ lhs: String, _ rhs: String) -> Bool {
+            for (a, b) in zip(versions(lhs), versions(rhs)) {
+                let order = a.compare(b, options: .numeric)
+                if order != .orderedSame { return order == .orderedAscending }
+            }
+            return lhs < rhs
         }
-        for id in aliases.keys.sorted(by: { let order = version($0).compare(version($1), options: .numeric); return order == .orderedSame ? $0 < $1 : order == .orderedAscending }) {
+        for id in aliases.keys.sorted(by: older) {
             let raw = id.hasPrefix("app:") ? String(id.dropFirst(4)) : id
             let stable = (id.hasPrefix("app:") ? "app:" : "") + ApplicationIdentity.canonical(raw)
             guard stable != id else { continue }

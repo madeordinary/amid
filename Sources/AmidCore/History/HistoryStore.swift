@@ -512,16 +512,18 @@ public actor HistoryStore {
     /// rewritten. Nothing is committed before that (a commit would list excluded rows under the new settings), and no later
     /// minute is written either, so what was recorded after the change is never mistaken for what it deletes.
     private func purge() throws {
-        while let change = pendingPurges.first {
-            let affected = Set(tokens.filter { change.purges($0.key) }.map(\.value))
-            var key: SymmetricKey?
-            // Only generations holding an affected entity change; each is read and rewritten inside its own pool.
-            for logical in catalog.keys.sorted() where catalog[logical]!.members.contains(where: { affected.contains($0) }) {
-                if key == nil { key = try currentKey() }
-                try autoreleasepool { _ = try stage(logical == workingName ? aggregates : readRows(logical,using:key!).filter { !change.purges($0.entityID) },logical:logical,using:key!) }
-            }
-            pendingPurges.removeFirst()
+        guard !pendingPurges.isEmpty else { return }
+        func purges(_ id: String) -> Bool { pendingPurges.contains { $0.purges(id) } }
+        let affected = Set(tokens.filter { purges($0.key) }.map(\.value))
+        var key: SymmetricKey?
+        // Only generations holding an affected entity change; each is read and rewritten inside its own pool. The working
+        // minute is last: it also holds what was recorded after the changes, which a retry must not find written and delete.
+        let affectedNames = catalog.keys.filter { catalog[$0]!.members.contains { affected.contains($0) } }.sorted()
+        for logical in affectedNames.filter({ $0 != workingName }) + affectedNames.filter({ $0 == workingName }) {
+            if key == nil { key = try currentKey() }
+            try autoreleasepool { _ = try stage(logical == workingName ? aggregates : readRows(logical,using:key!).filter { !purges($0.entityID) },logical:logical,using:key!) }
         }
+        pendingPurges.removeAll()
     }
     /// Whether the RAM ring covers `since` onward and shows process-keyed `id` in a permitted application and project only.
     private func provablyPermitted(_ id: String, since: Date) -> Bool {

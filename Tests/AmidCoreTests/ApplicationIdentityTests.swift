@@ -90,6 +90,10 @@ final class ApplicationIdentityTests: XCTestCase {
         var settings = HistorySettings()
         settings.aliases = ["executable:" + tool + "2.1.332": "Old", "bundle:" + tool + "bundles/2.1.358@abc/claude.app": "New"]
         XCTAssertEqual(ExclusionMigration.settings(settings).aliases, ["executable:" + tool + "*": "New"])
+        // Every version folder counts, so one in a parent folder doesn't hide the tool's own.
+        let disk = "executable:/Volumes/2.0/Cellar/node/"
+        settings.aliases = [disk + "9.9.0/bin/node": "Old", disk + "24.1.0/bin/node": "New"]
+        XCTAssertEqual(ExclusionMigration.settings(settings).aliases, ["executable:/Volumes/*/Cellar/node/*/bin/node": "New"])
     }
 
     func testAFolderNamedLikeAVersionAboveTheToolChangesNothing() {

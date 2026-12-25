@@ -6,9 +6,17 @@ import CryptoKit
 final class HistoryRecoveryTests: XCTestCase, @unchecked Sendable {
     /// Fails chosen commit stages while broken, like a full disk.
     private final class Disk: @unchecked Sendable {
-        private let lock = NSLock(); private var failing: Set<HistoryCommitStage> = []
-        func fail(_ stages: Set<HistoryCommitStage>) { lock.withLock { failing = stages } }
-        func observe(_ stage: HistoryCommitStage) throws { if lock.withLock({ failing.contains(stage) }) { throw CocoaError(.fileWriteOutOfSpace) } }
+        private let lock = NSLock(); private var failing: Set<HistoryCommitStage> = [], allowed = 0
+        /// Fails these stages, after letting `allowed` of them through.
+        func fail(_ stages: Set<HistoryCommitStage>, after allowed: Int = 0) { lock.withLock { failing = stages; self.allowed = allowed } }
+        func observe(_ stage: HistoryCommitStage) throws {
+            let fails = lock.withLock { () -> Bool in
+                guard failing.contains(stage) else { return false }
+                if allowed > 0 { allowed -= 1; return false }
+                return true
+            }
+            if fails { throw CocoaError(.fileWriteOutOfSpace) }
+        }
     }
     private final class Keys: HistoryKeyProvider, @unchecked Sendable {
         private let inner = EphemeralHistoryKeyProvider(), lock = NSLock(); private var locked = false, made = 0
@@ -165,6 +173,24 @@ final class HistoryRecoveryTests: XCTestCase, @unchecked Sendable {
         let state = await reload(keys).state
         XCTAssertNil(state.error); XCTAssertEqual(Set(state.aggregates.map(\.entityID)), ["system", "other"])
         XCTAssertEqual(state.aggregates.filter { $0.entityID == "other" }.reduce(0) { $0 + $1.samples }, 14, "Recorded without the app, so nothing in them needs deleting")
+    }
+
+    func testTwoPendingExclusionsAreFinishedInOnePassThatKeepsLaterMeasurements() async throws {
+        let keys = Keys(), disk = Disk(), t = start()
+        let store = HistoryStore(directory: directory, keyProvider: keys, commitObserver: { try disk.observe($0) })
+        await store.updateSettings(.init(retention: .week), now: t); await ingest(store, t, seconds: 0...125); await store.flush()
+        disk.fail([.generationWritten])
+        await store.updateSettings(.init(retention: .week, excludedApplications: [app]), now: t.addingTimeInterval(126))
+        await store.updateSettings(.init(retention: .week, excludedApplications: [app, "executable:/usr/libexec/other"]), now: t.addingTimeInterval(128))
+        await ingest(store, t, seconds: 135...175)
+        // Room for the three saved minutes, and then none until the next minute has started.
+        disk.fail([.generationWritten], after: 3)
+        await ingest(store, t, seconds: 180...185)
+        disk.fail([])
+        await ingest(store, t, seconds: 190...200); await store.flush()
+        let state = await reload(keys).state
+        XCTAssertNil(state.error); XCTAssertEqual(Set(state.aggregates.map(\.entityID)), ["system", "other"])
+        XCTAssertEqual(state.aggregates.filter { $0.entityID == "other" }.reduce(0) { $0 + $1.samples }, 14, "Recorded after both changes, so neither deletes it")
     }
 
     func testAMinuteReadBackDuringAPendingExclusionLeavesOutWhatItDeletes() async throws {
