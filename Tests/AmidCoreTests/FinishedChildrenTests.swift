@@ -40,7 +40,8 @@ final class FinishedChildrenTests: XCTestCase, @unchecked Sendable {
                 let pieces = part.dropLast().split(separator: "m"); return total + (Double(pieces[0]) ?? 0) * 60 + (Double(pieces[1]) ?? 0)
             }
         }
-        deinit { process.terminate(); process.waitUntilExit() }
+        // No blocking `waitUntilExit()` here: in an async test it can starve the queue that delivers the exit.
+        deinit { process.terminate() }
     }
     private let burn = "i=0; while [ $i -lt 120000 ]; do i=$((i+1)); done"
     /// CPU seconds a snapshot shows for a process and what it started.
