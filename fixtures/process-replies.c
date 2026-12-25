@@ -21,6 +21,7 @@ static int mock_sysctl(int *mib, u_int depth, void *buffer, size_t *size, void *
  for(int i=0;i<table_rows;i++) {
   memset(&rows[i],0,sizeof(rows[i])); rows[i].kp_proc.p_pid=100+i; rows[i].kp_eproc.e_ppid=1; rows[i].kp_eproc.e_ucred.cr_uid=501;
   rows[i].kp_proc.p_starttime.tv_sec=1000+i; rows[i].kp_proc.p_starttime.tv_usec=7; strcpy(rows[i].kp_proc.p_comm,"sixteen-letters!");
+  rows[i].kp_proc.p_stat=i==1?SZOMB:SRUN; rows[i].kp_proc.p_flag=i==0?P_NOCLDWAIT:0;
  }
  *size=(size_t)table_rows*sizeof(*rows)+table_extra; return 0;
 }
@@ -39,7 +40,7 @@ static int mock_pidinfo(int pid, int flavor, uint64_t arg, void *buffer, int siz
 static int mock_rusage(int pid, int flavor, rusage_info_t *buffer) {
  (void)pid; assert(flavor==RUSAGE_INFO_V2); rusage_calls++;
  if(rusage_fail) { errno=EPERM; return -1; }
- struct rusage_info_v2 r; memset(&r,0,sizeof(r)); r.ri_proc_start_abstime=rusage_abstime; memcpy(r.ri_uuid,rusage_uuid,16); r.ri_phys_footprint=4096; r.ri_user_time=1;
+ struct rusage_info_v2 r; memset(&r,0,sizeof(r)); r.ri_proc_start_abstime=rusage_abstime; memcpy(r.ri_uuid,rusage_uuid,16); r.ri_phys_footprint=4096; r.ri_user_time=1; r.ri_child_user_time=24000; r.ri_child_system_time=24000;
  memcpy(buffer,&r,sizeof(r)); return 0;
 }
 static int mock_pidpath(int pid, void *buffer, uint32_t size) { (void)pid; path_calls++; strlcpy(buffer,"/bin/fixture",size); return 12; }
@@ -72,7 +73,7 @@ int main(void) {
  /* The single read is trusted only when it proves the process is the one verified before. */
  AmidUsage u;
  script(1,100,100,501); rusage_abstime=9000; memcpy(rusage_uuid,&hi,8); memcpy(rusage_uuid+8,&lo,8);
- expect("the recorded Mach start is accepted with one read",amid_usage(42,501,9000,&u)==1&&rusage_calls==1&&bsd_calls==0&&u.memory==4096&&u.image_hi==hi&&u.image_lo==lo);
+ expect("the recorded Mach start is accepted with one read",amid_usage(42,501,9000,&u)==1&&rusage_calls==1&&bsd_calls==0&&u.memory==4096&&u.child_cpu>=48000&&u.image_hi==hi&&u.image_lo==lo);
  script(1,100,100,501); rusage_abstime=9999;
  expect("a replacement at this pid reports its own Mach start and is refused",amid_usage(42,501,9000,&u)==0);
  script(1,100,100,501); rusage_abstime=9000; rusage_fail=1;
@@ -86,6 +87,7 @@ int main(void) {
  table_rows=2; table_error=0;
  int n=amid_table(scratch,sizeof(scratch),rows,4); char comm[17]={0}; memcpy(comm,&rows[1].comm_hi,8); memcpy(comm+8,&rows[1].comm_lo,8);
  expect("every row's identity, parent and short name are copied",n==2&&rows[0].pid==100&&rows[1].pid==101&&rows[1].parent==1&&rows[1].uid==501&&rows[1].seconds==1001&&rows[1].micros==7&&strcmp(comm,"sixteen-letters!")==0);
+ expect("an ended process and one that ignores its children are marked",rows[0].zombie==0&&rows[0].no_wait==1&&rows[1].zombie==1&&rows[1].no_wait==0);
  table_error=ENOMEM; expect("a full buffer asks for a larger one",amid_table(scratch,sizeof(scratch),rows,4)==-2);
  table_error=0; expect("too few rows asks for a larger buffer",amid_table(scratch,sizeof(scratch),rows,1)==-2);
  table_error=EPERM; expect("another failure is unavailable",amid_table(scratch,sizeof(scratch),rows,4)==-1);

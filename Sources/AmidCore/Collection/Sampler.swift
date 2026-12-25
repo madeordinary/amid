@@ -84,7 +84,13 @@ public actor Sampler {
         var abstime: UInt64 = 0
         var metadata: Metadata?
         var pass: UInt64 = 0
+        var parent: Int32 = 0
+        /// CPU of its ended children, as last credited and as just read; see `FinishedChildren`.
+        var children: UInt64 = 0, childrenRead: UInt64 = 0
+        /// macOS counts the children of a process that ignores their exits twice, so none are credited to it.
+        var ignoresChildren = false
         init(key: ProcessKey, seen: Date) { self.key = key; self.seen = seen }
+        var ended: FinishedChildren.Ended { .init(parent: parent, counted: cpu.map { $0.value &+ children }) }
         /// CPU since the previous read, then remembers this one.
         func percent(_ value: UInt64, at time: Double) -> Double? {
             defer { cpu = (value, time) }
@@ -96,6 +102,10 @@ public actor Sampler {
     private var projectCache: (epoch: Double, byCWD: [String: String], markers: [String: Bool])?
     private var tracked: [Int32: Tracked] = [:]
     private var pass: UInt64 = 0
+    /// Start of the previous incremental sample, on both clocks; nil when there is none to compare with.
+    private var previousSample: (uptime: Double, abstime: UInt64)?
+    /// Processes that can't be read (other users'), except those started by launchd: whoever started them collects their CPU.
+    private var unreadable: [Int32: (key: ProcessKey, parent: Int32)] = [:]
     private let table = ProcessTable()
     /// Reused every sample instead of allocating and zeroing 256 KiB.
     private var pidBuffer = [Int32](repeating: 0, count: 65536)
@@ -116,7 +126,7 @@ public actor Sampler {
         bootID = result == 0 ? String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self) : "unavailable-\(UUID().uuidString)"
         pressureObserver = MemoryPressureObserver()
     }
-    public func resetBaselines() { pressureObserver?.reset(); tracked.removeAll(); interfaceCounters.removeAll(); systemCounter = nil; powerSampleTime = nil; projectCache = nil }
+    public func resetBaselines() { pressureObserver?.reset(); tracked.removeAll(); unreadable.removeAll(); previousSample = nil; interfaceCounters.removeAll(); systemCounter = nil; powerSampleTime = nil; projectCache = nil }
     /// Verification-only synchronous own-current-thread attribution; sampling behavior is unchanged.
     public func profiledSample(cadence: Double = 5, projectBoundaries: [String] = []) -> (snapshot: Snapshot, measurement: OwnCurrentThreadMeasurement.Report, breakdown: SamplerProfile.Report) {
         let measurement = OwnCurrentThreadMeasurement()
@@ -152,6 +162,13 @@ public actor Sampler {
         let expected = rows?.count ?? min(count, pidBuffer.count)
         processes.reserveCapacity(expected)
         pass &+= 1
+        let previous = previousSample, abstime = amid_now()
+        previousSample = rows == nil ? nil : (start, abstime)
+        var ended: [Int32: FinishedChildren.Ended] = [:], stillUnreadable: [Int32: (key: ProcessKey, parent: Int32)] = [:]
+        func unread(_ row: AmidRow?) {
+            inaccessible += 1
+            if let row, row.parent > 1 { stillUnreadable[row.pid] = (ProcessKey(row), row.parent) }
+        }
         let caller = geteuid()
         var ports = [AmidPort](repeating: AmidPort(), count: 256)
         profile?.begin(.processLoop)
@@ -162,8 +179,14 @@ public actor Sampler {
             profile?.beginIteration()
             defer { profile?.endIteration() }
             // macOS refuses every read below for another user's process.
-            if let row, caller != 0, row.uid != caller { inaccessible += 1; continue }
+            if let row, caller != 0, row.uid != caller { unread(row); continue }
             let prior = tracked[pid]
+            if let row, let prior, prior.key != ProcessKey(row) { ended[pid] = prior.ended; tracked[pid] = nil }
+            // It has ended, and its parent has its CPU only once it collects it. Until then keep what was already counted.
+            if let row, row.zombie != 0 {
+                if let prior, prior.key == ProcessKey(row) { prior.pass = pass; inaccessible += 1 } else { unread(row) }
+                continue
+            }
             // One read is enough for a process already verified (see amid_usage), still running the same executable.
             if let policy, let row, let prior, let known = prior.metadata, prior.key == ProcessKey(row),
                known.commHigh == row.comm_hi, known.commLow == row.comm_lo {
@@ -177,7 +200,7 @@ public actor Sampler {
                         var sample = known.sample
                         sample.parentPID = row.parent; sample.cpuPercent = prior.percent(usage.cpu, at: start)
                         sample.memoryBytes = usage.memory; sample.memoryMethod = .footprint
-                        prior.pass = pass
+                        prior.pass = pass; prior.parent = row.parent; prior.childrenRead = usage.child_cpu; prior.ignoresChildren = row.no_wait != 0
                         processes.append(sample)
                         profile?.endFine(.construction)
                         continue
@@ -188,7 +211,7 @@ public actor Sampler {
             let processStatus: Int32
             var counters = AmidCounters()
             if policy != nil {
-                guard amid_counters(pid, &counters) == 1 else { profile?.endFine(.processOS); inaccessible += 1; continue }
+                guard amid_counters(pid, &counters) == 1 else { profile?.endFine(.processOS); unread(row); continue }
                 // The counters were just read and verified; fetch only path and working directory for that identity.
                 raw.pid = pid; raw.parent = counters.parent; raw.uid = counters.uid; raw.seconds = counters.seconds; raw.micros = counters.micros
                 raw.cpu = counters.cpu; raw.memory = counters.memory; raw.cpu_known = counters.cpu_known; raw.memory_method = counters.memory_method
@@ -196,10 +219,15 @@ public actor Sampler {
                 processStatus = amid_metadata(pid, counters.uid, counters.seconds, counters.micros, &raw)
             } else { processStatus = amid_process(pid, &raw) }
             profile?.endFine(.processOS)
-            guard processStatus == 1 else { inaccessible += 1; continue }
+            guard processStatus == 1 else { unread(row); continue }
             let identity = ProcessIdentity(bootID: bootID, pid: pid, uid: raw.uid, startSeconds: raw.seconds, startMicroseconds: raw.micros)
             let key = ProcessKey(identity)
             let entry = prior.flatMap { $0.key == key ? $0 : nil } ?? Tracked(key: key, seen: date)
+            if entry.cpu == nil, let previous, counters.start_abstime > previous.abstime {
+                // Started after the last sample, so all of its CPU belongs to this interval.
+                entry.cpu = (0, previous.uptime)
+            } else if entry.metadata == nil { entry.children = counters.child_cpu }
+            entry.parent = raw.parent; entry.childrenRead = counters.child_cpu; entry.ignoresChildren = row.map { $0.no_wait != 0 } ?? false
             let cpu = raw.cpu_known == 1 ? entry.percent(raw.cpu, at: start) : nil
             if raw.cpu_known != 1 { entry.cpu = nil }
             let executable = cString(raw.executable)
@@ -225,7 +253,7 @@ public actor Sampler {
             // Revalidate identity after socket inspection as well.
             let identityMatches = amid_identity_matches(pid, raw.uid, raw.seconds, raw.micros)
             profile?.endFine(.portsValidation)
-            guard identityMatches == 1 else { inaccessible += 1; continue }
+            guard identityMatches == 1 else { unread(row); continue }
             let endpoints = Self.endpoints(ports.prefix(Int(portCount)))
             let portAvailability: Availability = portStatus == 1 ? .available : portStatus == 2 ? .denied : .unavailable
             var sample = ProcessSample(identity: identity, parentPID: raw.parent, executable: executable, name: name, runtime: runtime, cpuPercent: cpu, memoryBytes: raw.memory_method == 0 ? nil : raw.memory, memoryMethod: raw.memory_method == 1 ? .footprint : raw.memory_method == 2 ? .rss : .unavailable, workingDirectory: cwd, projectPath: project, applicationID: app.0, applicationName: app.1, groupingReason: app.2, endpoints: endpoints, portAvailability: portAvailability, observedSince: entry.seen)
@@ -241,12 +269,40 @@ public actor Sampler {
             processes.append(sample)
             profile?.endFine(.construction)
         }
-        profile?.end(.processLoop)
         // Every accepted process has one entry; the rest have exited or could not be read.
-        if tracked.count != processes.count { tracked = tracked.filter { $0.value.pass == pass } }
+        if tracked.count != processes.count {
+            for (pid, entry) in tracked where entry.pass != pass { ended[pid] = entry.ended }
+            tracked = tracked.filter { $0.value.pass == pass }
+        }
+        if rows != nil {
+            for (pid, process) in unreadable where stillUnreadable[pid]?.key != process.key { ended[pid] = .init(parent: process.parent, counted: nil) }
+            unreadable = stillUnreadable
+            if let previous { creditFinishedChildren(to: &processes, ended: ended, interval: start - previous.uptime) }
+        }
+        profile?.end(.processLoop)
         if policy != nil, let epoch = projectCache?.epoch { projectCache = (epoch, projectsByCWD, markerCache) }
         let system = collectSystem(time: start, profile: profile)
         return Snapshot(timestamp: date, system: system, processes: processes, enumeratedCount: count, inaccessibleCount: inaccessible, duration: ProcessInfo.processInfo.systemUptime - start, cadence: cadence, expectedCadence: cadence, availability: .available, notes: ["CPU is percent of one logical core; first samples and reset counters are unknown.", "Project attribution uses explicit containing roots or marker existence within twelve ancestors.", "Application grouping uses outer bundle path or exact executable path; ancestry is not inferred."])
+    }
+    private func creditFinishedChildren(to processes: inout [ProcessSample], ended: [Int32: FinishedChildren.Ended], interval: Double) {
+        let grown = Set(tracked.lazy.filter { $0.value.childrenRead > $0.value.children }.map(\.key))
+        guard !grown.isEmpty, interval > 0 else { return }
+        // A child read a moment before its parent collected it is in both readings. The next sample, without it, sorts that out.
+        var early = Set<Int32>()
+        for (pid, entry) in tracked where grown.contains(entry.parent) && amid_present(pid, entry.key.uid, entry.key.seconds, entry.key.micros) != 1 { early.insert(entry.parent) }
+        let finished = FinishedChildren(ended: ended), limit = UInt64(interval * 1_000_000_000) * UInt64(ProcessInfo.processInfo.processorCount)
+        var credit: [Int32: UInt64] = [:]
+        for pid in grown {
+            guard let entry = tracked[pid] else { continue }
+            let growth = entry.childrenRead - entry.children
+            if early.contains(pid), !entry.ignoresChildren, let seen = finished.alreadyCounted(pid) { entry.children += min(seen, growth); continue }
+            if !entry.ignoresChildren, !early.contains(pid) { credit[pid] = finished.credit(pid, grown: growth, limit: limit) }
+            entry.children = entry.childrenRead
+        }
+        for index in processes.indices {
+            guard let nanoseconds = credit[processes[index].identity.pid], nanoseconds > 0, let own = processes[index].cpuPercent else { continue }
+            processes[index].cpuPercent = own + Double(nanoseconds) / interval / 10_000_000
+        }
     }
     private static func endpoints(_ ports: ArraySlice<AmidPort>) -> [Endpoint] {
         guard !ports.isEmpty else { return [] }

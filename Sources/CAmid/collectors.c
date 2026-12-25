@@ -30,6 +30,7 @@ static int amid_cpu_nanoseconds(uint64_t user,uint64_t system,uint64_t *out) {
 }
 int amid_boot(char *out,int capacity) { size_t n=capacity; return sysctlbyname("kern.bootsessionuuid",out,&n,NULL,0); }
 int amid_pids(int32_t *pids,int capacity) { int n=proc_listallpids(pids,capacity*sizeof(int32_t)); return n; }
+uint64_t amid_now(void) { return mach_absolute_time(); }
 size_t amid_table_row(void) { return sizeof(struct kinfo_proc); }
 int amid_table(void *scratch,size_t size,AmidRow *rows,int capacity) {
  int mib[3]={CTL_KERN,KERN_PROC,KERN_PROC_ALL}; size_t used=size; const struct kinfo_proc *list=scratch;
@@ -42,6 +43,7 @@ int amid_table(void *scratch,size_t size,AmidRow *rows,int capacity) {
   const struct kinfo_proc *k=&list[i]; AmidRow *r=&rows[i]; char comm[17]={0};
   r->pid=k->kp_proc.p_pid; r->parent=k->kp_eproc.e_ppid; r->uid=k->kp_eproc.e_ucred.cr_uid;
   r->seconds=(uint64_t)k->kp_proc.p_starttime.tv_sec; r->micros=(uint64_t)k->kp_proc.p_starttime.tv_usec;
+  r->zombie=k->kp_proc.p_stat==SZOMB; r->no_wait=(k->kp_proc.p_flag&P_NOCLDWAIT)!=0;
   strlcpy(comm,k->kp_proc.p_comm,sizeof(comm)); memcpy(&r->comm_hi,comm,8); memcpy(&r->comm_lo,comm+8,8);
  }
  return count;
@@ -51,15 +53,17 @@ int amid_usage(int32_t pid,uint32_t caller,uint64_t expected_abstime,AmidUsage *
  // start proves it is the process verified earlier, not a replacement at this pid. As root neither holds.
  struct rusage_info_v2 r;
  if(caller==0||expected_abstime==0||proc_pid_rusage(pid,RUSAGE_INFO_V2,(rusage_info_t *)&r)!=0||r.ri_proc_start_abstime!=expected_abstime) return 0;
- if(!amid_cpu_nanoseconds(r.ri_user_time,r.ri_system_time,&out->cpu)) return 0;
+ if(!amid_cpu_nanoseconds(r.ri_user_time,r.ri_system_time,&out->cpu)||!amid_cpu_nanoseconds(r.ri_child_user_time,r.ri_child_system_time,&out->child_cpu)) return 0;
  out->memory=r.ri_phys_footprint;
  memcpy(&out->image_hi,r.ri_uuid,8); memcpy(&out->image_lo,r.ri_uuid+8,8);
  return 1;
 }
-int amid_identity_matches(int32_t pid,uint32_t uid,uint64_t seconds,uint64_t micros) {
+static int amid_matches(int32_t pid,uint64_t zombies,uint32_t uid,uint64_t seconds,uint64_t micros) {
  struct proc_bsdinfo b;
- return proc_pidinfo(pid,PROC_PIDTBSDINFO,0,&b,sizeof(b))==sizeof(b)&&b.pbi_uid==uid&&b.pbi_start_tvsec==seconds&&b.pbi_start_tvusec==micros;
+ return proc_pidinfo(pid,PROC_PIDTBSDINFO,zombies,&b,sizeof(b))==sizeof(b)&&b.pbi_uid==uid&&b.pbi_start_tvsec==seconds&&b.pbi_start_tvusec==micros;
 }
+int amid_identity_matches(int32_t pid,uint32_t uid,uint64_t seconds,uint64_t micros) { return amid_matches(pid,0,uid,seconds,micros); }
+int amid_present(int32_t pid,uint32_t uid,uint64_t seconds,uint64_t micros) { return amid_matches(pid,1,uid,seconds,micros); }
 int amid_process(int32_t pid,AmidProcess *out) {
  memset(out,0,sizeof(*out)); struct proc_bsdinfo b;
  if(proc_pidinfo(pid,PROC_PIDTBSDINFO,0,&b,sizeof(b))!=sizeof(b)) return errno==EPERM||errno==EACCES?2:3;
@@ -84,7 +88,7 @@ int amid_counters(int32_t pid,AmidCounters *out) {
  out->pid=pid; out->parent=b.pbi_ppid; out->uid=b.pbi_uid; out->seconds=b.pbi_start_tvsec; out->micros=b.pbi_start_tvusec;
  strlcpy(out->name,b.pbi_name[0]?b.pbi_name:b.pbi_comm,sizeof(out->name));
  struct rusage_info_v2 r;
- if(proc_pid_rusage(pid,RUSAGE_INFO_V2,(rusage_info_t *)&r)==0) { out->start_abstime=r.ri_proc_start_abstime; memcpy(&out->image_hi,r.ri_uuid,8); memcpy(&out->image_lo,r.ri_uuid+8,8); out->cpu_known=amid_cpu_nanoseconds(r.ri_user_time,r.ri_system_time,&out->cpu); out->memory=r.ri_phys_footprint; out->memory_method=1; }
+ if(proc_pid_rusage(pid,RUSAGE_INFO_V2,(rusage_info_t *)&r)==0) { out->start_abstime=r.ri_proc_start_abstime; memcpy(&out->image_hi,r.ri_uuid,8); memcpy(&out->image_lo,r.ri_uuid+8,8); out->cpu_known=amid_cpu_nanoseconds(r.ri_user_time,r.ri_system_time,&out->cpu)&&amid_cpu_nanoseconds(r.ri_child_user_time,r.ri_child_system_time,&out->child_cpu); out->memory=r.ri_phys_footprint; out->memory_method=1; }
  else { struct proc_taskinfo t; if(proc_pidinfo(pid,PROC_PIDTASKINFO,0,&t,sizeof(t))==sizeof(t)) { out->cpu_known=amid_cpu_nanoseconds(t.pti_total_user,t.pti_total_system,&out->cpu); out->memory=t.pti_resident_size; out->memory_method=2; } }
  // Reject counters collected across PID reuse or exit.
  struct proc_bsdinfo check;
