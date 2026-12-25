@@ -10,6 +10,10 @@ struct AgentsScreen: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 26) {
                 KeepAwakeNote(keepAwake: model.keepAwake)
+                if model.keepAwake.session != nil {
+                    Text(verbatim: keepAwakeLimits(hasBattery: model.keepAwake.hasBattery, floor: model.settings.keepAwakeBatteryFloor))
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 running(sessions)
                 if !leftovers.isEmpty { leftRunning(leftovers) }
                 if model.fullWindowVisible { memory(sessions) }
@@ -28,7 +32,7 @@ struct AgentsScreen: View {
             let selected = sessions.first { $0.id == model.selectedAgentID } ?? sessions[0]
             VStack(alignment: .leading, spacing: 12) {
                 SectionHeading(title: localizedFormat("%ld agents running", sessions.count),
-                               subtitle: localizedFormat("%@ of this Mac's CPU and %@ of memory, across %@.", macShare(all.cpuPercent, cores: cores), bytes(all.memoryBytes), localizedFormat("%ld processes", all.processes.count)))
+                               subtitle: localizedFormat("%@ of this Mac's CPU and %@ of memory, across %@.", macShare(all.cpuPercent, cores: cores), memoryText(all), localizedFormat("%ld processes", all.processes.count)))
                 VStack(spacing: 0) {
                     AgentColumns(name: { Text("Agent") }, running: Text("Running for"), cpu: Text("CPU (% of Mac)"), memory: Text("Memory"), processes: Text("Processes"), ports: Text("Ports it opened"))
                         .font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.vertical, 8).accessibilityHidden(true)
@@ -45,7 +49,7 @@ struct AgentsScreen: View {
     private func row(_ session: AgentSession, selected: Bool, cores: Int) -> some View {
         let usage = session.usage, name = model.agentName(session.projectPath)
         let running = runningTime(since: session.startedAt, now: model.snapshot.timestamp), ports = portList(session.listeners)
-        let cpu = macShare(usage.cpuPercent, cores: cores), memory = bytes(usage.memoryBytes)
+        let cpu = macShare(usage.cpuPercent, cores: cores), memory = memoryText(usage)
         return Button { model.selectedAgentID = session.id } label: {
             AgentColumns(name: {
                 VStack(alignment: .leading, spacing: 2) {
@@ -87,7 +91,7 @@ struct AgentsScreen: View {
                 HStack(alignment: .center, spacing: 12) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(verbatim: leftoverTitle(leftover)).font(.callout.weight(.semibold)).lineLimit(2)
-                        Text(verbatim: bytes(leftover.usage.memoryBytes) + ". " + leftoverOrigin(leftover, project: leftover.projectPath.map { model.agentName($0) }))
+                        Text(verbatim: memoryText(leftover.usage) + ". " + leftoverOrigin(leftover, project: leftover.projectPath.map { model.agentName($0) }))
                             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }.accessibilityElement(children: .combine)
                     Spacer(minLength: 0)
@@ -151,7 +155,7 @@ private struct AgentColumns<Name: View>: View {
             name().frame(minWidth: 130, maxWidth: .infinity, alignment: .leading)
             running.lineLimit(1).minimumScaleFactor(0.8).frame(width: 96, alignment: .leading)
             cpu.monospacedDigit().frame(width: 104, alignment: .trailing)
-            memory.monospacedDigit().frame(width: 72, alignment: .trailing)
+            memory.monospacedDigit().lineLimit(1).minimumScaleFactor(0.7).frame(width: 78, alignment: .trailing)
             processes.monospacedDigit().frame(width: 68, alignment: .trailing)
             ports.monospacedDigit().lineLimit(2).frame(width: 116, alignment: .leading)
         }.padding(.horizontal, 14)
@@ -192,6 +196,7 @@ struct KeepAwakeNote: View {
 /// The main window's control: the current end time, with the choices behind it.
 struct KeepAwakeMenu: View {
     @Bindable var model: AppModel
+    private var limits: String { keepAwakeLimits(hasBattery: model.keepAwake.hasBattery, floor: model.settings.keepAwakeBatteryFloor) }
     var body: some View {
         Menu {
             KeepAwakeChoices(model: model)
@@ -199,14 +204,14 @@ struct KeepAwakeMenu: View {
         } label: {
             Label { Text(verbatim: model.keepAwake.session.map { awakeUntilText($0.endsAt) } ?? localized("Keep awake")) } icon: { Image(systemName: "cup.and.saucer") }.labelStyle(.titleAndIcon)
         }.fixedSize().disabled(model.settingsLoading)
-            .help(keepAwakeLimits(hasBattery: model.keepAwake.hasBattery, floor: model.settings.keepAwakeBatteryFloor))
+            .help(limits).accessibilityHint(Text(verbatim: limits))
     }
 }
 struct KeepAwakeChoices: View {
     @Bindable var model: AppModel
     var body: some View {
         ForEach(KeepAwakeChoice.allCases) { choice in
-            Toggle(isOn: Binding(get: { model.keepAwake.choice == choice }, set: { _ in model.startKeepAwake(choice) })) { Text(verbatim: choice.title) }
+            Toggle(isOn: Binding(get: { model.keepAwake.choice == choice }, set: { chosen in if chosen { model.startKeepAwake(choice) } else { model.keepAwake.stop() } })) { Text(verbatim: choice.title) }
         }
     }
 }

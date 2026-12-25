@@ -382,19 +382,23 @@ public enum ApplicationIdentity {
 /// includes it again. A second migration is a no-op.
 public enum ExclusionMigration {
     public static func applications(_ excluded: Set<String>) -> Set<String> { Set(excluded.map(ApplicationIdentity.canonical)) }
-    /// Custom names follow their application; the newest version's name wins, unless the stable ID already has one.
-    static func aliases(_ aliases: [String: String]) -> [String: String] {
-        var result = aliases
+    static func oldestFirst(_ ids: some Sequence<String>) -> [String] {
         // By version, not by whole path: a tool's newer layout can sort before its older one.
         func versions(_ id: String) -> [String] { ApplicationIdentity.versions(in: id.drop { $0 != "/" }.split(separator: "/"), executable: id.contains("executable:")).map(\.text) }
         func older(_ lhs: String, _ rhs: String) -> Bool {
-            for (a, b) in zip(versions(lhs), versions(rhs)) {
+            let left = versions(lhs), right = versions(rhs)
+            for (a, b) in zip(left, right) {
                 let order = a.compare(b, options: .numeric)
                 if order != .orderedSame { return order == .orderedAscending }
             }
-            return lhs < rhs
+            return left.count == right.count ? lhs < rhs : left.count < right.count
         }
-        for id in aliases.keys.sorted(by: older) {
+        return ids.sorted(by: older)
+    }
+    /// Custom names follow their application; the newest version's name wins, unless the stable ID already has one.
+    static func aliases(_ aliases: [String: String]) -> [String: String] {
+        var result = aliases
+        for id in oldestFirst(aliases.keys) {
             let raw = id.hasPrefix("app:") ? String(id.dropFirst(4)) : id
             let stable = (id.hasPrefix("app:") ? "app:" : "") + ApplicationIdentity.canonical(raw)
             guard stable != id else { continue }

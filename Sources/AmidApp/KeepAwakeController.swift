@@ -43,12 +43,16 @@ final class KeepAwakeController {
     @ObservationIgnored private let holder: any PowerAssertionHolding
     @ObservationIgnored private let reading: @MainActor () -> PowerReading
     @ObservationIgnored private let clock: @MainActor () -> Date
+    /// Seconds that keep counting through sleep and that changing the clock does not move.
+    @ObservationIgnored private let steadyClock: @MainActor () -> TimeInterval
+    @ObservationIgnored private var steadyStart: TimeInterval = 0
     static let checkInterval: TimeInterval = 30
     /// Longer than a check, so a slow one changes nothing; short enough that a hung Amid soon lets the Mac sleep.
     static let holdLength: TimeInterval = 600
 
-    init(holder: any PowerAssertionHolding = IOKitPowerAssertion(), reading: @escaping @MainActor () -> PowerReading = { .current() }, clock: @escaping @MainActor () -> Date = { Date() }) {
-        self.holder = holder; self.reading = reading; self.clock = clock
+    init(holder: any PowerAssertionHolding = IOKitPowerAssertion(), reading: @escaping @MainActor () -> PowerReading = { .current() }, clock: @escaping @MainActor () -> Date = { Date() },
+         steadyClock: @escaping @MainActor () -> TimeInterval = { TimeInterval(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1_000_000_000 }) {
+        self.holder = holder; self.reading = reading; self.clock = clock; self.steadyClock = steadyClock
     }
     func start(_ choice: KeepAwakeChoice, batteryFloor: Int) {
         start(until: choice.end(after: clock()), batteryFloor: batteryFloor)
@@ -59,33 +63,38 @@ final class KeepAwakeController {
     /// Starts a session, or replaces the running one's end time.
     func start(until end: Date, batteryFloor: Int) {
         timer?.cancel()
-        let now = clock()
+        let now = clock(); steadyStart = steadyClock()
         session = KeepAwakeSession(startedAt: now, endsAt: end); policy = KeepAwakePolicy(batteryFloor: batteryFloor); lastEnd = nil; interrupted = false; choice = nil
         check()
+        // A hold left over from the session this replaces says nothing about the new one.
+        interrupted = false
         guard session != nil else { return }
         timer = Task { [weak self] in
             while !Task.isCancelled {
                 guard let wait = self?.nextWait else { return }
-                try? await Task.sleep(for: .seconds(wait), tolerance: .seconds(min(5, wait / 4)))
+                // The last wait is exact, so "awake" is not shown after the hold is over.
+                try? await Task.sleep(for: .seconds(wait), tolerance: wait < Self.checkInterval ? .zero : .seconds(5))
                 guard !Task.isCancelled else { return }
                 self?.check()
             }
         }
     }
     func stop() { if session != nil { end(.stopped) } }
+    /// Someone put the Mac to sleep, or closed its lid. It must not be held awake again when it wakes by itself.
+    func macWillSleep() { if session != nil { end(.slept) } }
     /// One check: the rules first, then the hold. "Awake" is shown only while macOS confirms it.
     func check() {
         guard let session else { return }
-        let now = clock()
-        if let reason = policy.evaluate(session, reading: reading(), now: now) { end(reason); return }
-        let length = min(Self.holdLength, session.endsAt.timeIntervalSince(now))
+        let now = clock(), elapsed = steadyClock() - steadyStart
+        if let reason = policy.evaluate(session, reading: reading(), now: now, elapsed: elapsed) { end(reason); return }
+        let length = min(Self.holdLength, session.remaining(now: now, elapsed: elapsed))
         switch holder.hold(for: length) {
         case .held: break
         case .retaken: interrupted = true
         case .refused: end(.refused)
         }
     }
-    private var nextWait: TimeInterval? { session.map { max(0.5, min(Self.checkInterval, $0.endsAt.timeIntervalSince(clock()))) } }
+    private var nextWait: TimeInterval? { session.map { max(0.05, min(Self.checkInterval, $0.remaining(now: clock(), elapsed: steadyClock() - steadyStart))) } }
     private func end(_ reason: KeepAwakeEnd) {
         timer?.cancel(); timer = nil
         holder.release(); session = nil; choice = nil; lastEnd = reason

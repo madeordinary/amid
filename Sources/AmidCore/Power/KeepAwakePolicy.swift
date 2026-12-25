@@ -9,6 +9,10 @@ public struct KeepAwakeSession: Equatable, Sendable {
         self.startedAt = startedAt
         self.endsAt = min(max(endsAt, startedAt), startedAt.addingTimeInterval(Self.longest))
     }
+    /// Until the end time or the length asked for, whichever comes first. They differ only after the clock was changed.
+    public func remaining(now: Date, elapsed: TimeInterval) -> TimeInterval {
+        min(endsAt.timeIntervalSince(now), endsAt.timeIntervalSince(startedAt) - elapsed)
+    }
     /// The next time the wall clock reads `hour`: today, or tomorrow when that has passed.
     public static func until(hour: Int, after now: Date, calendar: Calendar = .current) -> Date? {
         calendar.nextDate(after: now, matching: DateComponents(hour: hour, minute: 0, second: 0), matchingPolicy: .nextTime)
@@ -16,7 +20,7 @@ public struct KeepAwakeSession: Equatable, Sendable {
 }
 
 public enum KeepAwakeEnd: Equatable, Sendable {
-    case timeReached, stopped, lowBattery(percent: Int), heat, noPowerReading, refused
+    case timeReached, stopped, lowBattery(percent: Int), heat, noPowerReading, refused, slept
 }
 
 /// What the safety rules look at. Nil means macOS gave no reading, which is never taken as "fine" on battery.
@@ -39,26 +43,27 @@ public struct KeepAwakePolicy: Sendable {
     static let seriousHeatLimit: TimeInterval = 600
     static let missingReadingLimit: TimeInterval = 300
     public var batteryFloor: Int { didSet { batteryFloor = Self.allowed(batteryFloor) } }
-    private var seriousSince: Date?
-    private var missingSince: Date?
+    /// Seconds into the session, so a changed clock cannot stretch or cut a limit.
+    private var seriousSince: TimeInterval?
+    private var missingSince: TimeInterval?
     public init(batteryFloor: Int = defaultBatteryFloor) { self.batteryFloor = Self.allowed(batteryFloor) }
     private static func allowed(_ floor: Int) -> Int { min(max(floor, batteryFloors.lowerBound), batteryFloors.upperBound) }
 
-    /// Nil while the session may continue.
-    public mutating func evaluate(_ session: KeepAwakeSession, reading: PowerReading, now: Date) -> KeepAwakeEnd? {
-        guard now < session.endsAt else { return .timeReached }
+    /// Nil while the session may continue. `elapsed` is measured on a clock nobody can set.
+    public mutating func evaluate(_ session: KeepAwakeSession, reading: PowerReading, now: Date, elapsed: TimeInterval) -> KeepAwakeEnd? {
+        guard session.remaining(now: now, elapsed: elapsed) > 0 else { return .timeReached }
         if reading.heat == .critical { return .heat }
         // An unknown power source on a Mac with a battery is treated as running on battery.
         let draining = reading.hasBattery && reading.onBattery != false
         guard draining else { seriousSince = nil; missingSince = nil; return nil }
         if let percent = reading.batteryPercent, percent <= Double(batteryFloor) { return .lowBattery(percent: Int(percent)) }
         if reading.heat == .serious {
-            let since = seriousSince ?? now; seriousSince = since
-            if now.timeIntervalSince(since) >= Self.seriousHeatLimit { return .heat }
+            let since = seriousSince ?? elapsed; seriousSince = since
+            if elapsed - since >= Self.seriousHeatLimit { return .heat }
         } else { seriousSince = nil }
         if reading.batteryPercent == nil || reading.onBattery == nil || reading.heat == nil {
-            let since = missingSince ?? now; missingSince = since
-            if now.timeIntervalSince(since) >= Self.missingReadingLimit { return .noPowerReading }
+            let since = missingSince ?? elapsed; missingSince = since
+            if elapsed - since >= Self.missingReadingLimit { return .noPowerReading }
         } else { missingSince = nil }
         return nil
     }

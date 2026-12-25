@@ -73,6 +73,19 @@ final class TrustFixTests: XCTestCase {
     }
 
     @MainActor
+    func testLockingWithoutSavedHistoryTakesNotificationsWithIt() async throws {
+        for (retention, kept) in [(HistoryRetention.week, 2), (.off, 0)] {
+            let directory = location(); defer { try? FileManager.default.removeItem(at: directory) }
+            let notifier = FakeNotifier(), model = AppModel(store: HistoryStore(directory: directory, keyProvider: EphemeralHistoryKeyProvider()), arguments: ["Amid"], notifier: notifier)
+            model.settings.retention = retention; await model.saveSettings()
+            await model.deliver(try event())
+            notifier.whileAdding = { await model.setSuspension("screen", enabled: true) }
+            await model.deliver(try event())
+            XCTAssertEqual(notifier.shown.count, kept, "\(retention)")
+        }
+    }
+
+    @MainActor
     func testVerificationLaunchesNeverTouchNotifications() async throws {
         let notifier = FakeNotifier(); notifier.shown = ["real"]
         let model = AppModel(arguments: ["Amid", "--verification"], notifier: notifier)

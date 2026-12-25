@@ -13,7 +13,11 @@ private final class FakeHold: PowerAssertionHolding {
 final class KeepAwakeControllerTests: XCTestCase {
     private let base = Date(timeIntervalSince1970: 1_800_000_000)
     private var now = Date(), power = PowerReading(onBattery: true, batteryPercent: 80, heat: .nominal, hasBattery: true)
-    private func controller(_ hold: FakeHold) -> KeepAwakeController { now = base; return KeepAwakeController(holder: hold, reading: { self.power }, clock: { self.now }) }
+    /// Moves the clock without time passing.
+    private var clockChange: TimeInterval = 0
+    private func controller(_ hold: FakeHold) -> KeepAwakeController {
+        now = base; return KeepAwakeController(holder: hold, reading: { self.power }, clock: { self.now.addingTimeInterval(self.clockChange) }, steadyClock: { self.now.timeIntervalSince(self.base) })
+    }
 
     func testAHoldIsRenewedInShortStepsAndDroppedAtTheEnd() {
         let hold = FakeHold(), awake = controller(hold)
@@ -40,6 +44,22 @@ final class KeepAwakeControllerTests: XCTestCase {
         power.batteryPercent = 40; awake.check(); XCTAssertEqual(awake.lastEnd, .lowBattery(percent: 40)); XCTAssertEqual(hold.releases, 1)
         awake.start(until: base.addingTimeInterval(3600), batteryFloor: 40)
         XCTAssertNil(awake.session, "It does not start below the floor either"); XCTAssertEqual(hold.lengths.count, 2)
+    }
+    func testAClockSetBackDoesNotKeepTheMacAwakeLonger() {
+        let hold = FakeHold(), awake = controller(hold); awake.start(until: base.addingTimeInterval(3600), batteryFloor: 20)
+        clockChange = -7200; now = base.addingTimeInterval(3500); awake.check(); XCTAssertEqual(hold.lengths.last, 100)
+        now = base.addingTimeInterval(3600); awake.check(); XCTAssertEqual(awake.lastEnd, .timeReached)
+    }
+    func testPuttingTheMacToSleepEndsIt() async {
+        let hold = FakeHold(), awake = controller(hold), model = AppModel(arguments: ["Amid"], keepAwake: awake)
+        awake.start(until: base.addingTimeInterval(3600), batteryFloor: 20)
+        await model.setSuspension("screen", enabled: true); XCTAssertNotNil(awake.session, "Locking does not end it")
+        await model.setSuspension("sleep", enabled: true); XCTAssertNil(awake.session); XCTAssertEqual(awake.lastEnd, .slept); XCTAssertEqual(hold.releases, 1)
+    }
+    func testANewSessionIsNotCalledInterruptedForTheOldOnesHold() {
+        let hold = FakeHold(), awake = controller(hold); awake.start(until: base.addingTimeInterval(3600), batteryFloor: 20)
+        hold.next = .retaken; awake.start(until: base.addingTimeInterval(7200), batteryFloor: 20); XCTAssertFalse(awake.interrupted)
+        awake.check(); XCTAssertTrue(awake.interrupted)
     }
     func testItsOwnTimerEndsIt() async throws {
         let hold = FakeHold(), awake = KeepAwakeController(holder: hold, reading: { self.power })

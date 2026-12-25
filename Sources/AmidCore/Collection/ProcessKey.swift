@@ -13,11 +13,13 @@ struct ProcessKey: Hashable, Sendable {
 /// Used only by the sampler actor that owns it.
 final class ProcessTable {
     private var capacity = 1024
+    var failsOnceForTesting = false
     private var scratch: UnsafeMutableRawPointer?
     private var rows: UnsafeMutablePointer<AmidRow>?
     deinit { scratch?.deallocate(); rows?.deallocate() }
     /// Valid until the next read. Nil when macOS gives no list, or an implausibly long one.
     func read() -> UnsafeBufferPointer<AmidRow>? {
+        if failsOnceForTesting { failsOnceForTesting = false; return nil }
         while capacity <= 65536 {
             if scratch == nil {
                 scratch = .allocate(byteCount: capacity * amid_table_row(), alignment: 16); rows = .allocate(capacity: capacity)

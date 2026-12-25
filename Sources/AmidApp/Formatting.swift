@@ -120,6 +120,10 @@ func collectionStatusMessage(_ status: CollectionStatus?, empty: Bool, volumes: 
 }
 
 // MARK: Agents
+/// Memory with its method where that is not physical footprint (M-04).
+func memoryText(_ group: ResourceGroup) -> String {
+    bytes(group.memoryBytes) + (group.memoryMethod == .rss ? " RSS" : group.memoryMethod == .mixed ? " mixed" : "")
+}
 /// "3h 12m": at most two units, never seconds.
 func durationText(_ seconds: TimeInterval) -> String {
     guard seconds >= 60 else { return localized("under 1 min") }
@@ -163,8 +167,8 @@ func leftoverOrigin(_ leftover: AgentLeftover, project: String?, now: Date = Dat
 func awakeUntilText(_ end: Date) -> String { localizedFormat("Awake until %@", end.formatted(date: .omitted, time: .shortened)) }
 /// What keep awake cannot do, and what ends it early.
 func keepAwakeLimits(hasBattery: Bool, floor: Int) -> String {
-    hasBattery ? localizedFormat("The display can still turn off. Closing the lid can still put this Mac to sleep. Stops at %ld%% battery or if this Mac gets too hot.", floor)
-        : localized("The display can still turn off. Stops if this Mac gets too hot.")
+    hasBattery ? localizedFormat("The display can still turn off. It ends if you choose Sleep or restart, if closing the lid puts this Mac to sleep, at %ld%% battery, or if this Mac gets too hot.", floor)
+        : localized("The display can still turn off. It ends if you choose Sleep or restart, or if this Mac gets too hot.")
 }
 func keepAwakeNote(lastEnd: KeepAwakeEnd?, interrupted: Bool) -> String? {
     switch lastEnd {
@@ -172,6 +176,7 @@ func keepAwakeNote(lastEnd: KeepAwakeEnd?, interrupted: Bool) -> String? {
     case .heat: localized("Keep awake stopped because this Mac got too hot.")
     case .noPowerReading: localized("Keep awake stopped because macOS gave no battery reading.")
     case .refused: localized("macOS refused to keep this Mac awake.")
+    case .slept: localized("Keep awake ended when this Mac went to sleep.")
     case .timeReached, .stopped, nil: interrupted ? localized("macOS dropped keep awake for a while, so this Mac may have slept.") : nil
     }
 }

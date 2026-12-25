@@ -63,6 +63,9 @@ final class ApplicationIdentityTests: XCTestCase {
         XCTAssertEqual(migrated.excludedApplications, [stable, "bundle:/Applications/Safari.app"])
         XCTAssertEqual(migrated.aliases, [stable: "New", "app:" + stable: "Prefixed", "/Users/me/work/1.2.3": "Project"], "Numeric order; project paths are not applications")
         XCTAssertEqual(ExclusionMigration.settings(migrated), migrated)
+        // IDs with different numbers of versions still have one order, whatever order they are read in.
+        let mixed = ["executable:/a/1.0/2.0/tool", "executable:/b/1.0/tool", "executable:/c/1.0/1.0/tool"]
+        XCTAssertEqual(ExclusionMigration.oldestFirst(mixed), [mixed[1], mixed[2], mixed[0]]); XCTAssertEqual(ExclusionMigration.oldestFirst(mixed.reversed()), [mixed[1], mixed[2], mixed[0]])
         settings.aliases = [node + "v24.22.1/bin/node": "Version", stable: "Kept"]
         XCTAssertEqual(ExclusionMigration.settings(settings).aliases, [stable: "Kept"])
     }

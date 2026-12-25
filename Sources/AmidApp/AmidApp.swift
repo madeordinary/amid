@@ -41,7 +41,7 @@ struct AmidApplication: App {
         }
         MenuBarExtra {
             MenuPanel(model: model).preferredColorScheme(model.verificationColorScheme).task { await model.start() }
-                .background(MenuBarPanelMarker())
+                .background(MenuBarPanelMarker { if model.menuPanelVisible != $0 { model.menuPanelVisible = $0 } })
         } label: {
             Label(model.menuTitle, systemImage: model.menuSymbol)
                 .accessibilityLabel("Amid")

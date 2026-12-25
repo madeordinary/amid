@@ -85,15 +85,31 @@ final class DockPresenceController {
     }
 }
 
-/// Marks the window that hosts the menu bar panel, so it never counts as an open Amid window.
+/// Marks the window that hosts the menu bar panel, so it never counts as an open Amid window, and says when it closes and
+/// reopens: SwiftUI keeps a closed panel, and would redraw it with every sample.
 struct MenuBarPanelMarker: NSViewRepresentable {
-    func makeNSView(context: Context) -> MarkerView { MarkerView() }
-    func updateNSView(_ view: MarkerView, context: Context) {}
+    var shown: @MainActor (Bool) -> Void
+    func makeNSView(context: Context) -> MarkerView { MarkerView(shown: shown) }
+    func updateNSView(_ view: MarkerView, context: Context) { view.shown = shown }
+    static func dismantleNSView(_ view: MarkerView, coordinator: ()) { view.stopObserving() }
 
-    final class MarkerView: NSView {
+    @MainActor final class MarkerView: NSView {
+        var shown: @MainActor (Bool) -> Void
+        private var observers: [NSObjectProtocol] = []
+        init(shown: @escaping @MainActor (Bool) -> Void) { self.shown = shown; super.init(frame: .zero) }
+        required init?(coder: NSCoder) { fatalError("Programmatic view only") }
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            if let window { DockPresenceController.menuBarPanels.add(window) }
+            stopObserving()
+            guard let window else { return }
+            DockPresenceController.menuBarPanels.add(window)
+            // Becoming key comes first when it opens, so its content is there before it is drawn.
+            for name in [NSWindow.didBecomeKeyNotification, NSWindow.didChangeOcclusionStateNotification] {
+                observers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { if let self, let window = self.window { self.shown(window.isVisible) } }
+                })
+            }
         }
+        func stopObserving() { observers.forEach(NotificationCenter.default.removeObserver); observers.removeAll() }
     }
 }

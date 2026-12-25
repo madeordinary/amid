@@ -1046,8 +1046,9 @@
 "Started by %@ in %@, which ended between %@ and %@." = "Started by %@ in %@, which ended between %@ and %@.";
 "Started by %@, which ended between %@ and %@." = "Started by %@, which ended between %@ and %@.";
 "Awake until %@" = "Awake until %@";
-"The display can still turn off. Closing the lid can still put this Mac to sleep. Stops at %ld%% battery or if this Mac gets too hot." = "The display can still turn off. Closing the lid can still put this Mac to sleep. Stops at %ld%% battery or if this Mac gets too hot.";
-"The display can still turn off. Stops if this Mac gets too hot." = "The display can still turn off. Stops if this Mac gets too hot.";
+"The display can still turn off. It ends if you choose Sleep or restart, if closing the lid puts this Mac to sleep, at %ld%% battery, or if this Mac gets too hot." = "The display can still turn off. It ends if you choose Sleep or restart, if closing the lid puts this Mac to sleep, at %ld%% battery, or if this Mac gets too hot.";
+"The display can still turn off. It ends if you choose Sleep or restart, or if this Mac gets too hot." = "The display can still turn off. It ends if you choose Sleep or restart, or if this Mac gets too hot.";
+"Keep awake ended when this Mac went to sleep." = "Keep awake ended when this Mac went to sleep.";
 "Keep awake stopped at %ld%% battery." = "Keep awake stopped at %ld%% battery.";
 "Keep awake stopped because this Mac got too hot." = "Keep awake stopped because this Mac got too hot.";
 "Keep awake stopped because macOS gave no battery reading." = "Keep awake stopped because macOS gave no battery reading.";

@@ -96,6 +96,8 @@ final class AppModel {
     }
     private(set) var overviewPresentation = OverviewPresentation()
     private var overviewSourceCleared = false
+    /// False once the menu bar panel has closed. SwiftUI makes the panel when it first opens.
+    var menuPanelVisible = true
     var fullWindowVisible = false {
         didSet {
             if fullWindowVisible != oldValue {
@@ -671,7 +673,7 @@ final class AppModel {
         if stale {
             snapshot = .empty; snapshot.availability = .stale
             applications = []; projects = []; agents = AgentActivity(); selectedProcess = nil
-            if settings.retention == .off { selectedGroupID = nil; historyEntity = "system" }
+            if settings.retention == .off { selectedGroupID = nil; historyEntity = "system"; forgetAgents() }
         }
         await syncStore()
     }
@@ -860,6 +862,7 @@ final class AppModel {
     }
     func setSuspension(_ reason: String, enabled: Bool) async {
         if enabled { benchmarkSession?.invalidate("Monitoring suspended: " + reason) }
+        if enabled, reason == "sleep" { keepAwake.macWillSleep() }
         generation += 1
         switch reason {
         case "sleep": sleeping = enabled
@@ -872,7 +875,10 @@ final class AppModel {
         if sleeping || locked {
             await store?.clearMemory()
             // Without saved history nothing may outlive a lock; otherwise only memory remembers who started what.
-            if settings.retention == .off { forgetAgents(); await alerts.reset() }
+            if settings.retention == .off {
+                // Delivered alerts name apps, so they go with the rest; one still on its way is dropped when it arrives.
+                forgetAgents(); notificationEpoch += 1; notifier?.withdrawAll(); dismissedAlertIDs.removeAll(); await alerts.reset()
+            }
             else { await alerts.suspendObservation() }
             snapshot = .empty; snapshot.availability = sleeping ? .sleeping : .unavailable
             applications = []; projects = []; agents = AgentActivity()

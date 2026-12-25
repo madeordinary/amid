@@ -92,6 +92,17 @@ final class AgentSessionsTests: XCTestCase, @unchecked Sendable {
         let left = tracker.observe(snapshot(2100, [process(101)])).leftovers
         XCTAssertEqual(left.first?.lastSeen, base.addingTimeInterval(1400)); XCTAssertEqual(left.first?.endedBy, base.addingTimeInterval(1405))
     }
+    func testARenamedAgentSurvivesAMissedReadingAndKeepsItsNestedAgent() {
+        var tracker = AgentTracker(); let nested = process(110, parent: 100, runtime: "Codex CLI"), server = process(101, parent: 100)
+        _ = tracker.observe(snapshot(0, [claude(100), server, nested]))
+        var renamed = claude(100); renamed.runtime = nil
+        XCTAssertEqual(tracker.observe(snapshot(5, [renamed, server, nested])).sessions.map { pids($0.processes) }, [[100, 101, 110]], "Still one session")
+        _ = tracker.observe(snapshot(10, [server])) // One failed read of the agent.
+        for second in [15.0, 900] {
+            let activity = tracker.observe(snapshot(second, [renamed, server]))
+            XCTAssertEqual(activity.sessions.map { pids($0.processes) }, [[100, 101]], "\(second)"); XCTAssertTrue(activity.leftovers.isEmpty)
+        }
+    }
     func testAFailedReadingEndsNothingAndResetForgetsEverything() {
         var tracker = AgentTracker()
         _ = tracker.observe(snapshot(0, [claude(100), process(101, parent: 100)]))
@@ -119,7 +130,7 @@ final class AgentSessionsTests: XCTestCase, @unchecked Sendable {
                    sized(process(300), 50, app: "node", name: "node"), sized(process(400), 7000, app: vm, name: "com.apple.Virtualization.VirtualMachine"), sized(claude(200, project: "/work/api"), 100, app: "tool:claude", name: "claude")]
         var tracker = AgentTracker(); let sample = snapshot(0, all), sessions = tracker.observe(sample).sessions, groups = ResourceGroup.applications(sample)
         let holders = MemoryHolder.largest(9, applications: groups, sessions: sessions)
-        XCTAssertEqual(holders.map(\.kind), [.virtualMachine, .agents(count: 2), .application("node")]); XCTAssertEqual(holders.map(\.memoryBytes), [7000, 600, 50])
+        XCTAssertEqual(holders.map(\.kind), [.virtualMachine(vm), .agents(count: 2), .application("node")]); XCTAssertEqual(holders.map(\.memoryBytes), [7000, 600, 50])
         XCTAssertEqual(holders.reduce(0) { $0 + $1.memoryBytes }, all.reduce(0) { $0 + ($1.memoryBytes ?? 0) })
         XCTAssertEqual(MemoryHolder.largest(1, applications: groups, sessions: sessions).count, 1)
         let permitted = MemoryHolder.largest(9, applications: groups, sessions: sessions) { $0.projectPath == "/work/secret" || $0.applicationID == vm }

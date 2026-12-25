@@ -21,6 +21,45 @@ final class FinishedChildrenTests: XCTestCase, @unchecked Sendable {
         XCTAssertNil(finished.alreadyCounted(1)); XCTAssertEqual(finished.credit(1, grown: 500, limit: 1000), 0); XCTAssertEqual(finished.credit(3, grown: 500, limit: 1000), 500)
     }
 
+    private final class Account: ChildCPUAccount {
+        var parent: Int32, children: UInt64 = 0, childrenRead: UInt64, childrenUnknown = false, ignoresChildren = false, zombie: Bool
+        init(parent: Int32 = 1, read: UInt64 = 0, zombie: Bool = false) { self.parent = parent; childrenRead = read; self.zombie = zombie }
+    }
+    private func settle(_ accounts: [Int32: Account], _ ended: [Int32: Ended], gone: Set<Int32> = []) -> [Int32: UInt64] {
+        FinishedChildren.settle(accounts, ended: ended, limit: 100_000) { pid, _ in gone.contains(pid) }
+    }
+    func testAnEndedProcessPassesOnWhatItCollectedOnlyOnce() {
+        // 20 started 30, which did 1000 while listed. Both ended, but 10 collects 20 only in the next interval.
+        let top = Account(), middle = Account(parent: 10, zombie: true)
+        XCTAssertEqual(settle([10: top, 20: middle], [30: Ended(parent: 20, counted: 1000)]), [:])
+        top.childrenRead = 1050 // 1000 already shown for 30, and 50 that 20 did itself.
+        XCTAssertEqual(settle([10: top], [20: middle.ended(ownCPU: 0)]), [10: 50])
+        let blind = Account(parent: 10, zombie: true); _ = settle([20: blind], [30: Ended(parent: 20, counted: nil)])
+        XCTAssertNil(blind.ended(ownCPU: 5).counted, "Its total holds CPU that was never readable")
+    }
+    func testABranchCollectedDuringASampleWaitsForTheNextOne() {
+        // 30 was read, then 20 collected it, ended, and was collected by 10, all before 20 and 10 were read.
+        let top = Account(read: 350), leaf = Account(parent: 20), other = Account(parent: 20)
+        XCTAssertEqual(settle([10: top, 30: leaf, 31: other], [20: Ended(parent: 10, counted: 50)], gone: [30]), [:], "30 is already on this sample's list")
+        XCTAssertEqual(leaf.parent, 10); XCTAssertEqual(other.parent, 20, "Still running, so macOS will say who has it now")
+        XCTAssertEqual(settle([10: top], [30: leaf.ended(ownCPU: 280)]), [10: 20]); XCTAssertEqual(top.children, 350)
+    }
+    func testABranchCollectedAfterItsGrandparentWasReadIsRememberedForTheNextSample() {
+        let top = Account(), leaf = Account(parent: 20)
+        XCTAssertEqual(settle([10: top, 30: leaf], [20: Ended(parent: 10, counted: 50)], gone: [30]), [:]); XCTAssertEqual(leaf.parent, 10)
+        top.childrenRead = 400; XCTAssertEqual(settle([10: top], [30: leaf.ended(ownCPU: 280)]), [10: 120])
+    }
+    func testAParentThatIgnoredItsChildrenPassesOnNothing() {
+        let ignoring = Account(parent: 10, read: 2000); ignoring.ignoresChildren = true
+        XCTAssertNil(ignoring.ended(ownCPU: 5).counted); XCTAssertEqual(settle([10: Account(read: 2005)], [20: ignoring.ended(ownCPU: 5)]), [10: 0])
+    }
+    func testAnIntervalThatCouldNotBeSettledIsNotShownLater() {
+        let parent = Account(read: 2000), waiting = Account(parent: 10, zombie: true)
+        FinishedChildren.restart([10: parent, 20: waiting])
+        XCTAssertEqual(settle([10: parent], [:]), [:]); XCTAssertNil(waiting.ended(ownCPU: 5).counted)
+        parent.childrenRead = 2100; XCTAssertEqual(settle([10: parent], [:]), [10: 100], "Later work counts as usual")
+    }
+
     /// A shell that runs one line at a time, in its own process.
     private final class Shell: @unchecked Sendable {
         let process = Process(), input = Pipe(), output = Pipe()
@@ -82,6 +121,48 @@ final class FinishedChildrenTests: XCTestCase, @unchecked Sendable {
         let spent = shell.seconds() - before
         XCTAssertGreaterThan(watched, 0.05, "The child was seen running, and counted from its first sample")
         XCTAssertEqual(total, spent, accuracy: spent * 0.25 + 0.03)
+    }
+    func testAShortCommandCollectedLateStillCounts() async throws {
+        // It starts and ends between two samples, and is still waiting to be collected at the second.
+        let perl = "$|=1; my $p; while(<STDIN>){ if(/go/){ $p=fork(); if(!$p){ my $i=0; $i++ while $i<6000000; exit 0 } sleep 1; print \"ended\\n\" } else { waitpid($p,0); print \"collected\\n\" } }"
+        let shell = try Shell("/usr/bin/perl", ["-e", perl]), pid = shell.process.processIdentifier
+        let sampler = Sampler(mode: .incremental()); _ = await sampler.sample(); _ = await sampler.sample()
+        shell.send("go"); _ = shell.output.fileHandleForReading.availableData
+        let waiting = await sampler.sample(); XCTAssertLessThan(waiting.processes.first { $0.identity.pid == pid }?.cpuPercent ?? 0, 5)
+        shell.send("collect"); _ = shell.output.fileHandleForReading.availableData; try await Task.sleep(for: .milliseconds(300))
+        let after = await sampler.sample(), seconds = (after.processes.first { $0.identity.pid == pid }?.cpuPercent ?? 0) / 100 * after.timestamp.timeIntervalSince(waiting.timestamp)
+        XCTAssertGreaterThan(seconds, 0.05, "Its CPU shows once Perl has collected it")
+    }
+    func testWorkCollectedWhileTheProcessListCouldNotBeReadIsNotShownLater() async throws {
+        let perl = "$|=1; my $p; while(<STDIN>){ if(/go/){ $p=fork(); if(!$p){ alarm 20; my $i=0; $i++ while 1 } print \"started\\n\" } else { kill 9,$p; waitpid($p,0); print \"collected\\n\" } }"
+        let shell = try Shell("/usr/bin/perl", ["-e", perl]), pid = shell.process.processIdentifier
+        let sampler = Sampler(mode: .incremental()); _ = await sampler.sample()
+        shell.send("go"); _ = shell.output.fileHandleForReading.availableData
+        for _ in 0..<2 { try await Task.sleep(for: .milliseconds(300)); _ = await sampler.sample() }
+        shell.send("stop"); _ = shell.output.fileHandleForReading.availableData
+        await sampler.failNextProcessListForTesting()
+        for _ in 0..<4 {
+            let sample = await sampler.sample(); XCTAssertLessThan(sample.processes.first { $0.identity.pid == pid }?.cpuPercent ?? 0, 20)
+            try await Task.sleep(for: .milliseconds(200))
+        }
+    }
+    func testWorkCollectedLateThroughAnEndedParentIsNotCountedTwice() async throws {
+        // Perl starts a process that starts a worker, and collects it only when told.
+        let perl = "$|=1; my $p; while(<STDIN>){ if(/go/){ $p=fork(); if(!$p){ my $w=fork(); if(!$w){ 1 while (times)[0] < 0.6; exit 0 } waitpid($w,0); exit 0 } print \"started\\n\" } else { waitpid($p,0); my @t=times; print $t[2]+$t[3],\"\\n\" } }"
+        let shell = try Shell("/usr/bin/perl", ["-e", perl]), pid = shell.process.processIdentifier
+        let sampler = Sampler(mode: .incremental()); _ = await sampler.sample(); var last = await sampler.sample()
+        shell.send("go"); _ = shell.output.fileHandleForReading.availableData
+        var watched = 0.0, collected = 0.0, truth = 0.0
+        for step in 0..<12 {
+            if step == 10 { shell.send("collect"); truth = Double(String(decoding: shell.output.fileHandleForReading.availableData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0 }
+            try await Task.sleep(for: .milliseconds(150))
+            let next = await sampler.sample(), interval = next.timestamp.timeIntervalSince(last.timestamp); last = next
+            let middle = Set(next.processes.filter { $0.parentPID == pid }.map(\.identity.pid))
+            watched += next.processes.filter { middle.contains($0.identity.pid) || middle.contains($0.parentPID) }.reduce(0) { $0 + ($1.cpuPercent ?? 0) } / 100 * interval
+            collected += (next.processes.first { $0.identity.pid == pid }?.cpuPercent ?? 0) / 100 * interval
+        }
+        XCTAssertGreaterThan(truth, 0.5); XCTAssertGreaterThan(watched, 0.3, "The worker was seen running")
+        XCTAssertEqual(watched + collected, truth, accuracy: truth * 0.25, "Nothing counts twice or goes missing, by Perl's own count")
     }
     func testAnEndedProcessIsNotListedWhileItWaitsForItsParent() async throws {
         // The shell becomes `sleep`, which never collects the child it inherited.

@@ -96,6 +96,10 @@ public struct AgentTracker: Sendable {
             // A parent that started after its child is another process that took over the PID.
             return processes[candidate].identity.startDate <= child.identity.startDate ? candidate : nil
         }
+        // An update can rename a running agent's file, which loses its label but does not end it.
+        var renamed: [Int: AgentTool] = [:]
+        for (owner, origin) in origins { if let position = index[owner.pid], AgentTool(runtime: processes[position].runtime) == nil, processes[position].identity == owner { renamed[position] = origin.tool } }
+        func tool(_ position: Int) -> AgentTool? { AgentTool(runtime: processes[position].runtime) ?? (renamed.isEmpty ? nil : renamed[position]) }
         var living: [Int?] = Array(repeating: nil, count: processes.count), visited = [Bool](repeating: false, count: processes.count)
         /// The outermost running agent above this process, or itself.
         func agent(_ start: Int) -> Int? {
@@ -103,7 +107,7 @@ public struct AgentTracker: Sendable {
             while let current = position, !visited[current] { visited[current] = true; path.append(current); position = parent(current) }
             var found = position.flatMap { living[$0] }
             for current in path.reversed() {
-                if found == nil, AgentTool(runtime: processes[current].runtime) != nil { found = current }
+                if found == nil, tool(current) != nil { found = current }
                 living[current] = found
             }
             return living[start]
@@ -114,7 +118,7 @@ public struct AgentTracker: Sendable {
             if let root = agent(position) {
                 let session = processes[root]
                 nextOwners[identity] = session.identity
-                if nextOrigins[session.identity] == nil, let tool = AgentTool(runtime: session.runtime) {
+                if nextOrigins[session.identity] == nil, let tool = tool(root) {
                     nextOrigins[session.identity] = Origin(tool: tool, projectPath: session.projectPath, lastSeen: now)
                 }
             }
@@ -133,9 +137,7 @@ public struct AgentTracker: Sendable {
             guard let owner = inherited(position) else { continue }
             if nextOrigins[owner] == nil {
                 guard var origin = origins[owner] else { continue }
-                // An update can rename a running agent's file, which loses its label but does not end it.
-                if let root = index[owner.pid], processes[root].identity == owner { origin.lastSeen = now }
-                else if origin.endedBy == nil { origin.endedBy = now }
+                if origin.endedBy == nil { origin.endedBy = now }
                 nextOrigins[owner] = origin
             }
             nextOwners[identity] = owner

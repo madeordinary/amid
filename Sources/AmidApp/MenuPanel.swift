@@ -6,6 +6,7 @@ struct MenuPanel: View {
     @Bindable var model: AppModel
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismiss) private var dismiss
+    @State private var height: CGFloat = 0
     private func open(_ destination: Destination) {
         model.destination = destination
         showWindow()
@@ -17,6 +18,10 @@ struct MenuPanel: View {
         dismiss()
     }
     var body: some View {
+        if model.menuPanelVisible { content.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 } }
+        else { Color.clear.frame(width: 380, height: height) } // Same size, so it does not jump when it opens again.
+    }
+    private var content: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Label("Amid", systemImage: "circle.hexagongrid.fill").font(.headline).foregroundStyle(.teal)
@@ -90,7 +95,7 @@ struct MenuPanel: View {
                         Text(verbatim: session.tool.title).foregroundStyle(.secondary).lineLimit(1).layoutPriority(-1)
                         Spacer()
                         Text(verbatim: macShare(usage.cpuPercent, cores: cores)).monospacedDigit().frame(width: 54, alignment: .trailing)
-                        Text(verbatim: bytes(usage.memoryBytes)).monospacedDigit().frame(width: 72, alignment: .trailing)
+                        Text(verbatim: memoryText(usage)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7).frame(width: 78, alignment: .trailing)
                     }.font(.callout).padding(.vertical, 2).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityElement(children: .combine).accessibilityAddTraits(.isButton).accessibilityHint(localized("Open agent details"))
             }
@@ -116,7 +121,7 @@ struct MenuPanel: View {
             Text("LARGEST NOW").font(.system(size: 9, weight: .semibold)).tracking(1).foregroundStyle(.secondary)
             ForEach(MemoryHolder.largest(3, applications: model.applications, sessions: model.agents.sessions)) { holder in
                 Button {
-                    if case .application(let id) = holder.kind { model.openGroup(id, projects: false) } else { model.openAgent(nil) }
+                    if let id = holder.applicationID { model.openGroup(id, projects: false) } else { model.openAgent(nil) }
                     showWindow()
                 } label: {
                     HStack(spacing: 6) {

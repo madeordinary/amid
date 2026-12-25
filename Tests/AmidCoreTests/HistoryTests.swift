@@ -303,6 +303,20 @@ extension HistoryTests {
         await store.recordAlerts([alert]); await store.flush()
         let restored = HistoryStore(directory:dir,keyProvider:key); await restored.load(); let saved = await restored.state(); XCTAssertTrue(saved.alerts.isEmpty); XCTAssertTrue(saved.actions.isEmpty)
     }
+    func testAnExclusionAlsoRemovesAlertsThatNameTheLargestMemoryHolders() async throws {
+        let changes = [HistorySettings(retention:.week,excludedApplications:["secret.app"]), HistorySettings(retention:.week,excludedProjects:["/Secret/Project"])]
+        for excluding in changes { for category in [AlertCategory.memoryPressure,.swapGrowth] {
+            let dir = location(); defer { try? FileManager.default.removeItem(at:dir) }
+            let key = EphemeralHistoryKeyProvider(); let store = HistoryStore(directory:dir,keyProvider:key); let now = Date()
+            func event(_ category: AlertCategory, _ time: Date) -> AlertEvent { AlertEvent(id:UUID(),category:category,entityID:"system",title:"t",detail:"Largest in memory: Secret 9 GB.",startedAt:time,updatedAt:time,recoveredAt:nil,notificationEligible:true) }
+            await store.updateSettings(.init(retention:.week),now:now); await store.ingest(sample(now))
+            let disk = event(.diskCapacity,now); await store.recordAlerts([event(category,now),disk])
+            await store.updateSettings(excluding,now:now.addingTimeInterval(1))
+            let late = event(category,now), after = event(category,now.addingTimeInterval(6)); await store.recordAlerts([late,after]); await store.flush()
+            let restored = HistoryStore(directory:dir,keyProvider:key); await restored.load(); let saved = await restored.state()
+            XCTAssertEqual(Set(saved.alerts.map(\.id)),[disk.id,after.id],"\(category): the saved one goes, one measured before the exclusion is refused, a later one stays")
+        } }
+    }
     func testSnapshotWithoutExpectedCadenceDecodesBackwardCompatibly() throws {
         let original = sample(Date()); var json = try XCTUnwrap(JSONSerialization.jsonObject(with:JSONEncoder().encode(original)) as? [String:Any]); json.removeValue(forKey:"expectedCadence")
         let restored = try JSONDecoder().decode(Snapshot.self,from:JSONSerialization.data(withJSONObject:json)); XCTAssertNil(restored.expectedCadence); XCTAssertEqual(restored.cadence,5)

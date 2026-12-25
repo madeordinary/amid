@@ -125,6 +125,8 @@ public actor HistoryStore {
     private var actionOwners: [UUID:String] = [:]
     /// Alerts removed by an exclusion change; an update evaluated before the change and recorded after it is refused.
     private var purgedAlertIDs = Set<UUID>()
+    /// When an exclusion last changed what an alert may name. One measured before it can still arrive afterwards.
+    private var holdersExcludedAt: Date?
     /// When an application exclusion was last added; a first low-activity alert whose evidence started before it must prove
     /// its owner, since its evaluation may have begun before the exclusion.
     private var appExclusionAddedAt: Date?
@@ -500,8 +502,9 @@ public actor HistoryStore {
         // another app). After a new app exclusion, unproven ownership is purged; the app also drops those open alerts from the alert
         // engine, so a still-active one starts again as a new alert.
         if addedApps { appExclusionAddedAt = now }
+        if addedApps || changedProjects { holdersExcludedAt = now }
         let alertsBefore = Set(alerts.map(\.id))
-        alerts.removeAll { applicationExcluded($0.entityID) || isExcludedEntity($0.entityID) || (changedProjects && [.appCPU,.appMemoryGrowth,.lowActivityServer].contains($0.category)) || (addedApps && $0.category == .lowActivityServer && !provablyPermitted($0.entityID, since: $0.startedAt)) }
+        alerts.removeAll { applicationExcluded($0.entityID) || isExcludedEntity($0.entityID) || ((addedApps || changedProjects) && $0.category.namesMemoryHolders) || (changedProjects && [.appCPU,.appMemoryGrowth,.lowActivityServer].contains($0.category)) || (addedApps && $0.category == .lowActivityServer && !provablyPermitted($0.entityID, since: $0.startedAt)) }
         if changedApps || changedProjects { purgedAlertIDs.formUnion(alertsBefore.subtracting(alerts.map(\.id))) }
         // A Stop record is also purged when the app it was previewed in becomes excluded, even if the target later exec'd.
         actions.removeAll { isExcludedEntity($0.targetID) || (changedProjects && !settings.excludedProjects.isEmpty) || (addedApps && ((actionOwners[$0.id].map(applicationExcluded) ?? false) || !provablyPermitted($0.targetID, since: $0.timestamp))) }
@@ -762,7 +765,7 @@ public actor HistoryStore {
         if let applicationID { actionOwners[record.id] = applicationID }
         actions.append(record); enforce(now:record.timestamp); if settings.retention != .off && settings.retention != nil && !settings.paused { save() }
     }
-    public func recordAlerts(_ values: [AlertEvent]) { guard !settings.paused, !values.isEmpty else { return }; let isImportant = values.contains { $0.notificationEligible || $0.recoveredAt != nil }; for value in values where !purgedAlertIDs.contains(value.id) && !applicationExcluded(value.entityID) && !excludedAlertIDs.contains(value.entityID) && !excludedAlertIDs.contains(where: { value.entityID.hasPrefix($0 + ":") }) { if let i = alerts.firstIndex(where: { $0.id == value.id }) { alerts[i] = value } else if value.category != .lowActivityServer || appExclusionAddedAt.map({ value.startedAt > $0 }) ?? true || provablyPermitted(value.entityID, since: value.startedAt) { alerts.append(value) } }
+    public func recordAlerts(_ values: [AlertEvent]) { guard !settings.paused, !values.isEmpty else { return }; let isImportant = values.contains { $0.notificationEligible || $0.recoveredAt != nil }; for value in values where !purgedAlertIDs.contains(value.id) && !(value.category.namesMemoryHolders && holdersExcludedAt.map { value.updatedAt <= $0 } ?? false) && !applicationExcluded(value.entityID) && !excludedAlertIDs.contains(value.entityID) && !excludedAlertIDs.contains(where: { value.entityID.hasPrefix($0 + ":") }) { if let i = alerts.firstIndex(where: { $0.id == value.id }) { alerts[i] = value } else if value.category != .lowActivityServer || appExclusionAddedAt.map({ value.startedAt > $0 }) ?? true || provablyPermitted(value.entityID, since: value.startedAt) { alerts.append(value) } }
         if let now = values.map(\.updatedAt).max() {
             let writes = settings.retention != .off && settings.retention != nil && (isImportant || lastAlertWrite.map { now.timeIntervalSince($0) >= 60 } ?? true)
             // Bucket ends, the retention cutoff and the 24-hour rollup boundary are all minute-aligned, so a full pass made

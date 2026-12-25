@@ -11,42 +11,42 @@ final class KeepAwakeTests: XCTestCase, @unchecked Sendable {
 
     func testASessionAlwaysEndsAndNeverRunsPastADay() {
         var policy = KeepAwakePolicy()
-        XCTAssertNil(policy.evaluate(night, reading: desktop, now: after(8 * 3600 - 1)))
-        XCTAssertEqual(policy.evaluate(night, reading: desktop, now: after(8 * 3600)), .timeReached)
+        XCTAssertNil(policy.evaluate(night, reading: desktop, now: after(8 * 3600 - 1), elapsed: 8 * 3600 - 1))
+        XCTAssertEqual(policy.evaluate(night, reading: desktop, now: after(8 * 3600), elapsed: 8 * 3600), .timeReached)
         XCTAssertEqual(KeepAwakeSession(startedAt: base, endsAt: .distantFuture).endsAt, after(24 * 3600))
         let backwards = KeepAwakeSession(startedAt: base, endsAt: after(-60))
-        XCTAssertEqual(policy.evaluate(backwards, reading: desktop, now: base), .timeReached)
+        XCTAssertEqual(policy.evaluate(backwards, reading: desktop, now: base, elapsed: 0), .timeReached)
     }
     func testTheBatteryFloorEndsItOnlyOnBattery() {
         var policy = KeepAwakePolicy(batteryFloor: 20)
-        XCTAssertNil(policy.evaluate(night, reading: battery(21), now: base))
-        XCTAssertEqual(policy.evaluate(night, reading: battery(20), now: base), .lowBattery(percent: 20))
-        XCTAssertNil(policy.evaluate(night, reading: battery(5, on: false), now: base), "Charging")
-        XCTAssertEqual(policy.evaluate(night, reading: battery(5, on: nil), now: base), .lowBattery(percent: 5), "An unknown source counts as battery")
+        XCTAssertNil(policy.evaluate(night, reading: battery(21), now: base, elapsed: 0))
+        XCTAssertEqual(policy.evaluate(night, reading: battery(20), now: base, elapsed: 0), .lowBattery(percent: 20))
+        XCTAssertNil(policy.evaluate(night, reading: battery(5, on: false), now: base, elapsed: 0), "Charging")
+        XCTAssertEqual(policy.evaluate(night, reading: battery(5, on: nil), now: base, elapsed: 0), .lowBattery(percent: 5), "An unknown source counts as battery")
         XCTAssertEqual(KeepAwakePolicy(batteryFloor: 0).batteryFloor, 10); XCTAssertEqual(KeepAwakePolicy(batteryFloor: 99).batteryFloor, 50)
     }
     func testCriticalHeatEndsItAnywhereAndSustainedHeatOnlyOnBattery() {
         var policy = KeepAwakePolicy()
-        XCTAssertEqual(policy.evaluate(night, reading: battery(90, heat: .critical, on: false), now: base), .heat)
-        XCTAssertNil(policy.evaluate(night, reading: battery(90, heat: .serious), now: after(0)))
-        XCTAssertNil(policy.evaluate(night, reading: battery(90, heat: .serious), now: after(599)))
-        XCTAssertNil(policy.evaluate(night, reading: battery(90, heat: .fair), now: after(600)), "Cooling down starts the count again")
-        XCTAssertNil(policy.evaluate(night, reading: battery(90, heat: .serious), now: after(601)))
-        XCTAssertEqual(policy.evaluate(night, reading: battery(90, heat: .serious), now: after(1201)), .heat)
+        XCTAssertEqual(policy.evaluate(night, reading: battery(90, heat: .critical, on: false), now: base, elapsed: 0), .heat)
+        XCTAssertNil(policy.evaluate(night, reading: battery(90, heat: .serious), now: after(0), elapsed: 0))
+        XCTAssertNil(policy.evaluate(night, reading: battery(90, heat: .serious), now: after(599), elapsed: 599))
+        XCTAssertNil(policy.evaluate(night, reading: battery(90, heat: .fair), now: after(600), elapsed: 600), "Cooling down starts the count again")
+        XCTAssertNil(policy.evaluate(night, reading: battery(90, heat: .serious), now: after(601), elapsed: 601))
+        XCTAssertEqual(policy.evaluate(night, reading: battery(90, heat: .serious), now: after(1201), elapsed: 1201), .heat)
         var plugged = KeepAwakePolicy()
-        for second in stride(from: 0.0, through: 7200, by: 600) { XCTAssertNil(plugged.evaluate(night, reading: battery(90, heat: .serious, on: false), now: after(second))) }
+        for second in stride(from: 0.0, through: 7200, by: 600) { XCTAssertNil(plugged.evaluate(night, reading: battery(90, heat: .serious, on: false), now: after(second), elapsed: second)) }
     }
     func testMissingReadingsEndItOnBatteryAfterFiveMinutes() {
         for missing in [battery(nil), battery(80, heat: nil), battery(80, on: nil)] {
             var policy = KeepAwakePolicy()
-            XCTAssertNil(policy.evaluate(night, reading: missing, now: after(0))); XCTAssertNil(policy.evaluate(night, reading: missing, now: after(299)))
-            XCTAssertEqual(policy.evaluate(night, reading: missing, now: after(300)), .noPowerReading)
+            XCTAssertNil(policy.evaluate(night, reading: missing, now: after(0), elapsed: 0)); XCTAssertNil(policy.evaluate(night, reading: missing, now: after(299), elapsed: 299))
+            XCTAssertEqual(policy.evaluate(night, reading: missing, now: after(300), elapsed: 300), .noPowerReading)
         }
         var recovered = KeepAwakePolicy()
-        XCTAssertNil(recovered.evaluate(night, reading: battery(nil), now: after(0))); XCTAssertNil(recovered.evaluate(night, reading: battery(80), now: after(200)))
-        XCTAssertNil(recovered.evaluate(night, reading: battery(nil), now: after(400)))
+        XCTAssertNil(recovered.evaluate(night, reading: battery(nil), now: after(0), elapsed: 0)); XCTAssertNil(recovered.evaluate(night, reading: battery(80), now: after(200), elapsed: 200))
+        XCTAssertNil(recovered.evaluate(night, reading: battery(nil), now: after(400), elapsed: 400))
         var noBattery = KeepAwakePolicy()
-        XCTAssertNil(noBattery.evaluate(night, reading: .init(onBattery: nil, batteryPercent: nil, heat: nil, hasBattery: false), now: after(3600)))
+        XCTAssertNil(noBattery.evaluate(night, reading: .init(onBattery: nil, batteryPercent: nil, heat: nil, hasBattery: false), now: after(3600), elapsed: 3600))
     }
     func testUntilAnHourIsTheNextOneEvenAcrossAClockChange() throws {
         var calendar = Calendar(identifier: .gregorian); calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
@@ -80,5 +80,14 @@ final class KeepAwakeTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(try JSONDecoder().decode(HistorySettings.self, from: JSONEncoder().encode(settings)).keepAwakeBatteryFloor, 40)
         XCTAssertEqual(try JSONDecoder().decode(HistorySettings.self, from: Data("{}".utf8)).keepAwakeBatteryFloor, 20, "Settings saved by an earlier build")
         var policy = KeepAwakePolicy(); policy.batteryFloor = 3; XCTAssertEqual(policy.batteryFloor, 10); policy.batteryFloor = 99; XCTAssertEqual(policy.batteryFloor, 50)
+    }
+    func testAChangedClockNeitherStretchesNorStallsALimit() {
+        var policy = KeepAwakePolicy()
+        XCTAssertEqual(night.remaining(now: after(-7200), elapsed: 3600), 7 * 3600, "The length asked for still holds")
+        XCTAssertEqual(night.remaining(now: after(7 * 3600), elapsed: 3600), 3600, "The end time still holds")
+        XCTAssertEqual(policy.evaluate(night, reading: desktop, now: after(3600), elapsed: 8 * 3600), .timeReached)
+        XCTAssertNil(policy.evaluate(night, reading: battery(90, heat: .serious), now: after(3600), elapsed: 3600))
+        XCTAssertNil(policy.evaluate(night, reading: battery(90, heat: .serious), now: after(7200), elapsed: 3700), "A clock set forward is not an hour of heat")
+        XCTAssertEqual(policy.evaluate(night, reading: battery(90, heat: .serious), now: after(-7200), elapsed: 4200), .heat)
     }
 }

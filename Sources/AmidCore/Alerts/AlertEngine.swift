@@ -2,6 +2,8 @@ import Foundation
 
 public enum AlertCategory: String, Codable, Sendable, CaseIterable {
     case memoryPressure, appCPU, appMemoryGrowth, swapGrowth, diskCapacity, lowActivityServer
+    /// Its text names the largest memory holders, so an exclusion added later applies to it too.
+    var namesMemoryHolders: Bool { self == .memoryPressure || self == .swapGrowth }
     public var title: String { switch self { case .memoryPressure: localized("Memory pressure"); case .appCPU: localized("Sustained CPU"); case .appMemoryGrowth: localized("Memory increased"); case .swapGrowth: localized("Swap increased"); case .diskCapacity: localized("Startup capacity"); case .lowActivityServer: localized("Low observed CPU") } }
 }
 public struct AlertSettings: Sendable, Equatable {

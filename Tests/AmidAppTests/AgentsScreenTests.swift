@@ -3,6 +3,8 @@ import SwiftUI
 @testable import AmidCore
 @testable import AmidApp
 
+private final class Flag: @unchecked Sendable { private(set) var value = false; func set() { value = true } }
+
 @MainActor
 final class AgentsScreenTests: XCTestCase {
     private let base = Date(timeIntervalSince1970: 1_800_000_000)
@@ -53,6 +55,14 @@ final class AgentsScreenTests: XCTestCase {
         await model.expireMemoryHistory(now: now.addingTimeInterval(890)); XCTAssertEqual(model.leftovers.count, 1)
         await model.expireMemoryHistory(now: now.addingTimeInterval(910)); XCTAssertTrue(model.leftovers.isEmpty)
     }
+    func testALongPauseForgetsAgentsOnlyWithoutSavedHistory() async {
+        for (retention, kept) in [(HistoryRetention.week, "s"), (.off, nil)] {
+            let model = model(), now = Date(); model.settings.retention = retention
+            model.snapshot = Snapshot(timestamp: now, processes: [process(1)], cadence: 5, expectedCadence: 5, availability: .available)
+            model.selectedAgentID = "s"; model.settings.paused = true
+            await model.expireMemoryHistory(now: now.addingTimeInterval(910)); XCTAssertEqual(model.selectedAgentID, kept, "\(retention)")
+        }
+    }
     func testClearingHistoryForgetsAgents() async {
         let model = model(); model.showAgentsForTesting(activity([leftover([process(1)])])); model.dismissLeftover("s"); model.selectedAgentID = "s"
         await model.clearHistory(); XCTAssertNil(model.selectedAgentID)
@@ -78,11 +88,44 @@ final class AgentsScreenTests: XCTestCase {
         XCTAssertNil(model.keepAwake.session); XCTAssertEqual(keepAwakeNote(lastEnd: model.keepAwake.lastEnd, interrupted: false), "Keep awake stopped at 35% battery.")
     }
     func testKeepAwakeTextFitsTheMac() {
-        XCTAssertTrue(keepAwakeLimits(hasBattery: true, floor: 20).contains("Stops at 20% battery")); XCTAssertFalse(keepAwakeLimits(hasBattery: false, floor: 20).contains("battery"))
+        XCTAssertTrue(keepAwakeLimits(hasBattery: true, floor: 20).contains("at 20% battery")); XCTAssertFalse(keepAwakeLimits(hasBattery: false, floor: 20).contains("battery"))
         XCTAssertNil(keepAwakeNote(lastEnd: .stopped, interrupted: false)); XCTAssertNil(keepAwakeNote(lastEnd: .timeReached, interrupted: false)); XCTAssertNotNil(keepAwakeNote(lastEnd: nil, interrupted: true))
     }
     func testAgentsAreSecondAndEveryScreenKeepsAShortcut() {
         XCTAssertEqual(Destination.allCases[1], .agents); XCTAssertEqual(Destination.agents.shortcut, "2"); XCTAssertEqual(Destination.settings.shortcut, "8")
+    }
+    func testAClosedMenuPanelDoesNotFollowSamples() {
+        for visible in [true, false] {
+            let model = model(); model.settings.retention = .week; model.menuPanelVisible = visible
+            let redrawn = Flag()
+            withObservationTracking { _ = MenuPanel(model: model).body } onChange: { redrawn.set() }
+            model.snapshot = Snapshot(timestamp: base, processes: [process(1)], cadence: 5, expectedCadence: 5, availability: .available)
+            model.showAgentsForTesting(activity([leftover([process(500)])]), applications: [])
+            XCTAssertEqual(redrawn.value, visible)
+            model.menuPanelVisible = true; XCTAssertTrue(redrawn.value, "Opening it again draws it")
+        }
+    }
+    func testTheMenuPanelSaysWhenItsWindowClosesAndReopens() {
+        var states: [Bool] = []
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 10, height: 10), styleMask: [.borderless], backing: .buffered, defer: true); window.isReleasedWhenClosed = false
+        let marker = MenuBarPanelMarker.MarkerView { states.append($0) }; window.contentView = marker
+        XCTAssertTrue(DockPresenceController.menuBarPanels.contains(window)); XCTAssertEqual(states, [], "Nothing is said before it has opened")
+        NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window); XCTAssertEqual(states, [false])
+        marker.stopObserving(); NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window); XCTAssertEqual(states, [false])
+    }
+    func testAMemoryHolderOpensItsOwnApplication() {
+        let id = "executable:/System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine"
+        var machine = process(1); machine.applicationID = id; machine.memoryBytes = 9 << 30
+        let groups = ResourceGroup.applications(Snapshot(timestamp: base, processes: [machine], cadence: 5, expectedCadence: 5, availability: .available))
+        let holder = MemoryHolder.largest(1, applications: groups, sessions: [])[0]
+        XCTAssertEqual(holder.kind, .virtualMachine(id)); XCTAssertEqual(holder.applicationID, id, "Its row opens that application, not the agents")
+    }
+    func testMemoryNamesItsMethodWhenItIsNotFootprint() {
+        func text(_ method: MemoryMethod) -> String {
+            var value = process(1); value.memoryBytes = 1 << 30; value.memoryMethod = method
+            return memoryText(ResourceGroup.applications(Snapshot(timestamp: base, processes: [value], cadence: 5, expectedCadence: 5, availability: .available))[0])
+        }
+        XCTAssertTrue(text(.rss).hasSuffix(" RSS"), text(.rss)); XCTAssertEqual(text(.footprint) + " RSS", text(.rss))
     }
     /// Draws the panel and screen with made-up data. With AMID_RENDER_DIRECTORY set, the pictures are kept for review.
     func testTheScreensDrawWithAgents() throws {
