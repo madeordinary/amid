@@ -11,7 +11,7 @@ The collector uses the macOS SDK's public libproc headers, Mach host statistics,
 | Process memory | rusage physical footprint; task-info RSS fallback | Nil if both fail; every result labels its method |
 | CWD | PROC_PIDVNODEPATHINFO current directory path | Nil when denied; no permission escalation in app |
 | Project | Explicit containing root (longest matching path) wins; otherwise nearest marker within twelve ancestors | Unknown if no marker; no file contents or recursive indexing |
-| Application | A Simulator runtime (`.simruntime`, keyed by its name because the mount path changes each boot); else the outermost .app path containing the executable; otherwise the exact executable path | Individual identity when executable unknown; no parent ancestry inference |
+| Application | A Simulator runtime (`.simruntime`, keyed by its name because the mount path changes each boot); else the outermost .app path containing the executable; otherwise the exact executable path. When the program file was deleted while it runs, as self-updating tools do, macOS gives no path; Amid then takes it from the first file the process has mapped | Individual identity when executable unknown; no parent ancestry inference |
 | TCP listeners | PROC_PIDLISTFDS and PROC_PIDFDSOCKETINFO, TCP LISTEN only | Available empty means successful scan; denied/unavailable explicitly flagged; 256-listener bound |
 | System CPU | Mach host cumulative ticks, normalized across logical cores | First/reset/regressed counters nil |
 | Memory | Mach VM page categories, physical memory, vm.swapusage | Unknown categories/swap nil; categories are not summed into a diagnosis |

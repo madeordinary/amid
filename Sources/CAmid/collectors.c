@@ -64,12 +64,20 @@ static int amid_matches(int32_t pid,uint64_t zombies,uint32_t uid,uint64_t secon
 }
 int amid_identity_matches(int32_t pid,uint32_t uid,uint64_t seconds,uint64_t micros) { return amid_matches(pid,0,uid,seconds,micros); }
 int amid_present(int32_t pid,uint32_t uid,uint64_t seconds,uint64_t micros) { return amid_matches(pid,1,uid,seconds,micros); }
+// A tool that updates itself can delete the program a running copy was started from, and then macOS has no path for it.
+// That file is still mapped, first in the process, and its mapping remembers where it was.
+static void amid_path(int32_t pid,char *out,size_t size) {
+ struct proc_regionwithpathinfo r;
+ if(proc_pidpath(pid,out,(uint32_t)size)>0) return;
+ out[0]=0;
+ if(errno==ENOENT&&proc_pidinfo(pid,PROC_PIDREGIONPATHINFO,0,&r,sizeof(r))==sizeof(r)&&(r.prp_prinfo.pri_protection&VM_PROT_EXECUTE)) strlcpy(out,r.prp_vip.vip_path,size);
+}
 int amid_process(int32_t pid,AmidProcess *out) {
  memset(out,0,sizeof(*out)); struct proc_bsdinfo b;
  if(proc_pidinfo(pid,PROC_PIDTBSDINFO,0,&b,sizeof(b))!=sizeof(b)) return errno==EPERM||errno==EACCES?2:3;
  out->pid=pid; out->parent=b.pbi_ppid; out->uid=b.pbi_uid; out->seconds=b.pbi_start_tvsec; out->micros=b.pbi_start_tvusec;
  strlcpy(out->name,b.pbi_name[0]?b.pbi_name:b.pbi_comm,sizeof(out->name));
- proc_pidpath(pid,out->executable,sizeof(out->executable));
+ amid_path(pid,out->executable,sizeof(out->executable));
  struct rusage_info_v2 r;
  if(proc_pid_rusage(pid,RUSAGE_INFO_V2,(rusage_info_t *)&r)==0) { out->cpu_known=amid_cpu_nanoseconds(r.ri_user_time,r.ri_system_time,&out->cpu); out->memory=r.ri_phys_footprint; out->memory_method=1; }
  else { struct proc_taskinfo t; if(proc_pidinfo(pid,PROC_PIDTASKINFO,0,&t,sizeof(t))==sizeof(t)) { out->cpu_known=amid_cpu_nanoseconds(t.pti_total_user,t.pti_total_system,&out->cpu); out->memory=t.pti_resident_size; out->memory_method=2; } }
@@ -97,7 +105,7 @@ int amid_counters(int32_t pid,AmidCounters *out) {
 }
 int amid_metadata(int32_t pid,uint32_t uid,uint64_t seconds,uint64_t micros,AmidProcess *out) {
  out->executable[0]=0; out->cwd[0]=0; out->cwd_status=0;
- proc_pidpath(pid,out->executable,sizeof(out->executable));
+ amid_path(pid,out->executable,sizeof(out->executable));
  struct proc_vnodepathinfo v;
  if(proc_pidinfo(pid,PROC_PIDVNODEPATHINFO,0,&v,sizeof(v))==sizeof(v)) { strlcpy(out->cwd,v.pvi_cdir.vip_path,sizeof(out->cwd)); out->cwd_status=1; }
  else out->cwd_status=errno==EPERM||errno==EACCES?2:3;

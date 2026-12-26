@@ -144,4 +144,19 @@ final class CollectionTests: XCTestCase {
         XCTAssertEqual(own.portAvailability, .available)
         XCTAssertTrue(own.endpoints.contains { $0.port == UInt16(bigEndian: address.sin_port) && $0.address == "127.0.0.1" })
     }
+
+    /// Claude Code deletes its older versions when it updates, also those that still run.
+    func testAProgramDeletedWhileItRunsKeepsItsNameAndTool() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("amid-deleted-\(UUID().uuidString)"), file = folder.appendingPathComponent("claude")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true); defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.copyItem(atPath: "/bin/sleep", toPath: file.path)
+        // macOS ends a copy of its own program unless the copy has a signature of its own.
+        let sign = try Process.run(URL(fileURLWithPath: "/usr/bin/codesign"), arguments: ["--force", "--sign", "-", file.path]); while sign.isRunning { try await Task.sleep(for: .milliseconds(5)) }
+        let child = Process(); child.executableURL = file; child.arguments = ["30"]; try child.run(); defer { child.terminate() }
+        func seen() async -> ProcessSample? { await Sampler().sample().processes.first { $0.identity.pid == child.processIdentifier } }
+        let found = await seen(), before = try XCTUnwrap(found); XCTAssertEqual(before.runtime, "Claude Code CLI")
+        try FileManager.default.removeItem(at: folder)
+        let kept = await seen(), after = try XCTUnwrap(kept)
+        XCTAssertEqual(after.executable, before.executable); XCTAssertEqual(after.runtime, "Claude Code CLI"); XCTAssertEqual(after.applicationID, before.applicationID)
+    }
 }
