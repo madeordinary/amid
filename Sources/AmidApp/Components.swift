@@ -79,6 +79,42 @@ struct EmptyState: View {
     }
 }
 
+/// The heading, plain remarks and figures of a details panel beside a list.
+struct DetailHeading: View {
+    let title: String
+    let subtitle: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(verbatim: title).font(.title3.weight(.semibold)).lineLimit(2).truncationMode(.middle)
+            Text(verbatim: subtitle).font(.callout).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+        }.accessibilityElement(children: .combine)
+    }
+}
+struct DetailNote: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+    var body: some View { Text(verbatim: text).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+}
+struct Facts: View {
+    let values: [(name: String, value: String)]
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.flexible(), alignment: .topLeading), GridItem(.flexible(), alignment: .topLeading)], alignment: .leading, spacing: 10) {
+            ForEach(values, id: \.name) { fact in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: fact.name).font(.caption).foregroundStyle(.secondary)
+                    Text(verbatim: fact.value).font(.body.weight(.medium)).monospacedDigit().textSelection(.enabled)
+                }.accessibilityElement(children: .combine)
+            }
+        }
+    }
+}
+extension View {
+    func detailPanel() -> some View {
+        padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(.background, in: RoundedRectangle(cornerRadius: 10)).overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.primary.opacity(0.09)))
+    }
+}
+
 struct KeyValue: View {
     let name: String
     let value: String

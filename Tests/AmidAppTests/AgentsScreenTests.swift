@@ -244,20 +244,24 @@ final class AgentsScreenTests: XCTestCase {
         var activity = tracker.observe(snapshot); XCTAssertEqual(activity.sessions.count, 3); activity.leftovers = [leftover([process(500, ports: [4000])])]
         model.showAgentsForTesting(activity, applications: ResourceGroup.applications(snapshot))
         model.startKeepAwake(.morning)
-        let directory = ProcessInfo.processInfo.environment["AMID_RENDER_DIRECTORY"]
         for (name, scheme) in [("light", ColorScheme.light), ("dark", .dark)] {
-            let background = Color(nsColor: .windowBackgroundColor)
             for (kind, view) in [("panel", AnyView(MenuPanel(model: model))), ("awake", AnyView(KeepAwakeSection(model: model, inPanel: false).padding(18).frame(width: 380))), ("agents", AnyView(AgentsScreen(model: model).frame(width: 940, height: 1100))), ("window", AnyView(MainWindow(model: model).frame(width: 1180, height: 780)))] {
-                let host = NSHostingView(rootView: view.background(background).environment(\.colorScheme, scheme)); host.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
-                host.frame = NSRect(origin: .zero, size: host.fittingSize)
-                // Never put on screen; a split view only lays itself out inside a window.
-                let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false); window.isReleasedWhenClosed = false
-                window.contentView = host; host.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.2)); model.fullWindowVisible = true; host.layoutSubtreeIfNeeded()
-                let image = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds)); host.cacheDisplay(in: host.bounds, to: image)
-                XCTAssertGreaterThan(image.pixelsHigh, 200)
-                if let directory { try XCTUnwrap(image.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: directory).appendingPathComponent("\(kind)-\(name).png")) }
+                try drawForReview(view, "\(kind)-\(name)", scheme, model)
             }
         }
         model.keepAwake.stop()
     }
+}
+
+/// Lays a view out as its window would. With AMID_RENDER_DIRECTORY set, the picture is kept for review.
+@MainActor
+func drawForReview(_ view: some View, _ name: String, _ scheme: ColorScheme, _ model: AppModel) throws {
+    let host = NSHostingView(rootView: view.background(Color(nsColor: .windowBackgroundColor)).environment(\.colorScheme, scheme)); host.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+    host.frame = NSRect(origin: .zero, size: host.fittingSize)
+    // Never put on screen; a split view only lays itself out inside a window.
+    let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false); window.isReleasedWhenClosed = false
+    window.contentView = host; host.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.2)); model.fullWindowVisible = true; host.layoutSubtreeIfNeeded()
+    let image = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds)); host.cacheDisplay(in: host.bounds, to: image)
+    XCTAssertGreaterThan(image.pixelsHigh, 200, name)
+    if let directory = ProcessInfo.processInfo.environment["AMID_RENDER_DIRECTORY"] { try XCTUnwrap(image.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: directory).appendingPathComponent(name + ".png")) }
 }

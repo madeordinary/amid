@@ -370,5 +370,85 @@
 			<string>All %ld ports</string>
 		</dict>
 	</dict>
+	<key>%ld other processes, such as shells and build tools</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@count@</string>
+		<key>count</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>ld</string>
+			<key>one</key>
+			<string>%ld other process, such as a shell or build tool</string>
+			<key>other</key>
+			<string>%ld other processes, such as shells and build tools</string>
+		</dict>
+	</dict>
+	<key>%ld ports in use.</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@count@</string>
+		<key>count</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>ld</string>
+			<key>one</key>
+			<string>%ld port in use.</string>
+			<key>other</key>
+			<string>%ld ports in use.</string>
+		</dict>
+	</dict>
+	<key>%ld processes were left behind.</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@count@</string>
+		<key>count</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>ld</string>
+			<key>one</key>
+			<string>%ld process was left behind.</string>
+			<key>other</key>
+			<string>%ld processes were left behind.</string>
+		</dict>
+	</dict>
+	<key>%ld projects with something running.</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@count@</string>
+		<key>count</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>ld</string>
+			<key>one</key>
+			<string>%ld project with something running.</string>
+			<key>other</key>
+			<string>%ld projects with something running.</string>
+		</dict>
+	</dict>
+	<key>It started %ld processes that Amid will not stop:</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@count@</string>
+		<key>count</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>ld</string>
+			<key>one</key>
+			<string>It started %ld process that Amid will not stop:</string>
+			<key>other</key>
+			<string>It started %ld processes that Amid will not stop:</string>
+		</dict>
+	</dict>
 </dict>
 </plist>

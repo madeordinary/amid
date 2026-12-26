@@ -24,6 +24,12 @@ final class AppModel {
     /// What was running when it was hidden, until Amid quits. An ended agent never comes back under the same ID.
     private var dismissedLeftovers: [String: (processes: Set<ProcessIdentity>, ports: Set<UInt16>)] = [:]
     var leftovers: [AgentLeftover] { agents.leftovers.filter { !isDismissed($0) } }
+    /// Still running, and hidden because the person chose to keep it.
+    var keptLeftovers: [AgentLeftover] { agents.leftovers.filter(isDismissed) }
+    func showKeptLeftovers() { dismissedLeftovers = [:] }
+    var cleanupListText: String {
+        cleanupList(leftovers: leftovers, kept: keptLeftovers, sessions: agents.sessions, applications: applications, now: snapshot.timestamp) { agentName($0) }
+    }
     /// What stayed can go on to open another port or start something that stays too, and nobody has seen that yet.
     private func isDismissed(_ leftover: AgentLeftover) -> Bool {
         guard let seen = dismissedLeftovers[leftover.id] else { return false }
@@ -44,7 +50,7 @@ final class AppModel {
     private func forgetAgents() { agentTracker.reset(); dismissedLeftovers = [:]; selectedAgentID = nil }
     /// With history Off nothing may outlive a lock. Notifications name apps, so they go too; one still on its way is dropped when it arrives.
     func forgetWithoutHistory() {
-        forgetAgents(); AppIcons.shared.forget(); selectedProcess = nil; selectedGroupID = nil; historyEntity = "system"
+        forgetAgents(); AppIcons.shared.forget(); selectedProcess = nil; stopTarget = nil; selectedGroupID = nil; historyEntity = "system"
         notificationEpoch += 1; notifier?.withdrawAll(); dismissedAlertIDs.removeAll(); alertEvents = []
     }
     @ObservationIgnored private var suspensionWork: Task<Void, Never>?
@@ -93,7 +99,13 @@ final class AppModel {
     var agentRows: [AgentRow] { agents.sessions.map { AgentRow($0, name: agentName($0.projectPath), now: snapshot.timestamp) } }
     /// Counts openings from elsewhere, which must not land behind a search that hides the agent.
     private(set) var agentNavigationRevision = 0
-    func openAgent(_ id: String?) { if let id { selectedAgentID = id }; destination = .agents; agentNavigationRevision += 1 }
+    /// The tab of the Agents screen in front: the running ones, or what ended ones left.
+    var showsLeftRunning = false
+    func openAgent(_ id: String?) {
+        showsLeftRunning = agents.leftovers.contains { $0.id == id }
+        if let id, !showsLeftRunning { selectedAgentID = id }
+        destination = .agents; agentNavigationRevision += 1
+    }
     func agentName(_ projectPath: String?) -> String {
         projectPath.map { alias($0, fallback: URL(fileURLWithPath: $0).lastPathComponent) } ?? localized("No project")
     }
@@ -172,6 +184,8 @@ final class AppModel {
     }
     var selectedGroupID: String? { didSet { if selectedGroupID != oldValue { historySelectionChanged() } } }
     var selectedProcess: ProcessSample?
+    /// The server whose Stop is being reviewed from a list.
+    var stopTarget: ProcessSample?
     var historyEntity = "system" { didSet { if historyEntity != oldValue { historySelectionChanged() } } }
     var historyHours = 24.0 { didSet { if historyHours != oldValue { historySelectionChanged() } } }
     let benchmarkPresentationMode = GUIBenchmarkEvidence.presentationMode(arguments: CommandLine.arguments)
@@ -677,7 +691,6 @@ final class AppModel {
         guard let selectedGroupID else { return nil }
         switch destination {
         case .applications: return "app:" + selectedGroupID
-        case .projects: return "project:" + selectedGroupID
         default: return nil
         }
     }

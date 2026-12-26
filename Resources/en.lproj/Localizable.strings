@@ -34,7 +34,6 @@
 /* HistoryScreen.swift:100 */
 
 /* GroupsScreen.swift:196 */
-"A signal requires a valid target and your confirmation. Active requests can be interrupted; no force-kill fallback is available." = "A signal requires a valid target and your confirmation. Active requests can be interrupted; no force-kill fallback is available.";
 
 /* SettingsScreen.swift:93 */
 
@@ -47,7 +46,6 @@
 "Active pages" = "Active pages";
 
 /* GroupsScreen.swift:205 */
-"Active requests may be interrupted. Only the exact previewed identity receives one SIGTERM. No retry or force kill." = "Active requests may be interrupted. Only the exact previewed identity receives one SIGTERM. No retry or force kill.";
 
 /* SettingsScreen.swift:94 */
 
@@ -154,7 +152,6 @@
 "Compressed memory" = "Compressed memory";
 
 /* GroupsScreen.swift:215 */
-"Confirm graceful stop" = "Confirm graceful stop";
 
 /* MainWindow.swift:109 */
 "Connections made from observed metadata." = "Connections made from observed metadata.";
@@ -449,7 +446,6 @@
 "Physical memory categories" = "Physical memory categories";
 
 /* GroupsScreen.swift:118 */
-"Port" = "Port";
 
 /* AmidApp.swift:51 */
 "Ports" = "Ports";
@@ -525,10 +521,8 @@
 "Review before exporting" = "Review before exporting";
 
 /* GroupsScreen.swift:187 */
-"Review graceful stop…" = "Review graceful stop…";
 
 /* GroupsScreen.swift:204 */
-"Review this server stop" = "Review this server stop";
 
 /* SettingsScreen.swift:102 */
 
@@ -555,7 +549,6 @@
 "Search applications" = "Search applications";
 
 /* GroupsScreen.swift:17, GroupsScreen.swift:18 */
-"Search projects or ports" = "Search projects or ports";
 
 /* GroupsScreen.swift:39 */
 "Select a row to inspect grouping, measurements and process identities." = "Select a row to inspect grouping, measurements and process identities.";
@@ -660,7 +653,6 @@
 "Update checks" = "Update checks";
 
 /* GroupsScreen.swift:187 */
-"Validating…" = "Validating…";
 
 /* MainWindow.swift:33 */
 "VERIFICATION" = "VERIFICATION";
@@ -740,14 +732,10 @@
 "No line is drawn across gaps. One-minute buckets through 24 hours; hourly buckets after that. %ld retained buckets." = "No line is drawn across gaps. One-minute buckets through 24 hours; hourly buckets after that. %ld retained buckets.";
 "Recorded CPU peak: %@ · memory peak: %@ · %ld records" = "Recorded CPU peak: %@ · memory peak: %@ · %ld records";
 "Monitoring is suspended; review after resuming." = "Monitoring is suspended; review after resuming.";
-"Preview expires after two minutes; an expired or changed target is refused." = "Preview expires after two minutes; an expired or changed target is refused.";
 "Signals sent: %ld." = "Signals sent: %ld.";
 "Remaining observed identities: %ld; endpoints: %ld." = "Remaining observed identities: %ld; endpoints: %ld.";
 "Remaining process and endpoint state is unavailable." = "Remaining process and endpoint state is unavailable.";
 "Each listener stays attached to its observed identity. Stop requires a supported server build, current ownership checks and your confirmation. Other listeners remain read-only." = "Each listener stays attached to its observed identity. Stop requires a supported server build, current ownership checks and your confirmation. Other listeners remain read-only.";
-"Server validation required" = "Server validation required";
-"Review checks this exact running build, ownership, project association and endpoints. A familiar executable name alone does not enable Stop." = "Review checks this exact running build, ownership, project association and endpoints. A familiar executable name alone does not enable Stop.";
-"The project comes from the observed working directory. It does not establish the served directory or whether clients are connected. Active downloads can be interrupted." = "The project comes from the observed working directory. It does not establish the served directory or whether clients are connected. Active downloads can be interrupted.";
 "Supported use: foreground static-file serving, without daemon, chroot, user/group switching, PID-file, syslog or redirect options. Amid does not inspect launch arguments; this declaration is yours." = "Supported use: foreground static-file serving, without daemon, chroot, user/group switching, PID-file, syslog or redirect options. Amid does not inspect launch arguments; this declaration is yours.";
 "This server uses the supported development mode above, and I intend to stop it." = "This server uses the supported development mode above, and I intend to stop it.";
 "Trusted server scope or endpoint ownership is incomplete." = "Trusted server scope or endpoint ownership is incomplete.";
@@ -973,9 +961,6 @@
 "All" = "All";
 "Kind filter" = "Kind filter";
 "History range beside process breakdown" = "History range beside process breakdown";
-"Search a port, process or project" = "Search a port, process or project";
-"Addresses" = "Addresses";
-"Amid does not read launch arguments. It cannot tell a development server from a model server, notebook or editor service running under the same runtime, so this declaration is yours. A process manager may restart the server." = "Amid does not read launch arguments. It cannot tell a development server from a model server, notebook or editor service running under the same runtime, so this declaration is yours. A process manager may restart the server.";
 "Stopping…" = "Stopping…";
 "CPU avg / max, % of Mac" = "CPU avg / max, % of Mac";
 "Swap avg / max" = "Swap avg / max";
@@ -1006,12 +991,7 @@
 "Amid can't see ports inside containers, or those of processes macOS keeps private." = "Amid can't see ports inside containers, or those of processes macOS keeps private.";
 "%ld, some unread" = "%ld, some unread";
 "Highest CPU: %@ of this Mac (%@). Highest memory: %@." = "Highest CPU: %@ of this Mac (%@). Highest memory: %@.";
-"Read from macOS for %ld of %ld processes. Amid never connects to a port or looks at traffic." = "Read from macOS for %ld of %ld processes. Amid never connects to a port or looks at traffic.";
-"%@ on port %@, %@" = "%@ on port %@, %@";
 "Select a row to see its processes and history." = "Select a row to see its processes and history.";
-"Process" = "Process";
-"PID" = "PID";
-"Amid can stop only development servers it recognizes, and asks you first." = "Amid can stop only development servers it recognizes, and asks you first.";
 "Why it's in this group" = "Why it's in this group";
 "Open ports" = "Open ports";
 "Amid keeps the last 15 minutes in memory only, and forgets them when you lock the screen or quit. Choose how long to keep history in Settings." = "Amid keeps the last 15 minutes in memory only, and forgets them when you lock the screen or quit. Choose how long to keep history in Settings.";
@@ -1057,8 +1037,6 @@
 "Names, exclusions and project folders" = "Names, exclusions and project folders";
 "Rename an app or project, or exclude it from saved history, in Applications or Projects. What you exclude still shows while it runs." = "Rename an app or project, or exclude it from saved history, in Applications or Projects. What you exclude still shows while it runs.";
 "Remove name" = "Remove name";
-"Full path of a project folder" = "Full path of a project folder";
-"Add folder" = "Add folder";
 "Add a folder when Amid groups a project inside another one too broadly. Amid doesn't open the files in it." = "Add a folder when Amid groups a project inside another one too broadly. Amid doesn't open the files in it.";
 "How Amid measures" = "How Amid measures";
 "Every 5 seconds, every 2 while you look at Amid, and every 10 on battery or when your Mac is hot. It stops while your Mac sleeps, is locked or shows another user, and History shows a break." = "Every 5 seconds, every 2 while you look at Amid, and every 10 on battery or when your Mac is hot. It stops while your Mac sleeps, is locked or shows another user, and History shows a break.";
@@ -1083,22 +1061,18 @@
 "one network address" = "one network address";
 "No projects yet" = "No projects yet";
 "Nothing to show yet" = "Nothing to show yet";
-"Amid finds projects from the folder each process works in, when macOS lets it see that folder. You can add a folder in Settings." = "Amid finds projects from the folder each process works in, when macOS lets it see that folder. You can add a folder in Settings.";
 "Apps appear after the first measurement. Amid can't show processes that macOS keeps private." = "Apps appear after the first measurement. Amid can't show processes that macOS keeps private.";
 "Search projects, tools, ports or processes" = "Search projects, tools, ports or processes";
 "No agent matches this search." = "No agent matches this search.";
 "CPU, share of this Mac" = "CPU, share of this Mac";
-"Amid can't tell whether you still need this. Dismiss hides it here, and it keeps running." = "Amid can't tell whether you still need this. Dismiss hides it here, and it keeps running.";
 "%@ in %@" = "%@ in %@";
 "%@, using %@ of this Mac's CPU and %@ of memory" = "%@, using %@ of this Mac's CPU and %@ of memory";
 "at least %@" = "at least %@";
-"%ld of %ld agents" = "%ld of %ld agents";
 "quiet %@" = "quiet %@";
 "Little CPU use for %@. It may be waiting for you, finished, or waiting for an answer from its service. Amid can only see what your Mac does." = "Little CPU use for %@. It may be waiting for you, finished, or waiting for an answer from its service. Amid can only see what your Mac does.";
 "%ld of its %ld processes can't be read. Its CPU and memory may be higher, and it may have other ports open." = "%ld of its %ld processes can't be read. Its CPU and memory may be higher, and it may have other ports open.";
 "%@ left" = "%@ left";
 "Running" = "Running";
-"Left running by agents that ended" = "Left running by agents that ended";
 "Change" = "Change";
 "%@ was left running by an agent that ended %@. It uses %@." = "%@ was left running by an agent that ended %@. It uses %@.";
 "%@ was left running by an agent that has ended. It uses %@." = "%@ was left running by an agent that has ended. It uses %@.";
@@ -1144,3 +1118,86 @@
 "Start" = "Start";
 "Add 1 hour" = "Add 1 hour";
 "Keep the display on too" = "Keep the display on too";
+"%@, process %@, started %@" = "%@, process %@, started %@";
+"Add a project folder…" = "Add a project folder…";
+"Added, with nothing running in it now: %@" = "Added, with nothing running in it now: %@";
+"Agents working here" = "Agents working here";
+"Amid asks this one process to quit, once. Whatever is using it loses its connection. Amid never force-quits." = "Amid asks this one process to quit, once. Whatever is using it loses its connection. Amid never force-quits.";
+"Amid can ask it to stop" = "Amid can ask it to stop";
+"Amid can read the ports of %ld of %ld processes. It never connects to one. Open sends the address to your browser." = "Amid can read the ports of %ld of %ld processes. It never connects to one. Open sends the address to your browser.";
+"Amid can't tell a development server from a model server, notebook or editor service that runs the same way, so this is yours to say. A process manager may start it again." = "Amid can't tell a development server from a model server, notebook or editor service that runs the same way, so this is yours to say. A process manager may start it again.";
+"Amid finds projects from the folder each process works in, when macOS lets it see that folder." = "Amid finds projects from the folder each process works in, when macOS lets it see that folder.";
+"Amid sees nothing left running by an agent that ended." = "Amid sees nothing left running by an agent that ended.";
+"Amid sees nothing on that port. A program macOS keeps private, or a container, could still be using it." = "Amid sees nothing on that port. A program macOS keeps private, or a container, could still be using it.";
+"Amid shows only what it saw an agent start. It can't tell whether you still need it." = "Amid shows only what it saw an agent start. It can't tell whether you still need it.";
+"Amid stops only Node.js and Python servers." = "Amid stops only Node.js and Python servers.";
+"An agent's numbers include the servers and tools it started. The totals above count each process once." = "An agent's numbers include the servers and tools it started. The totals above count each process once.";
+"Ask me before you stop anything. First check that the process number and start time still match." = "Ask me before you stop anything. First check that the process number and start time still match.";
+"Checking this exact process…" = "Checking this exact process…";
+"Clean up…" = "Clean up…";
+"Copied" = "Copied";
+"Copies its address" = "Copies its address";
+"Copy" = "Copy";
+"Do not stop these, or anything they started. They belong to running agents:" = "Do not stop these, or anything they started. They belong to running agents:";
+"Do not stop these. I chose to keep them:" = "Do not stop these. I chose to keep them:";
+"For a folder that Amid doesn't find by itself, or that it groups too broadly. Amid doesn't open the files in it." = "For a folder that Amid doesn't find by itself, or that it groups too broadly. Amid doesn't open the files in it.";
+"Found by" = "Found by";
+"Hide" = "Hide";
+"It first checks this exact process, its project and its ports, and then asks you." = "It first checks this exact process, its project and its ports, and then asks you.";
+"Its ports can't be read." = "Its ports can't be read.";
+"Its project files" = "Its project files";
+"Keep" = "Keep";
+"Left running" = "Left running";
+"Left running %ld" = "Left running %ld";
+"List for your AI" = "List for your AI";
+"List for your AI…" = "List for your AI…";
+"More for this project" = "More for this project";
+"Name" = "Name";
+"No agents" = "No agents";
+"No open port." = "No open port.";
+"No project matches this search." = "No project matches this search.";
+"Not tied to an agent. Shut these down with their own tools, never by killing processes:" = "Not tied to an agent. Shut these down with their own tools, never by killing processes:";
+"Nothing left running" = "Nothing left running";
+"Nothing left running matches this search." = "Nothing left running matches this search.";
+"Only the name in Amid changes. Leave it empty to use the folder's own name." = "Only the name in Amid changes. Leave it empty to use the folder's own name.";
+"Only this Mac" = "Only this Mac";
+"Open" = "Open";
+"Opens %@ in your browser" = "Opens %@ in your browser";
+"Other devices may be able to reach %ld of them." = "Other devices may be able to reach %ld of them.";
+"Other devices may reach it" = "Other devices may reach it";
+"Paste it into Claude, Codex or any other agent. It includes project names. Nothing is sent until you paste it." = "Paste it into Claude, Codex or any other agent. It includes project names. Nothing is sent until you paste it.";
+"Process %@, user %@, started %@" = "Process %@, user %@, started %@";
+"Processes on this Mac, listed by Amid at %@." = "Processes on this Mac, listed by Amid at %@.";
+"Reachable by others" = "Reachable by others";
+"Remove the added folder" = "Remove the added folder";
+"Rename this project" = "Rename this project";
+"Rename…" = "Rename…";
+"Running %@" = "Running %@";
+"Running %@, quiet %@" = "Running %@, quiet %@";
+"Running %ld" = "Running %ld";
+"Save" = "Save";
+"Search a port, project, agent or process" = "Search a port, project, agent or process";
+"Search projects, agents or ports" = "Search projects, agents or ports";
+"Servers" = "Servers";
+"Servers and tools that agents started, and that still run 10 minutes after the agent ended, show up here." = "Servers and tools that agents started, and that still run 10 minutes after the agent ended, show up here.";
+"Show" = "Show";
+"Show again" = "Show again";
+"Show agent" = "Show agent";
+"Show in Finder" = "Show in Finder";
+"Something was left running here" = "Something was left running here";
+"Started by %@" = "Started by %@";
+"Started by: %@" = "Started by: %@";
+"Still running, hidden here: %@." = "Still running, hidden here: %@.";
+"Stop %@" = "Stop %@";
+"Stop %@ in %@?" = "Stop %@ in %@?";
+"Stop %@?" = "Stop %@?";
+"Stop…" = "Stop…";
+"Text you can paste into any agent, so it knows what was left behind and what must stay" = "Text you can paste into any agent, so it knows what was left behind and what must stay";
+"The agent's own port, in %@" = "The agent's own port, in %@";
+"The agent that started these has ended:" = "The agent that started these has ended:";
+"The folder you added" = "The folder you added";
+"This check is good for two minutes." = "This check is good for two minutes.";
+"macOS, apps and the agents themselves" = "macOS, apps and the agents themselves";
+"process %@" = "process %@";
+"started %@" = "started %@";
+"started by %@" = "started by %@";

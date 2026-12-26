@@ -49,7 +49,7 @@ struct SettingsScreen: View {
     @Bindable var model: AppModel
     @State private var clearConfirm = false
     @State private var showDiagnostics = false
-    @State private var boundary = ""
+    @State private var addsFolder = false
     @State private var pendingDeletion: PendingHistoryDeletion?
     private func ask(_ change: @escaping (inout HistorySettings) -> Void) { Task { pendingDeletion = await model.changeOrAsk(change) } }
     private func save() { Task { await model.saveSettings() } }
@@ -128,13 +128,7 @@ struct SettingsScreen: View {
                 ForEach(model.settings.excludedProjects.sorted(), id: \.self) { id in
                     HStack { Text(model.alias(id, fallback: URL(fileURLWithPath: id).lastPathComponent)).lineLimit(1); Spacer(); Button("Include project") { ask(AppModel.exclusion(id, projects: true, excluded: false)) } }
                 }
-                HStack {
-                    TextField("Full path of a project folder", text: $boundary).textFieldStyle(.roundedBorder)
-                    Button("Add folder") {
-                        let url = URL(fileURLWithPath: boundary).standardizedFileURL
-                        if boundary.hasPrefix("/") && !model.settings.projectBoundaries.contains(url.path) { model.settings.projectBoundaries.append(url.path); boundary = ""; save() }
-                    }.disabled(!boundary.hasPrefix("/") || boundary == "/")
-                }
+                Button("Add a project folder…") { addsFolder = true }.fileImporter(isPresented: $addsFolder, allowedContentTypes: [.folder]) { model.addProjectFolder($0) }
                 ForEach(model.settings.projectBoundaries, id: \.self) { path in
                     HStack { Text(path).font(.caption.monospaced()); Spacer(); Button("Remove") { model.settings.projectBoundaries.removeAll { $0 == path }; save() } }
                 }

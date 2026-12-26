@@ -35,7 +35,7 @@ struct MainWindow: View {
                         HeaderSubtitle(model: model)
                     }
                     Spacer()
-                    if [.overview, .agents].contains(model.destination) { KeepAwakeMenu(model: model) }
+                    if [.overview, .agents].contains(model.destination) || model.keepAwake.session != nil { KeepAwakeMenu(model: model) }
                     if model.isVerification { Text("VERIFICATION").font(.caption2.weight(.semibold)).padding(7).background(.quaternary, in: Capsule()) }
                     Button { model.togglePause() } label: { Image(systemName: model.paused ? "play" : "pause") }
                         .disabled(model.settingsLocked)
@@ -60,8 +60,8 @@ struct MainWindow: View {
                         else { OverviewScreen(model: model) }
                     // These stay mounted so search, sort and selection survive hiding; they skip row work while hidden.
                     case .agents: AgentsScreen(model: model)
-                    case .applications: GroupsScreen(model: model, projects: false)
-                    case .projects: GroupsScreen(model: model, projects: true)
+                    case .applications: ApplicationsScreen(model: model)
+                    case .projects: ProjectsScreen(model: model)
                     case .ports: PortsScreen(model: model)
                     case .history: HistoryScreen(model: model)
                     case .alerts: AlertsScreen(model: model)
@@ -81,6 +81,7 @@ struct MainWindow: View {
         }
         .sheet(isPresented: $model.showOnboarding) { OnboardingScreen(model: model).interactiveDismissDisabled() }
         .sheet(item: $model.selectedProcess) { ProcessDetail(model: model, process: $0) }
+        .sheet(item: $model.stopTarget) { StopReviewSheet(model: model, process: $0) }
         .background(WindowVisibilityReader { model.fullWindowVisible = $0 }.frame(width: 0, height: 0))
         .task(id: model.destination) { await model.refreshHistoryPresentation() }
         .task(id: model.selectedGroupID) { await model.refreshHistoryPresentation() }
@@ -92,10 +93,19 @@ struct MainWindow: View {
 private struct HeaderSubtitle: View {
     let model: AppModel
     var body: some View {
-        let rows = model.destination == .agents && model.fullWindowVisible ? model.agentRows : []
-        let usage = rows.isEmpty ? nil : agentsUsage(rows, cores: model.snapshot.system.logicalCPUCount)
-        Text(verbatim: usage.map { localizedFormat("%@, using %@", agentsCount(rows.count, live: model.readingsAreLive), $0) } ?? model.destination.subtitle)
-            .font(.callout).foregroundStyle(.secondary)
+        Text(verbatim: (model.fullWindowVisible ? now : nil) ?? model.destination.subtitle).font(.callout).foregroundStyle(.secondary)
+    }
+    /// What the screen in front adds up to, once there is something to count.
+    private var now: String? {
+        switch model.destination {
+        case .agents:
+            let rows = model.agentRows
+            guard !rows.isEmpty, let usage = agentsUsage(rows, cores: model.snapshot.system.logicalCPUCount) else { return nil }
+            return localizedFormat("%@, using %@", agentsCount(rows.count, live: model.readingsAreLive), usage)
+        case .projects: return model.projects.isEmpty ? nil : model.projectsSummary
+        case .ports: return model.snapshot.processes.allSatisfy(\.endpoints.isEmpty) ? nil : model.portsSummary
+        default: return nil
+        }
     }
 }
 
