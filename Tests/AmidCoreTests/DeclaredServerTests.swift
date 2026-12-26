@@ -52,6 +52,21 @@ final class DeclaredServerTests: XCTestCase {
         assertReadOnly(server(), others: [server(pid: 404, address: "0.0.0.0")], containing: "also owns this port")
     }
 
+    func testAServerAnEndedAgentLeftIsOfferedAndEveryOtherRuleStillHolds() {
+        func left(_ process: ProcessSample, others: [ProcessSample] = []) -> DeclaredServerEligibility.Outcome {
+            DeclaredServerEligibility.evaluate(process: process, snapshot: snapshot([process] + others), leftByAgent: true)
+        }
+        XCTAssertEqual(left(server(parent: 1)), .eligible(exposedToNetwork: false))
+        var foreign = server(parent: 1); foreign.identity.uid = getuid() + 1
+        var noProject = server(parent: 1); noProject.projectPath = nil
+        var silent = server(parent: 1); silent.endpoints = []
+        for refused in [foreign, noProject, silent, server(parent: 1, executable: "/opt/homebrew/bin/postgres"), server(parent: 1, executable: "/Applications/Editor.app/Contents/Resources/node"),
+                        server(parent: 1, address: "192.168.1.5")] {
+            guard case .readOnly = left(refused) else { return XCTFail(refused.executable) }
+        }
+        guard case .readOnly = left(server(parent: 1), others: [server(pid: 404)]) else { return XCTFail("A shared port") }
+    }
+
     func testFrameworkPythonInterpreterIsNotTreatedAsAnApplication() {
         for path in ["/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python",
                      "/opt/homebrew/Cellar/python@3.13/3.13.1/Frameworks/Python.framework/Versions/3.13/Resources/Python.app/Contents/MacOS/Python"] {

@@ -64,7 +64,7 @@ This is a **weaker, user-directed policy** than the pinned adapters above. The c
 - current user ID;
 - an executable whose basename Amid labels Node.js or Python;
 - an executable outside any `.app` bundle, except a standard framework Python interpreter (`…/Python.framework` or `Python3.framework/Versions/<v>/Resources/Python.app/Contents/MacOS/Python`). Xcode, Homebrew, python.org and Command Line Tools Python run this way. `Python.app` must be the only application component, except that Xcode's `Contents/Developer/Library/Frameworks` may enclose it;
-- a parent PID above 1;
+- a parent PID above 1. One exception (owner decision 2026-12-26): macOS adopts a process when its parent ends, so what an agent left behind usually has parent PID 1. `AgentTracker` offers it when Amid saw the agent start that exact process (boot, PID, user and start time) and the agent has ended. A launchd service never qualifies, because launchd starts it and no agent is ever its parent. The preview stores this, and confirmation applies it again to a fresh sample;
 - a working directory inside the detected project;
 - complete listening endpoints, all loopback or wildcard, with no other observed owner of those ports.
 

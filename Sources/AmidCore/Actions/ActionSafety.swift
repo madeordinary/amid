@@ -42,9 +42,9 @@ public struct StopResult: Sendable {
 public enum ActionSafety {
     public static let previewValidity: TimeInterval = 120
     public static var identityBlocker: String { localized("Stop unavailable: no enrolled trusted development-server adapter. PID checks alone cannot prevent reuse; generic runtime metadata cannot establish server intent.") }
-    public static func preview(process: ProcessSample, snapshot: Snapshot) -> StopPreview {
+    public static func preview(process: ProcessSample, snapshot: Snapshot, leftByAgent: Bool = false) -> StopPreview {
         let reason: String
-        switch DeclaredServerEligibility.evaluate(process: process, snapshot: snapshot) {
+        switch DeclaredServerEligibility.evaluate(process: process, snapshot: snapshot, leftByAgent: leftByAgent) {
         case .readOnly(let readOnly): reason = readOnly
         case .eligible: reason = localized("Review required: Amid checks this exact process and asks you to declare it as your development server before any signal.")
         }

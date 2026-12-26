@@ -8,7 +8,9 @@ public enum DeclaredServerEligibility {
         case readOnly(String)
     }
 
-    public static func evaluate(process: ProcessSample, snapshot: Snapshot, uid: uid_t = getuid()) -> Outcome {
+    /// `leftByAgent`: Amid itself saw an agent that has ended start this exact process. macOS adopts such a process, but never
+    /// launched it as a service, so nothing there restarts it.
+    public static func evaluate(process: ProcessSample, snapshot: Snapshot, leftByAgent: Bool = false, uid: uid_t = getuid()) -> Outcome {
         guard process.identity.uid == uid else { return .readOnly(localized("Read-only: this process belongs to another user.")) }
         guard ["Node.js", "Python"].contains(Sampler.runtime(process.executable) ?? "") else {
             return .readOnly(localized("Read-only: this runtime has no development-server stop."))
@@ -16,7 +18,7 @@ public enum DeclaredServerEligibility {
         guard !insideApplicationBundle(process.executable) || isFrameworkPythonInterpreter(process.executable) else {
             return .readOnly(localized("Read-only: this process belongs to an application bundle."))
         }
-        guard process.parentPID > 1 else {
+        guard process.parentPID > 1 || leftByAgent else {
             return .readOnly(localized("Read-only: launchd manages or adopted this process, so a supervisor may restart it."))
         }
         guard let project = process.projectPath.map(canonical), let directory = process.workingDirectory.map(canonical),

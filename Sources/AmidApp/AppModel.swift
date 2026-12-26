@@ -32,6 +32,15 @@ final class AppModel {
                 && (seen.processes.contains(process.identity) || snapshot.timestamp.timeIntervalSince(process.identity.startDate) < AgentTracker.grace)
         }
     }
+    /// What an ended agent left running that this exact process is part of, hidden or not.
+    func leftover(holding process: ProcessSample) -> AgentLeftover? { agents.leftovers.first { $0.processes.contains { $0.identity == process.identity } } }
+    func session(holding process: ProcessSample) -> AgentSession? { agents.sessions.first { $0.processes.contains { $0.identity == process.identity } } }
+    /// Whether a review is worth offering. The controller validates the exact process, path and running code.
+    func canReviewStop(_ process: ProcessSample) -> Bool {
+        if URL(fileURLWithPath: process.executable).lastPathComponent == "AmidFixture" || SupportedServerBuilds.canReview(executablePath: process.executable) { return true }
+        if case .eligible = DeclaredServerEligibility.evaluate(process: process, snapshot: snapshot, leftByAgent: leftover(holding: process) != nil) { return true }
+        return false
+    }
     private func forgetAgents() { agentTracker.reset(); dismissedLeftovers = [:]; selectedAgentID = nil }
     /// With history Off nothing may outlive a lock. Notifications name apps, so they go too; one still on its way is dropped when it arrives.
     func forgetWithoutHistory() {
@@ -901,7 +910,8 @@ final class AppModel {
         guard activeGeneration == generation, !paused, !sleeping, !locked, !clearingHistory else {
             return .unavailable(process: process, reason: localized("Monitoring is suspended; review after resuming."))
         }
-        return await actions.preview(process: snapshot.processes.first { $0.identity == process.identity } ?? process, snapshot: snapshot, projectBoundaries: settings.projectBoundaries)
+        return await actions.preview(process: snapshot.processes.first { $0.identity == process.identity } ?? process, snapshot: snapshot, projectBoundaries: settings.projectBoundaries,
+                                     leftByAgent: leftover(holding: process) != nil)
     }
     func confirmStop(_ preview: StopPreview, confirmed: Bool, developmentConfirmed: Bool = false) async -> StopResult {
         await finishStop(preview, confirmed: confirmed) {

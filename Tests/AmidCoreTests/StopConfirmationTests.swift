@@ -102,6 +102,21 @@ final class StopConfirmationTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    func testAServerAnEndedAgentLeftCanBeStoppedOnlyWhenAmidSawTheAgentStartIt() async {
+        for leftByAgent in [true, false] {
+            let mac = FakeMac(); mac.path = node; mac.snapshot = Snapshot(timestamp: Date(), processes: [process(parent: 1)], availability: .available)
+            mac.afterSignal = { $0.state = .gone; $0.snapshot.processes = [] }
+            let controller = ActionController(system: mac.system)
+            let preview = await controller.preview(process: mac.snapshot.processes[0], snapshot: mac.snapshot, projectBoundaries: roots, leftByAgent: leftByAgent)
+            XCTAssertEqual(preview.canStop, leftByAgent, preview.disabledReason)
+            let result = await controller.confirm(preview: preview, confirmed: true, developmentConfirmed: true)
+            XCTAssertEqual(mac.signals, leftByAgent ? [SIGTERM] : []); XCTAssertEqual(result.signalsSent, leftByAgent ? 1 : 0)
+        }
+        // Reviewed under its shell and adopted by macOS before the answer: what was reviewed is no longer what is there.
+        let (mac, controller, preview) = await ready(); mac.edit { $0.parentPID = 1 }
+        _ = await controller.confirm(preview: preview, confirmed: true, developmentConfirmed: true); XCTAssertEqual(mac.signals, [])
+    }
+
     func testAnswersResetsAndForgeriesRefuseWithoutASignal() async {
         for (confirmed, declared) in [(false, true), (true, false), (false, false)] {
             let (mac, controller, preview) = await ready()

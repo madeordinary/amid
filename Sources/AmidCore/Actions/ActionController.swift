@@ -70,6 +70,7 @@ public actor ActionController {
         let projectBoundaries: [String]
         var token: audit_token_t
         let codeDirectoryHash: String
+        let leftByAgent: Bool
         /// Two minutes on a clock nobody can set.
         let expires: ContinuousClock.Instant
     }
@@ -110,9 +111,9 @@ public actor ActionController {
                    message: localized(signalsSent == 0 ? "Observation reset; review a new preview. No signal sent." : "SIGTERM was sent once; observation ended after reset. No retry."), signalsSent: signalsSent)
     }
     /// `projectBoundaries` are the project roots `snapshot` was sampled with; without them the fresh sample could name another project.
-    public func preview(process: ProcessSample, snapshot: Snapshot, projectBoundaries: [String] = []) async -> StopPreview {
+    public func preview(process: ProcessSample, snapshot: Snapshot, projectBoundaries: [String] = [], leftByAgent: Bool = false) async -> StopPreview {
         let generation = observationGeneration
-        let readOnly = ActionSafety.preview(process: process, snapshot: snapshot)
+        let readOnly = ActionSafety.preview(process: process, snapshot: snapshot, leftByAgent: leftByAgent)
         func disabled(_ reason: String) -> StopPreview {
             StopPreview(process: process, descendants: readOnly.descendants, createdAt: snapshot.timestamp,
                         disabledReason: reason, canStop: false, operationID: nil)
@@ -125,7 +126,7 @@ public actor ActionController {
         let adapter: TrustedServerAdapter
         if let pinned = candidates.first(where: { matches(process, adapter: $0) }) {
             adapter = pinned
-        } else if case .eligible = DeclaredServerEligibility.evaluate(process: process, snapshot: snapshot), let project = process.projectPath {
+        } else if case .eligible = DeclaredServerEligibility.evaluate(process: process, snapshot: snapshot, leftByAgent: leftByAgent), let project = process.projectPath {
             adapter = TrustedServerAdapter(declaredExecutable: process.executable, projectRoot: project)
         } else { return readOnly }
         let declared = adapter.kind == .declaredDevelopmentServer
@@ -142,7 +143,7 @@ public actor ActionController {
         guard isCurrentObservation(generation) else { return disabled(localized("Observation reset; review a new preview. No signal sent.")) }
         let validation = ActionSafety.validate(preview: readOnly, current: current)
         guard validation == .unchanged else { return disabled(Self.explanation(validation)) }
-        if declared, !Self.stillEligible(process.identity, executable: adapter.executable, in: current) {
+        if declared, !Self.stillEligible(process.identity, executable: adapter.executable, leftByAgent: leftByAgent, in: current) {
             return disabled(localized("The process no longer meets the development-server rules."))
         }
         guard system.tokenPath(token) == process.executable else { return disabled(localized("Token-bound executable path validation failed.")) }
@@ -164,7 +165,7 @@ public actor ActionController {
             enabled.ancestors = Self.ancestors(of: process, in: current)
         }
         pending = pending.filter { current.timestamp.timeIntervalSince($0.value.preview.createdAt) <= ActionSafety.previewValidity }
-        pending[id] = Authorization(preview: enabled, adapter: adapter, projectBoundaries: projectBoundaries, token: token, codeDirectoryHash: codeDirectoryHash,
+        pending[id] = Authorization(preview: enabled, adapter: adapter, projectBoundaries: projectBoundaries, token: token, codeDirectoryHash: codeDirectoryHash, leftByAgent: leftByAgent,
                                     expires: system.steadyNow().advanced(by: .seconds(ActionSafety.previewValidity)))
         return enabled
     }
@@ -190,7 +191,7 @@ public actor ActionController {
             return Self.refusal(preview: preview, current: current, validation: validation)
         }
         if declared {
-            guard Self.stillEligible(target, executable: authorization.adapter.executable, in: current) else {
+            guard Self.stillEligible(target, executable: authorization.adapter.executable, leftByAgent: authorization.leftByAgent, in: current) else {
                 return Self.refusal(preview: preview, current: current, validation: .metadataChanged,
                                     reason: "The process no longer meets the development-server rules; no signal sent.")
             }
@@ -307,10 +308,10 @@ public actor ActionController {
         let missing = previewed.count - observed.count
         return (observed, missing > 0 && (snapshot.availability != .available || snapshot.inaccessibleCount > 0))
     }
-    nonisolated static func stillEligible(_ target: ProcessIdentity, executable: String, in snapshot: Snapshot) -> Bool {
+    nonisolated static func stillEligible(_ target: ProcessIdentity, executable: String, leftByAgent: Bool = false, in snapshot: Snapshot) -> Bool {
         guard let process = snapshot.processes.first(where: { $0.identity == target }),
               URL(fileURLWithPath: process.executable).resolvingSymlinksInPath().path == executable,
-              case .eligible = DeclaredServerEligibility.evaluate(process: process, snapshot: snapshot) else { return false }
+              case .eligible = DeclaredServerEligibility.evaluate(process: process, snapshot: snapshot, leftByAgent: leftByAgent) else { return false }
         return true
     }
     /// Executable basenames of observed ancestors, outermost first. Display context only.

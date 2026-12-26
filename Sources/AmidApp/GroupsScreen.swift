@@ -295,17 +295,10 @@ struct ProcessDetail: View {
     @State private var actionBusy = false
     @State private var developmentConfirmed = false
     private var live: ProcessSample? { model.snapshot.processes.first { $0.identity == process.identity } }
-    // A discovery hint only. The controller validates the exact process, path and running code.
-    private var canReviewServer: Bool {
-        let current = live ?? process
-        let path = current.executable
-        if URL(fileURLWithPath: path).lastPathComponent == "AmidFixture" || SupportedServerBuilds.canReview(executablePath: path) { return true }
-        if case .eligible = DeclaredServerEligibility.evaluate(process: current, snapshot: model.snapshot) { return true }
-        return false
-    }
+    private var canReviewServer: Bool { model.canReviewStop(live ?? process) }
     var body: some View {
         let process = live ?? self.process
-        let preview = ActionSafety.preview(process: process, snapshot: model.snapshot)
+        let preview = ActionSafety.preview(process: process, snapshot: model.snapshot, leftByAgent: model.leftover(holding: process) != nil)
         VStack(alignment: .leading, spacing: 20) {
             HStack {
                 Image(systemName: "terminal").font(.title).foregroundStyle(.teal)
