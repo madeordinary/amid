@@ -9,11 +9,11 @@ final class KeepAwakeTests: XCTestCase, @unchecked Sendable {
     private let desktop = PowerReading(onBattery: nil, batteryPercent: nil, heat: .nominal, hasBattery: false)
     private func after(_ seconds: Double) -> Date { base.addingTimeInterval(seconds) }
 
-    func testASessionAlwaysEndsAndNeverRunsPastADay() {
+    func testATimedSessionEndsAndNeverRunsPastADay() {
         var policy = KeepAwakePolicy()
         XCTAssertNil(policy.evaluate(night, reading: desktop, now: after(8 * 3600 - 1), elapsed: 8 * 3600 - 1))
         XCTAssertEqual(policy.evaluate(night, reading: desktop, now: after(8 * 3600), elapsed: 8 * 3600), .timeReached)
-        XCTAssertEqual(KeepAwakeSession(startedAt: base, endsAt: .distantFuture).endsAt, after(24 * 3600))
+        XCTAssertEqual(KeepAwakeSession(startedAt: base, endsAt: .distantFuture).endsAt, after(25 * 3600))
         let backwards = KeepAwakeSession(startedAt: base, endsAt: after(-60))
         XCTAssertEqual(policy.evaluate(backwards, reading: desktop, now: base, elapsed: 0), .timeReached)
     }
@@ -56,6 +56,9 @@ final class KeepAwakeTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(KeepAwakeSession.until(hour: 7, after: try date(1, 10, 7), calendar: calendar), try date(1, 11, 7))
         let spring = try XCTUnwrap(KeepAwakeSession.until(hour: 7, after: try date(3, 13, 23), calendar: calendar))
         XCTAssertEqual(spring, try date(3, 14, 7)); XCTAssertEqual(spring.timeIntervalSince(try date(3, 13, 23)), 7 * 3600, "The night the clocks go forward is an hour shorter")
+        let autumn = try date(11, 6, 7), next = try XCTUnwrap(KeepAwakeSession.until(hour: 7, after: autumn, calendar: calendar)); XCTAssertEqual(next, try date(11, 7, 7))
+        XCTAssertEqual(KeepAwakeSession(startedAt: autumn, endsAt: next).endsAt, next, "Until 7 AM is 25 hours away on the morning before the clocks go back")
+        XCTAssertEqual(KeepAwakeSession.until(hour: 22, minute: 45, after: try date(1, 10, 22, 45), calendar: calendar), try date(1, 11, 22, 45))
     }
     /// Real, but harmless: an idle-sleep hold of this test process, gone when it is released.
     @MainActor func testTheRealHoldIsTakenExtendedAndReleased() throws {
@@ -65,20 +68,26 @@ final class KeepAwakeTests: XCTestCase, @unchecked Sendable {
             return (owners[NSNumber(value: getpid())] ?? []).filter { $0[kIOPMAssertionNameKey] as? String == "Amid keep awake" }
         }
         let hold = IOKitPowerAssertion()
-        guard hold.hold(for: 30) == .held else { throw XCTSkip("macOS refused a power assertion here") }
+        guard hold.hold(for: 30, display: false) == .held else { throw XCTSkip("macOS refused a power assertion here") }
         XCTAssertEqual(held().count, 1); XCTAssertEqual(held().first?[kIOPMAssertionTypeKey] as? String, kIOPMAssertPreventUserIdleSystemSleep)
-        XCTAssertEqual(hold.hold(for: 60), .held); XCTAssertEqual(held().count, 1, "Extending never leaves a second hold behind")
+        XCTAssertEqual(hold.hold(for: 60, display: false), .held); XCTAssertEqual(held().count, 1, "Extending never leaves a second hold behind")
         hold.release(); XCTAssertTrue(held().isEmpty)
         // An expired hold is taken again, and says so.
-        XCTAssertEqual(hold.hold(for: 0.2), .held, "The last moment of a session is not a refusal")
+        XCTAssertEqual(hold.hold(for: 0.2, display: false), .held, "The last moment of a session is not a refusal")
         for _ in 0..<50 where !held().isEmpty { Thread.sleep(forTimeInterval: 0.1) }
-        XCTAssertTrue(held().isEmpty); XCTAssertEqual(hold.hold(for: 30), .retaken); XCTAssertEqual(held().count, 1)
-        hold.release(); hold.release(); XCTAssertTrue(held().isEmpty)
+        XCTAssertTrue(held().isEmpty); XCTAssertEqual(hold.hold(for: 30, display: false), .retaken); XCTAssertEqual(held().count, 1)
+        // The display is a second hold, dropped without touching the first.
+        XCTAssertEqual(hold.hold(for: 30, display: true), .held)
+        XCTAssertEqual(Set(held().compactMap { $0[kIOPMAssertionTypeKey] as? String }), [kIOPMAssertPreventUserIdleSystemSleep, kIOPMAssertPreventUserIdleDisplaySleep])
+        XCTAssertEqual(hold.hold(for: 30, display: true), .held); XCTAssertEqual(held().count, 2)
+        XCTAssertEqual(hold.hold(for: 30, display: false), .held); XCTAssertEqual(held().compactMap { $0[kIOPMAssertionTypeKey] as? String }, [kIOPMAssertPreventUserIdleSystemSleep])
+        XCTAssertEqual(hold.hold(for: 30, display: true), .held); hold.release(); hold.release(); XCTAssertTrue(held().isEmpty)
     }
     func testTheBatteryFloorIsSavedAndStaysInRange() throws {
-        var settings = HistorySettings(); XCTAssertEqual(settings.keepAwakeBatteryFloor, 20); settings.keepAwakeBatteryFloor = 40
+        var settings = HistorySettings(); XCTAssertEqual(settings.keepAwakeBatteryFloor, 20); settings.keepAwakeBatteryFloor = 40; XCTAssertFalse(settings.keepAwakeDisplay); settings.keepAwakeDisplay = true
         XCTAssertEqual(try JSONDecoder().decode(HistorySettings.self, from: JSONEncoder().encode(settings)).keepAwakeBatteryFloor, 40)
-        XCTAssertEqual(try JSONDecoder().decode(HistorySettings.self, from: Data("{}".utf8)).keepAwakeBatteryFloor, 20, "Settings saved by an earlier build")
+        XCTAssertTrue(try JSONDecoder().decode(HistorySettings.self, from: JSONEncoder().encode(settings)).keepAwakeDisplay)
+        let earlier = try JSONDecoder().decode(HistorySettings.self, from: Data("{}".utf8)); XCTAssertEqual(earlier.keepAwakeBatteryFloor, 20, "Settings saved by an earlier build"); XCTAssertFalse(earlier.keepAwakeDisplay)
         var policy = KeepAwakePolicy(); policy.batteryFloor = 3; XCTAssertEqual(policy.batteryFloor, 10); policy.batteryFloor = 99; XCTAssertEqual(policy.batteryFloor, 50)
     }
     func testAChangedClockNeitherStretchesNorStallsALimit() {

@@ -94,7 +94,23 @@ final class AppModel {
     }
     func startKeepAwake(_ choice: KeepAwakeChoice) {
         guard !settingsLocked, !quitting else { return }
-        keepAwake.start(choice, batteryFloor: settings.keepAwakeBatteryFloor)
+        keepAwake.start(choice, batteryFloor: settings.keepAwakeBatteryFloor, display: settings.keepAwakeDisplay)
+    }
+    /// Until the next time the clock reads the hour and minute of `time`.
+    func startKeepAwake(untilTimeOf time: Date) {
+        let parts = Calendar.current.dateComponents([.hour, .minute], from: time)
+        guard let hour = parts.hour, let minute = parts.minute, let end = KeepAwakeSession.until(hour: hour, minute: minute, after: Date()) else { return }
+        startKeepAwake(until: end)
+    }
+    func extendKeepAwake() { if let end = keepAwake.endsAt { startKeepAwake(until: end.addingTimeInterval(3600)) } }
+    private func startKeepAwake(until end: Date) {
+        guard !settingsLocked, !quitting else { return }
+        keepAwake.start(until: end, batteryFloor: settings.keepAwakeBatteryFloor, display: settings.keepAwakeDisplay)
+    }
+    func setKeepAwakeDisplay(_ on: Bool) {
+        guard !settingsLocked else { return }
+        settings.keepAwakeDisplay = on; keepAwake.setDisplay(on)
+        Task { await saveSettings() }
     }
     func setKeepAwakeBatteryFloor(_ floor: Int) {
         guard !settingsLocked else { return }
@@ -355,7 +371,7 @@ final class AppModel {
     }
     /// Spoken menu bar value: the shown numbers plus the pressure level, so VoiceOver never depends on the icon.
     var menuAccessibilityValue: String {
-        let awake = keepAwake.endsAt.map { ". " + awakeUntilText($0) } ?? ""
+        let awake = keepAwake.session == nil ? "" : ". " + awakeText(keepAwake)
         guard !paused else { return localized("Monitoring paused") + awake }
         let pressure = localizedFormat("Memory pressure %@", menuPressureText)
         let title = menuTitle

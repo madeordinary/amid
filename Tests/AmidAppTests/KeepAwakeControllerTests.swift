@@ -4,8 +4,8 @@ import XCTest
 
 @MainActor
 private final class FakeHold: PowerAssertionHolding {
-    var next: PowerHoldResult = .held, lengths: [TimeInterval] = [], releases = 0
-    func hold(for seconds: TimeInterval) -> PowerHoldResult { lengths.append(seconds); return next }
+    var next: PowerHoldResult = .held, lengths: [TimeInterval] = [], displays: [Bool] = [], releases = 0
+    func hold(for seconds: TimeInterval, display: Bool) -> PowerHoldResult { lengths.append(seconds); displays.append(display); return next }
     func release() { releases += 1 }
 }
 
@@ -60,6 +60,35 @@ final class KeepAwakeControllerTests: XCTestCase {
         now = base.addingTimeInterval(599); awake.check(); XCTAssertNotNil(awake.session)
         now = base.addingTimeInterval(600); awake.check(); XCTAssertEqual(awake.lastEnd, .heat)
         awake.start(until: base.addingTimeInterval(7200), batteryFloor: 20); XCTAssertNotNil(awake.session, "A later session starts counting again")
+    }
+    func testIndefinitelyRunsForDaysAndEverySafetyRuleStillEndsIt() {
+        let day: TimeInterval = 86_400
+        func running() -> (KeepAwakeController, FakeHold) {
+            power = .init(onBattery: false, batteryPercent: 80, heat: .nominal, hasBattery: true); clockChange = 0
+            let hold = FakeHold(), awake = controller(hold); awake.start(.indefinitely, batteryFloor: 20)
+            now = base.addingTimeInterval(9 * day); clockChange = 30 * day; awake.check()
+            XCTAssertNotNil(awake.session); XCTAssertNil(awake.endsAt); XCTAssertEqual(awake.choice, .indefinitely); XCTAssertEqual(hold.lengths, [600, 600], "Still held in short steps")
+            return (awake, hold)
+        }
+        var (awake, hold) = running(); power.onBattery = true; power.batteryPercent = 20; awake.check(); XCTAssertEqual(awake.lastEnd, .lowBattery(percent: 20)); XCTAssertEqual(hold.releases, 1)
+        (awake, hold) = running(); power.heat = .critical; awake.check(); XCTAssertEqual(awake.lastEnd, .heat); XCTAssertEqual(hold.releases, 1)
+        (awake, hold) = running(); power = .init(onBattery: nil, batteryPercent: nil, heat: nil, hasBattery: true); awake.check(); now += 300; awake.check(); XCTAssertEqual(awake.lastEnd, .noPowerReading)
+        (awake, hold) = running(); awake.macWillSleep(); XCTAssertEqual(awake.lastEnd, .slept)
+        (awake, hold) = running(); awake.stop(); XCTAssertEqual(awake.lastEnd, .stopped); XCTAssertEqual(hold.releases, 1)
+    }
+    func testTheDisplayIsHeldOnlyWhenAskedAndCanChangeDuringASession() {
+        let hold = FakeHold(), awake = controller(hold); awake.start(.twoHours, batteryFloor: 20); awake.setDisplay(true); awake.setDisplay(false); XCTAssertEqual(hold.displays, [false, true, false])
+        awake.stop(); awake.setDisplay(true); XCTAssertEqual(hold.displays.count, 3, "Changing it never starts a session")
+        awake.start(until: base.addingTimeInterval(60), batteryFloor: 20, display: true); XCTAssertEqual(hold.displays.last, true)
+    }
+    func testAnHourIsAddedToTheEndTimeAndTheDisplayChoiceIsKept() {
+        let hold = FakeHold(), awake = KeepAwakeController(holder: hold, reading: { self.power }), model = AppModel(arguments: ["Amid"], keepAwake: awake)
+        model.setKeepAwakeDisplay(true); XCTAssertTrue(hold.displays.isEmpty)
+        model.startKeepAwake(.halfHour); let end = awake.endsAt!
+        model.extendKeepAwake(); XCTAssertEqual(awake.endsAt, end.addingTimeInterval(3600)); XCTAssertNil(awake.choice); XCTAssertEqual(hold.displays, [true, true])
+        model.startKeepAwake(.indefinitely); model.extendKeepAwake(); XCTAssertNotNil(awake.session); XCTAssertNil(awake.endsAt, "Nothing to add to")
+        model.startKeepAwake(untilTimeOf: Date().addingTimeInterval(-3600)); let left = awake.endsAt!.timeIntervalSinceNow
+        XCTAssertGreaterThan(left, 21 * 3600, "A time that has passed today means tomorrow"); XCTAssertLessThanOrEqual(left, 24 * 3600); awake.stop()
     }
     func testItEndsBeforeMacOSIsToldAmidIsReadyToSleep() {
         let hold = FakeHold(), awake = controller(hold), model = AppModel(arguments: ["Amid"], keepAwake: awake)

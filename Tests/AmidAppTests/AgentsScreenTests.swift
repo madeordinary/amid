@@ -18,7 +18,7 @@ final class AgentsScreenTests: XCTestCase {
         AgentLeftover(sessionID: "s", tool: .claudeCode, projectPath: "/work/shop", lastSeen: base.addingTimeInterval(seen), endedBy: base.addingTimeInterval(ended), processes: processes)
     }
     private func activity(_ leftovers: [AgentLeftover]) -> AgentActivity { var activity = AgentActivity(); activity.leftovers = leftovers; return activity }
-    private final class Hold: PowerAssertionHolding { func hold(for seconds: TimeInterval) -> PowerHoldResult { .held }; func release() {} }
+    private final class Hold: PowerAssertionHolding { func hold(for seconds: TimeInterval, display: Bool) -> PowerHoldResult { .held }; func release() {} }
     private func model(battery: Bool = true) -> AppModel {
         let reading = PowerReading(onBattery: false, batteryPercent: battery ? 80 : nil, heat: .nominal, hasBattery: battery)
         return AppModel(arguments: ["Amid"], keepAwake: KeepAwakeController(holder: Hold(), reading: { reading }))
@@ -137,7 +137,7 @@ final class AgentsScreenTests: XCTestCase {
     }
     func testKeepAwakeChoicesEndWhenTheySay() throws {
         XCTAssertEqual(KeepAwakeChoice.oneHour.end(after: base), base.addingTimeInterval(3600)); XCTAssertEqual(KeepAwakeChoice.eightHours.end(after: base), base.addingTimeInterval(8 * 3600))
-        let morning = KeepAwakeChoice.morning.end(after: base); XCTAssertEqual(Calendar.current.component(.hour, from: morning), 7)
+        let morning = try XCTUnwrap(KeepAwakeChoice.morning.end(after: base)); XCTAssertNil(KeepAwakeChoice.indefinitely.end(after: base)); XCTAssertEqual(Calendar.current.component(.hour, from: morning), 7)
         XCTAssertGreaterThan(morning, base); XCTAssertLessThanOrEqual(morning.timeIntervalSince(base), 25 * 3600)
     }
     func testTheMenuBarShowsThatTheMacIsKeptAwake() {
@@ -161,7 +161,7 @@ final class AgentsScreenTests: XCTestCase {
         XCTAssertNil(model.keepAwake.session); XCTAssertEqual(keepAwakeNote(lastEnd: model.keepAwake.lastEnd, interrupted: false), "Keep awake stopped at 35% battery.")
     }
     func testKeepAwakeTextFitsTheMac() {
-        XCTAssertTrue(keepAwakeLimits(hasBattery: true, floor: 20).contains("at 20% battery")); XCTAssertFalse(keepAwakeLimits(hasBattery: false, floor: 20).contains("battery"))
+        XCTAssertTrue(keepAwakeLimits(hasBattery: true, floor: 20, display: false).contains("at 20% battery")); XCTAssertFalse(keepAwakeLimits(hasBattery: false, floor: 20, display: true).contains("battery"))
         XCTAssertNil(keepAwakeNote(lastEnd: .stopped, interrupted: false)); XCTAssertNil(keepAwakeNote(lastEnd: .timeReached, interrupted: false)); XCTAssertNotNil(keepAwakeNote(lastEnd: nil, interrupted: true))
     }
     func testAgentsAreSecondAndEveryScreenKeepsAShortcut() {
@@ -247,7 +247,7 @@ final class AgentsScreenTests: XCTestCase {
         let directory = ProcessInfo.processInfo.environment["AMID_RENDER_DIRECTORY"]
         for (name, scheme) in [("light", ColorScheme.light), ("dark", .dark)] {
             let background = Color(nsColor: .windowBackgroundColor)
-            for (kind, view) in [("panel", AnyView(MenuPanel(model: model))), ("agents", AnyView(AgentsScreen(model: model).frame(width: 940, height: 1100))), ("window", AnyView(MainWindow(model: model).frame(width: 1180, height: 780)))] {
+            for (kind, view) in [("panel", AnyView(MenuPanel(model: model))), ("awake", AnyView(KeepAwakeSection(model: model, inPanel: false).padding(18).frame(width: 380))), ("agents", AnyView(AgentsScreen(model: model).frame(width: 940, height: 1100))), ("window", AnyView(MainWindow(model: model).frame(width: 1180, height: 780)))] {
                 let host = NSHostingView(rootView: view.background(background).environment(\.colorScheme, scheme)); host.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
                 host.frame = NSRect(origin: .zero, size: host.fittingSize)
                 // Never put on screen; a split view only lays itself out inside a window.

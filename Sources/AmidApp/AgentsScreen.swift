@@ -244,54 +244,62 @@ struct KeepAwakeNote: View {
     }
 }
 
-/// The main window's control: the current end time, with the choices behind it.
+/// The main window's control: the current end time, with every option behind it.
 struct KeepAwakeMenu: View {
     @Bindable var model: AppModel
-    private var limits: String { keepAwakeLimits(hasBattery: model.hasBattery, floor: model.settings.keepAwakeBatteryFloor) }
+    @State private var open = false
     var body: some View {
-        Menu {
-            KeepAwakeChoices(model: model).disabled(model.settingsLocked)
-            if model.keepAwake.session != nil { Divider(); Button("Turn off") { model.keepAwake.stop() } }
-        } label: {
-            Label { Text(verbatim: model.keepAwake.endsAt.map { awakeUntilText($0) } ?? localized("Keep awake")) } icon: { Image(systemName: "cup.and.saucer") }.labelStyle(.titleAndIcon)
-        }.fixedSize().disabled(model.settingsLocked && model.keepAwake.session == nil)
-            .help(limits).accessibilityHint(Text(verbatim: limits))
+        Button { open.toggle() } label: { Label { Text(verbatim: awakeText(model.keepAwake)) } icon: { Image(systemName: "cup.and.saucer") }.labelStyle(.titleAndIcon) }
+            .fixedSize().help("Keep awake options")
+            .popover(isPresented: $open, arrowEdge: .bottom) { KeepAwakeSection(model: model, inPanel: false).padding(18).frame(width: 380) }
     }
 }
-struct KeepAwakeChoices: View {
-    @Bindable var model: AppModel
-    var body: some View {
-        ForEach(KeepAwakeChoice.allCases) { choice in
-            Toggle(isOn: Binding(get: { model.keepAwake.choice == choice }, set: { chosen in if chosen { model.startKeepAwake(choice) } else { model.keepAwake.stop() } })) { Text(verbatim: choice.title) }
-        }
-    }
-}
-/// The menu panel's section.
+/// The menu bar panel's section and the main window's popover. The panel folds what is used less.
 struct KeepAwakeSection: View {
     @Bindable var model: AppModel
+    var inPanel = true
+    @State private var unfolded = false
+    @State private var time = Date()
+    private var running: Bool { model.keepAwake.session != nil }
+    private var full: Bool { !inPanel || unfolded }
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
-                Image(systemName: "cup.and.saucer").foregroundStyle(model.keepAwake.session == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.teal)).accessibilityHidden(true)
+                Image(systemName: "cup.and.saucer").foregroundStyle(running ? AnyShapeStyle(.teal) : AnyShapeStyle(.secondary)).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: model.keepAwake.endsAt.map { awakeUntilText($0) } ?? localized("Keep awake")).font(.callout.weight(.semibold))
+                    Text(verbatim: awakeText(model.keepAwake)).font(.callout.weight(.semibold))
                     if let end = model.keepAwake.endsAt {
                         TimelineView(.periodic(from: .now, by: 30)) { context in
                             Text(verbatim: localizedFormat("%@ left", durationText(end.timeIntervalSince(context.date)))).font(.caption).foregroundStyle(.secondary)
                         }
+                    } else if let session = model.keepAwake.session {
+                        Text(verbatim: localizedFormat("Started %@", momentText(session.startedAt, now: Date()))).font(.caption).foregroundStyle(.secondary)
                     }
                 }.accessibilityElement(children: .combine)
                 Spacer()
-                if model.keepAwake.session != nil {
-                    Menu("Change") { KeepAwakeChoices(model: model) }.fixedSize().disabled(model.settingsLocked)
-                    Button("Turn off") { model.keepAwake.stop() }
-                }
+                if inPanel { Button(unfolded ? "Less" : running ? "Change" : "More") { unfolded.toggle() } }
+                if running { Button("Turn off") { model.keepAwake.stop() } }
             }.controlSize(.small)
-            if model.keepAwake.session == nil {
-                HStack(spacing: 6) { KeepAwakeChoices(model: model) }.toggleStyle(.button).controlSize(.small).disabled(model.settingsLocked)
+            if !running || full {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 78), spacing: 6, alignment: .leading)], alignment: .leading, spacing: 6) {
+                    ForEach(KeepAwakeChoice.allCases) { choice in
+                        Toggle(isOn: Binding(get: { model.keepAwake.choice == choice }, set: { chosen in if chosen { model.startKeepAwake(choice) } else { model.keepAwake.stop() } })) { Text(verbatim: choice.title).fixedSize() }
+                    }
+                }.toggleStyle(.button).controlSize(.small).disabled(model.settingsLocked)
+            }
+            if full {
+                HStack(spacing: 8) {
+                    Text("Until a time you pick").font(.callout)
+                    Spacer()
+                    DatePicker("Until a time you pick", selection: $time, displayedComponents: .hourAndMinute).labelsHidden()
+                    Button("Start") { model.startKeepAwake(untilTimeOf: time) }
+                    if model.keepAwake.endsAt != nil { Button("Add 1 hour") { model.extendKeepAwake() } }
+                }.controlSize(.small).disabled(model.settingsLocked)
+                Toggle("Keep the display on too", isOn: Binding(get: { model.settings.keepAwakeDisplay }, set: { model.setKeepAwakeDisplay($0) }))
+                    .font(.callout).disabled(model.settingsLocked)
             }
             KeepAwakeNote(keepAwake: model.keepAwake)
-            Text(verbatim: keepAwakeLimits(hasBattery: model.hasBattery, floor: model.settings.keepAwakeBatteryFloor))
+            Text(verbatim: keepAwakeLimits(hasBattery: model.hasBattery, floor: model.settings.keepAwakeBatteryFloor, display: model.settings.keepAwakeDisplay))
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }

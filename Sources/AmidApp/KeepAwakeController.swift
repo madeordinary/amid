@@ -2,13 +2,17 @@ import Foundation
 import Observation
 import AmidCore
 
-/// The lengths Amid offers. Every one ends by itself.
+/// The lengths Amid offers.
 enum KeepAwakeChoice: CaseIterable, Identifiable {
-    case oneHour, fourHours, eightHours, morning
+    case halfHour, oneHour, twoHours, fourHours, eightHours, morning, indefinitely
     var id: Self { self }
     private static let morningHour = 7
-    func end(after now: Date) -> Date {
+    /// Nil when only turning it off, or a safety rule, ends it.
+    func end(after now: Date) -> Date? {
         switch self {
+        case .halfHour: now.addingTimeInterval(1800)
+        case .twoHours: now.addingTimeInterval(2 * 3600)
+        case .indefinitely: nil
         case .oneHour: now.addingTimeInterval(3600)
         case .fourHours: now.addingTimeInterval(4 * 3600)
         case .eightHours: now.addingTimeInterval(8 * 3600)
@@ -17,10 +21,13 @@ enum KeepAwakeChoice: CaseIterable, Identifiable {
     }
     var title: String {
         switch self {
+        case .halfHour: localized("30 min")
         case .oneHour: localized("1 hour")
+        case .twoHours: localized("2 hours")
         case .fourHours: localized("4 hours")
         case .eightHours: localized("8 hours")
-        case .morning: localizedFormat("Until %@", end(after: Date()).formatted(.dateTime.hour()))
+        case .morning: localizedFormat("Until %@", (end(after: Date()) ?? Date()).formatted(.dateTime.hour()))
+        case .indefinitely: localized("Indefinitely")
         }
     }
 }
@@ -30,7 +37,7 @@ enum KeepAwakeChoice: CaseIterable, Identifiable {
 @MainActor @Observable
 final class KeepAwakeController {
     private(set) var session: KeepAwakeSession?
-    /// When it will really end: before the session's own end time only while the clock is set back.
+    /// When it will really end: before the session's own end time only while the clock is set back. Nil also while it runs indefinitely.
     private(set) var endsAt: Date?
     /// Why the last session ended, until the next one starts.
     private(set) var lastEnd: KeepAwakeEnd?
@@ -48,6 +55,7 @@ final class KeepAwakeController {
         return now.hasBattery || !sawBattery ? now : PowerReading(onBattery: nil, batteryPercent: nil, heat: now.heat, hasBattery: true)
     }
     @ObservationIgnored private var policy = KeepAwakePolicy()
+    @ObservationIgnored private var display = false
     @ObservationIgnored private var timer: Task<Void, Never>?
     @ObservationIgnored private let holder: any PowerAssertionHolding
     @ObservationIgnored private let reading: @MainActor () -> PowerReading
@@ -63,15 +71,16 @@ final class KeepAwakeController {
          steadyClock: @escaping @MainActor () -> TimeInterval = { TimeInterval(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1_000_000_000 }) {
         self.holder = holder; self.reading = reading; self.clock = clock; self.steadyClock = steadyClock
     }
-    func start(_ choice: KeepAwakeChoice, batteryFloor: Int) {
-        start(until: choice.end(after: clock()), batteryFloor: batteryFloor)
+    func start(_ choice: KeepAwakeChoice, batteryFloor: Int, display: Bool = false) {
+        start(until: choice.end(after: clock()), batteryFloor: batteryFloor, display: display)
         if session != nil { self.choice = choice }
     }
-    /// Applies to the running session at once.
+    /// These apply to the running session at once.
     func setBatteryFloor(_ floor: Int) { policy.batteryFloor = floor; check() }
-    /// Starts a session, or replaces the running one's end time.
-    func start(until end: Date, batteryFloor: Int) {
-        timer?.cancel()
+    func setDisplay(_ on: Bool) { display = on; check() }
+    /// Starts a session, or replaces the running one's end time. Without an end it runs until turned off.
+    func start(until end: Date?, batteryFloor: Int, display: Bool = false) {
+        timer?.cancel(); self.display = display
         let now = clock(), steady = steadyClock()
         if session == nil { policy = KeepAwakePolicy() } else { policy.sessionReplaced(after: steady - steadyStart) }
         policy.batteryFloor = batteryFloor; steadyStart = steady
@@ -100,9 +109,9 @@ final class KeepAwakeController {
         let now = clock(), elapsed = steadyClock() - steadyStart
         if let reason = policy.evaluate(session, reading: power(), now: now, elapsed: elapsed) { end(reason); return }
         let left = session.remaining(now: now, elapsed: elapsed)
-        let realEnd = session.endsAt.timeIntervalSince(now) > left + 1 ? now.addingTimeInterval(left) : session.endsAt
+        let realEnd = session.endsAt.map { $0.timeIntervalSince(now) > left + 1 ? now.addingTimeInterval(left) : $0 }
         if endsAt != realEnd { endsAt = realEnd }
-        switch holder.hold(for: min(Self.holdLength, left)) {
+        switch holder.hold(for: min(Self.holdLength, left), display: display) {
         case .held: break
         case .retaken: interrupted = true
         case .refused: end(.refused)

@@ -1,21 +1,24 @@
 import Foundation
 
-/// A period in which Amid asks macOS not to idle-sleep. It always has an end; there is no "forever".
+/// A period in which Amid asks macOS not to idle-sleep.
 public struct KeepAwakeSession: Equatable, Sendable {
-    public static let longest: TimeInterval = 24 * 3600
+    /// A day, and the extra hour of the day the clocks go back.
+    public static let longest: TimeInterval = 25 * 3600
     public let startedAt: Date
-    public let endsAt: Date
-    public init(startedAt: Date, endsAt: Date) {
+    /// Nil until someone turns it off. The safety rules end every session.
+    public let endsAt: Date?
+    public init(startedAt: Date, endsAt: Date?) {
         self.startedAt = startedAt
-        self.endsAt = min(max(endsAt, startedAt), startedAt.addingTimeInterval(Self.longest))
+        self.endsAt = endsAt.map { min(max($0, startedAt), startedAt.addingTimeInterval(Self.longest)) }
     }
     /// Until the end time or the length asked for, whichever comes first. They differ only after the clock was changed.
     public func remaining(now: Date, elapsed: TimeInterval) -> TimeInterval {
-        min(endsAt.timeIntervalSince(now), endsAt.timeIntervalSince(startedAt) - elapsed)
+        guard let endsAt else { return .infinity }
+        return min(endsAt.timeIntervalSince(now), endsAt.timeIntervalSince(startedAt) - elapsed)
     }
-    /// The next time the wall clock reads `hour`: today, or tomorrow when that has passed.
-    public static func until(hour: Int, after now: Date, calendar: Calendar = .current) -> Date? {
-        calendar.nextDate(after: now, matching: DateComponents(hour: hour, minute: 0, second: 0), matchingPolicy: .nextTime)
+    /// The next time the wall clock reads `hour` and `minute`: today, or tomorrow when that has passed.
+    public static func until(hour: Int, minute: Int = 0, after now: Date, calendar: Calendar = .current) -> Date? {
+        calendar.nextDate(after: now, matching: DateComponents(hour: hour, minute: minute, second: 0), matchingPolicy: .nextTime)
     }
 }
 

@@ -196,11 +196,17 @@ func leftRunningText(_ leftovers: [AgentLeftover], now: Date = Date()) -> String
 }
 
 // MARK: Keep awake
-func awakeUntilText(_ end: Date) -> String { localizedFormat("Awake until %@", end.formatted(date: .omitted, time: .shortened)) }
-/// What keep awake cannot do, and what ends it early.
-func keepAwakeLimits(hasBattery: Bool, floor: Int) -> String {
-    hasBattery ? localizedFormat("The display can still turn off. It ends if you choose Sleep or restart, if closing the lid puts this Mac to sleep, at %ld%% battery, or if this Mac gets too hot.", floor)
-        : localized("The display can still turn off. It ends if you choose Sleep or restart, or if this Mac gets too hot.")
+@MainActor func awakeText(_ keepAwake: KeepAwakeController) -> String {
+    guard keepAwake.session != nil else { return localized("Keep awake") }
+    guard let end = keepAwake.endsAt else { return localized("Awake until you turn it off") }
+    return localizedFormat("Awake until %@", end.formatted(date: .omitted, time: .shortened))
+}
+/// What keep awake cannot do, and what ends every session early.
+func keepAwakeLimits(hasBattery: Bool, floor: Int, display: Bool) -> String {
+    let screen = display ? localized("While the display stays on, this Mac may not lock by itself.") : localized("The display can still turn off.")
+    let ends = hasBattery ? localizedFormat("It ends if you choose Sleep or restart, if closing the lid puts this Mac to sleep, at %ld%% battery, or if this Mac gets too hot.", floor)
+        : localized("It ends if you choose Sleep or restart, or if this Mac gets too hot.")
+    return screen + " " + ends
 }
 func keepAwakeNote(lastEnd: KeepAwakeEnd?, interrupted: Bool) -> String? {
     switch lastEnd {

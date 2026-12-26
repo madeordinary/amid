@@ -947,8 +947,6 @@
 "Started by %@ in %@, which ended between %@ and %@." = "Started by %@ in %@, which ended between %@ and %@.";
 "Started by %@, which ended between %@ and %@." = "Started by %@, which ended between %@ and %@.";
 "Awake until %@" = "Awake until %@";
-"The display can still turn off. It ends if you choose Sleep or restart, if closing the lid puts this Mac to sleep, at %ld%% battery, or if this Mac gets too hot." = "The display can still turn off. It ends if you choose Sleep or restart, if closing the lid puts this Mac to sleep, at %ld%% battery, or if this Mac gets too hot.";
-"The display can still turn off. It ends if you choose Sleep or restart, or if this Mac gets too hot." = "The display can still turn off. It ends if you choose Sleep or restart, or if this Mac gets too hot.";
 "Keep awake ended when this Mac went to sleep." = "Keep awake ended when this Mac went to sleep.";
 "Keep awake stopped at %ld%% battery." = "Keep awake stopped at %ld%% battery.";
 "Keep awake stopped because this Mac got too hot." = "Keep awake stopped because this Mac got too hot.";
@@ -962,7 +960,6 @@
 "8 hours" = "8 hours";
 "Until %@" = "Until %@";
 "Stop at battery level" = "Stop at battery level";
-"Start it from the menu bar panel or the Agents screen. It always has an end time, and ends when you quit Amid." = "Start it from the menu bar panel or the Agents screen. It always has an end time, and ends when you quit Amid.";
 "Agents" = "Agents";
 "Each running agent and everything it started." = "Each running agent and everything it started.";
 "No current readings" = "No current readings";
@@ -1129,3 +1126,21 @@
 "Some readings missing in %ld rows" = "Some readings missing in %ld rows";
 "These are the last readings, not what is happening now." = "These are the last readings, not what is happening now.";
 "Resuming" = "Resuming";
+/* Keep awake, 2026-12-26 */
+"30 min" = "30 min";
+"2 hours" = "2 hours";
+"Indefinitely" = "Indefinitely";
+"Awake until you turn it off" = "Awake until you turn it off";
+"The display can still turn off." = "The display can still turn off.";
+"While the display stays on, this Mac may not lock by itself." = "While the display stays on, this Mac may not lock by itself.";
+"It ends if you choose Sleep or restart, if closing the lid puts this Mac to sleep, at %ld%% battery, or if this Mac gets too hot." = "It ends if you choose Sleep or restart, if closing the lid puts this Mac to sleep, at %ld%% battery, or if this Mac gets too hot.";
+"It ends if you choose Sleep or restart, or if this Mac gets too hot." = "It ends if you choose Sleep or restart, or if this Mac gets too hot.";
+"Start it from the menu bar panel, Overview or Agents. It ends when you quit Amid." = "Start it from the menu bar panel, Overview or Agents. It ends when you quit Amid.";
+"Keep awake options" = "Keep awake options";
+"Started %@" = "Started %@";
+"Less" = "Less";
+"More" = "More";
+"Until a time you pick" = "Until a time you pick";
+"Start" = "Start";
+"Add 1 hour" = "Add 1 hour";
+"Keep the display on too" = "Keep the display on too";
