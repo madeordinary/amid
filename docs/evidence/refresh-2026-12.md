@@ -216,3 +216,30 @@ One 30-minute hidden run of the ad-hoc signed `7204f2d` beside build 6 on the 16
 - **Little room.** The target is 0.5%. CPU use rises with the number of processes, and one of two 60 s runs of a slightly earlier build measured 0.580%.
 - **Later fixes.** `6d6ae0d` changes locking, sleep, exclusions and keep awake, not how a sample is taken. In one 60 s run it measured 0.344% beside 0.435% for `7204f2d` and 0.541% for build 6. The 30-minute run was not repeated.
 - **Not the reference Mac.** The release gate names an M1 Air with 8 GB and about 1,000 processes, which was not available.
+
+## Fixes and agents first (0.1.0 build 8)
+
+Source `9661d34` fixes two bugs that could lose data, both present in builds 4 to 7: Clear History could delete names, exclusions and other settings when the history could not be opened, and including an excluded project again deleted saved history of other apps. It also puts agents first on Overview and in the menu bar panel, gives Agents a list with details beside it, and marks agents that have barely used the CPU. The published image comes from `8d63644`, which adds only the version number.
+
+- **Tests.** The full suite at `8d63644`: 530 run, 26 opt-in skips, 0 failures. The full-disk, Keychain and eight live Stop fixtures were run separately at `9661d34` and passed.
+- **Audit.** A GPT-6.3 Astra audit of build 7 found both data-loss bugs. The tagged source of builds 4 to 7 contains both.
+- **Review.** Gemini Neon reviewed the changes since build 7 three times and asked for changes each time. The third review confirmed five of the six fixes it was sent and raised five problems: a settings change that quitting might not ask about, a late interruption undoing an alert's recovery, "Resuming" staying on screen after Clear, sleep or lock, a message shown during Clear, and the last reading's time being forgotten a step late. `9661d34` changes all five; Neon has not seen those changes.
+- **Broken on purpose.** Six breaks of the third round's fixes each made at least one test fail. A seventh, asking the store about the last settings change in two steps instead of one, did not: as compiled, nothing can run between the two steps, so the loss Neon described could not be produced. The change stays as a safeguard without a test of its own.
+- **Signing.** The same release scripts as build 7, from a clean export. Apple accepted the app and then `Amid.dmg`; both are stapled. The image and its mounted app passed Gatekeeper (`source=Notarized Developer ID`) and the pre-distribution check, and the mounted app matched the release app file for file (157 entries). The signed app opened and quit in a verification launch.
+- **Hash.** `Amid.dmg` SHA-256 `a799f405afbe62bd70142ed46c653c05c2fafbdf3099b9745ba721c613c7e5af`.
+- **Published.** The draft's assets were downloaded again and checked against the signed feed, then published on 2026-12-26 as the latest release, `v0.1.0-build8`, tagged at `8d63644`. The release link and `releases/latest/download/Amid.dmg` returned the same bytes without GitHub credentials.
+- **Agents.** At `db57c6c`, before the third round's fixes, nine live agents were listed with their projects on the 16 GB M1 Mac mini, idle ones were marked quiet, and pausing and resuming was followed in the packaged app. That was not repeated on the final code.
+- **Not checked.** Updating an installed build through the published feed to build 8; MacBook lid, battery and heat; a full overnight session; macOS 15; an 8 GB Mac; a clean Mac; VoiceOver.
+
+### CPU target met by build 8
+
+One 30-minute hidden run of the ad-hoc signed `9661d34` beside build 7's code (`1b19541`, ad-hoc signed) on the 16 GB M1 Mac mini, macOS 27.3.1, with the same seeded 7-day history. Both saw the same load (2.5 at the start, 4.7 at the end), clock speed (1.51 GHz) and processes (833 at the end). Both completed with no unavailable samples, no invalid reasons and a longest gap of 5.8 s.
+
+| Build | Samples | CPU (% of one core) | CPU per sample | Instructions per second | Peak RSS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 8 | 339 | 0.414 | 22.0 ms | 9.2 million | 80.5 MiB |
+| 7 | 339 | 0.417 | 22.2 ms | 9.2 million | 80.9 MiB |
+
+- **No heavier than build 7.** The two differ by less than 1%.
+- **Runs that do not count.** An earlier 30-minute run of `db57c6c` ended after about 6.5 minutes when both test copies were asked to quit. Up to then build 8 had used 0.643% and build 7 0.538%, with about 900 processes. A 180 s run of `9661d34` on a heavily loaded host measured 0.438% beside 0.434%, with collection gaps over 15 s.
+- **Not the reference Mac.** The release gate names an M1 Air with 8 GB and about 1,000 processes, which was not available.

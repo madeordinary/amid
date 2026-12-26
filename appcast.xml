@@ -4,6 +4,16 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
   <channel>
     <title>Amid</title>
     <item>
+      <title>Amid 0.1.0 (build 8)</title>
+      <pubDate>Sat, 26 Dec 2026 07:01:06 +0000</pubDate>
+      <sparkle:version>8</sparkle:version>
+      <sparkle:shortVersionString>0.1.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <sparkle:channel>preview</sparkle:channel>
+      <description sparkle:descriptionFormat="plain-text">Development preview. Fixes two bugs that could lose data: Clear History could delete your settings while the login Keychain was locked, and including an excluded project again deleted saved history of other apps. Agents are now a list you can search and sort, with details beside it, and come first in Overview and the menu bar panel. An agent that has barely used the CPU for five minutes is marked quiet. Apps show their own icons, history charts break where nothing was measured, alerts stay dismissed, and Command-F searches. Requires an Apple silicon Mac with macOS 15 or later. From build 5 or earlier: if you excluded a tool that keeps one folder per version, such as Claude Code or Node, this update also deletes saved project totals and Other quiet processes, because one app can't be taken out of them.</description>
+      <enclosure url="https://github.com/madeordinary/amid/releases/download/v0.1.0-build8/Amid.dmg" length="2911862" type="application/octet-stream" sparkle:edSignature="96h/B1tg+Wt4Jgi9kMn9BnlRtOEYYLQgu5/vQXMspaO+n5+mHTguLe94Bpo3CmVGtTKxZCDJG8Q+927taFbGDQ=="></enclosure>
+    </item>
+    <item>
       <title>Amid 0.1.0 (build 7)</title>
       <pubDate>Fri, 25 Dec 2026 22:39:10 +0000</pubDate>
       <sparkle:version>7</sparkle:version>
@@ -45,6 +55,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: LZzs9ybFfXssWCWkpTmbWarFgefFauU2IF2Bt4iI2/Ugu5wEOHPk+bhpX4OvLhpDqp95N6kvqhenJl5BT5r9Dw==
-length: 4756
+edSignature: n8gEfTgwBsl7z0Z/izfN0Cs97NoAk8xcSowdcUrQrMQwuXzGV2aSTjFmrOnKuD9gbHodSgSwpiR0yENa3uTnAg==
+length: 6270
 -->
