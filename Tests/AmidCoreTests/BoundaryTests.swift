@@ -382,7 +382,7 @@ final class BoundaryTests: XCTestCase, @unchecked Sendable {
         // Not sh, which becomes bash: a process that runs another program is read again anyway.
         let child = Process(); child.executableURL = URL(fileURLWithPath: "/bin/bash"); child.currentDirectoryURL = directory.appendingPathComponent("a")
         child.arguments = ["-c", "until [ -e ../go ]; do sleep 0.02; done; cd ../b; : > ../moved; while :; do sleep 0.05; done"]
-        try child.run(); defer { child.terminate(); child.waitUntilExit() }
+        try child.run(); defer { child.terminate() } // Waiting for the exit can block an async test forever.
         // Nothing is due for a refresh by itself.
         let sampler = Sampler(mode: .incremental(metadataRefresh: 1e6, youngProcessAge: 0, idleRefresh: 1e6)), pid = child.processIdentifier
         func folder(following: Bool) async -> String? { await sampler.sample(followingFolders: following).processes.first { $0.identity.pid == pid }?.workingDirectory.map { ($0 as NSString).lastPathComponent } }
@@ -412,7 +412,7 @@ final class BoundaryTests: XCTestCase, @unchecked Sendable {
     func testANewProjectFolderCountsAtTheNextSampleAndKeepsCPU() async throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let child = Process(); child.executableURL = URL(fileURLWithPath: "/bin/sleep"); child.arguments = ["600"]; child.currentDirectoryURL = directory
-        try child.run(); defer { child.terminate(); child.waitUntilExit() }
+        try child.run(); defer { child.terminate() }
         let sampler = Sampler(mode: .incremental()), pid = child.processIdentifier
         func own(_ roots: [String]) async throws -> ProcessSample { let sample = await sampler.sample(projectBoundaries: roots); return try XCTUnwrap(sample.processes.first { $0.identity.pid == pid }) }
         _ = try await own([]); try await Task.sleep(for: .milliseconds(50)); let before = try await own([])
