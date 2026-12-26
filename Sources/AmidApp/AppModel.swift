@@ -44,7 +44,10 @@ final class AppModel {
         historyEntity = entity; destination = .history
     }
     /// False while paused or without a reading: what is on screen is then the last known state, not what is happening now.
-    var readingsAreLive: Bool { !paused && snapshot.availability == .available }
+    var readingsAreLive: Bool { !paused && !resuming && snapshot.availability == .available }
+    /// After a pause, until the first new reading: what is on screen is still from before.
+    private var resuming = false
+    var awaitingFirstSample: Bool { !paused && !sleeping && !locked && lastRefresh == nil }
     /// Every running agent, the one that started first on top.
     var agentRows: [AgentRow] { agents.sessions.map { AgentRow($0, name: agentName($0.projectPath), now: snapshot.timestamp) } }
     func openAgent(_ id: String?) { if let id { selectedAgentID = id }; destination = .agents }
@@ -147,6 +150,7 @@ final class AppModel {
         if locked { return localized("Session locked") }
         if sleeping { return localized("Sleeping") }
         if paused { return localized("Monitoring paused") }
+        if resuming { return localized("Resuming") }
         let system = overviewPresentation.system
         let presentedCadence = SamplingPolicy.cadence(detailVisible: detailVisible, onBattery: system.battery?.onBattery == true, thermal: system.thermalState)
         if let timestamp = overviewPresentation.timestamp, Date().timeIntervalSince(timestamp) > max(30, presentedCadence * 3) { return localized("Sample stale") }
@@ -287,6 +291,7 @@ final class AppModel {
         if locked { return localized("Session locked") }
         if sleeping { return localized("Sleeping") }
         if paused { return localized("Monitoring paused") }
+        if resuming { return localized("Resuming") }
         if let lastRefresh, Date().timeIntervalSince(lastRefresh) > max(30, cadence * 3) { return localized("Sample stale") }
         if snapshot.availability == .available { return localized("Monitoring locally") }
         return localized("Measurements unavailable")
@@ -443,6 +448,7 @@ final class AppModel {
         pipelineProfile?.end(groupingToken)
         guard activeGeneration == generation, !sleeping, !locked, !paused else { return }
         let publicationToken = pipelineProfile?.begin(.publication)
+        if resuming { resuming = false }
         snapshot = collected
         applications = groups.0; projects = groups.1; agents = groups.2; agentTracker = groups.3
         lastRefresh = collected.timestamp
@@ -542,8 +548,10 @@ final class AppModel {
             let revision = settingsRevision
             let requested = settings
             // The engine takes the new exclusions first, so an evaluation that runs meanwhile cannot use the old ones.
-            await configureAlerts()
+            let interrupted = await configureAlerts()
             await store?.updateSettings(requested)
+            // Only now: this may save, and before it the store would save what was just excluded.
+            await store?.amendAlerts(interrupted)
             // Open alerts History purged for an exclusion change must not be revived by the engine's later observations.
             // Their notifications go too, as do those of alerts a shorter retention removed.
             if let previous, previous.excludedApplications != requested.excludedApplications || previous.excludedProjects != requested.excludedProjects || previous.retention != requested.retention,
@@ -569,9 +577,9 @@ final class AppModel {
     }
     /// Nothing is watching the open alerts until sampling goes on, and the Alerts screen says so.
     private func stopWatchingAlerts() async { await store?.amendAlerts(await alerts.suspendObservation()) }
-    private func configureAlerts() async {
-        let interrupted = await alerts.updateSettings(AlertSettings(enabledRules: Set(settings.alertEnabledRules.compactMap(AlertCategory.init(rawValue:))), excludedApplications: settings.excludedApplications, excludedProjects: settings.excludedProjects, diskThresholdBytes: settings.diskThresholdBytes))
-        await store?.amendAlerts(interrupted)
+    /// Returns the open alerts nobody watches until the next sample. Where nothing is open yet, there are none to save.
+    @discardableResult private func configureAlerts() async -> [AlertEvent] {
+        await alerts.updateSettings(AlertSettings(enabledRules: Set(settings.alertEnabledRules.compactMap(AlertCategory.init(rawValue:))), excludedApplications: settings.excludedApplications, excludedProjects: settings.excludedProjects, diskThresholdBytes: settings.diskThresholdBytes))
     }
     /// `selectionOnly` keeps the store's decoded rows, which stay valid for a new screen, group or range while the window shows
     /// history. Hiding, locking, sleeping, exclusions, retention and Clear drop them.
@@ -712,6 +720,11 @@ final class AppModel {
         let expired = await store?.expireRecent(now: now) == true
         // While paused nothing replaces the last sample; after 15 minutes it is no longer shown, whatever the retention.
         let stale = snapshot.availability == .available && now.timeIntervalSince(snapshot.timestamp) > 900
+        if stale {
+            // It keeps its time, so turning history Off later still knows how old everything is.
+            snapshot = Snapshot(timestamp: snapshot.timestamp, availability: .stale)
+            applications = []; projects = []; agents = AgentActivity(); selectedProcess = nil
+        }
         // With history Off nothing outlives 15 minutes without a sample, however the last one ended.
         if settings.retention == .off, now.timeIntervalSince(snapshot.timestamp) > 900, forgottenSample != snapshot.timestamp {
             forgottenSample = snapshot.timestamp; forgetWithoutHistory(); await alerts.reset()
@@ -722,11 +735,6 @@ final class AppModel {
             memoryHistoryRevision += 1
             // With history Off a notification goes when the alert it is about does.
             if settings.retention == .off, notifier != nil, let kept = await store?.metadata().alerts { await withdrawNotifications(except: Set(kept.map(\.id.uuidString))) }
-        }
-        if stale {
-            // It keeps its time, so turning history Off later still knows how old everything is.
-            snapshot = Snapshot(timestamp: snapshot.timestamp, availability: .stale)
-            applications = []; projects = []; agents = AgentActivity(); selectedProcess = nil
         }
         await syncStore()
     }
@@ -744,6 +752,7 @@ final class AppModel {
         benchmarkSession?.invalidate("Monitoring pause changed during the run.")
         generation += 1
         settings.paused.toggle()
+        resuming = !paused
         if paused { updateOverviewPresentation() }
         Task {
             await sampler.resetBaselines(); lastRefresh = nil
@@ -1033,19 +1042,20 @@ final class AppModel {
     /// This copy found another one running. It reads, samples and saves nothing, and quits.
     func standDown() { quitting = true }
     /// Whether the latest settings still are not on disk after one more try. Quitting then would bring back what they deleted.
-    func settingsUnsaved() async -> Bool {
+    func settingsUnsaved(attempts: Int = 50) async -> Bool {
         guard let store, !quitting, !settingsLoading, !clearingHistory, settings.retention != nil else { return false }
         // Another save may be under way, or start while this one looks; at most five seconds.
-        for _ in 0..<50 {
+        for _ in 0..<attempts {
             if savingSettings { try? await Task.sleep(for: .milliseconds(100)); continue }
             if await store.metadata().settings == settings, !savingSettings { break }
             await saveSettings()
         }
         // Asked of the store itself: a save may still be running, or have failed a moment ago.
-        guard await store.metadata().error != nil || savingSettings else { return false }
-        let saved = await store.flush()
+        let state = await store.metadata()
+        guard state.error != nil || savingSettings || state.settings != settings else { return false }
+        let saved = await store.flush(), latest = await store.metadata().settings == settings
         await syncStore()
-        return !saved
+        return !saved || !latest
     }
     func prepareToQuit() async {
         quitting = true

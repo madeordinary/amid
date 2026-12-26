@@ -83,6 +83,29 @@ final class BoundaryModelTests: XCTestCase {
         model.change { $0.alertEnabledRules.removeAll { $0 == AlertCategory.memoryPressure.rawValue } }
         await until("interrupted") { model.openAlertCount == 0 }; XCTAssertEqual(model.alertEvents.count, 1, "It stays listed")
     }
+    func testNothingOfAnAppIsSavedOnTheWayToExcludingIt() async {
+        await seed(.init(retention: .week)); let (model, store) = await open()
+        let watched = alert(.memoryPressure); await store.recordAlerts([watched]); await model.alerts.watchForTesting([watched])
+        let start = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970 / 60) * 60 - 60)
+        func ingest(_ seconds: Double, _ app: String) async {
+            let process = ProcessSample(identity: .init(bootID: "b", pid: 7, uid: 501, startSeconds: 7, startMicroseconds: 0), parentPID: 1, executable: "/x/\(app)", name: app, cpuPercent: 90, memoryBytes: 1 << 30,
+                                        memoryMethod: .footprint, applicationID: "bundle:/Applications/\(app).app", applicationName: app, groupingReason: "fixture", portAvailability: .available)
+            await store.ingest(Snapshot(timestamp: start.addingTimeInterval(seconds), processes: [process], cadence: 5, expectedCadence: 5, availability: .available))
+        }
+        // The first sample is saved. The second is in memory only when the app is excluded, and the save that follows fails.
+        await ingest(1, "Editor"); await ingest(6, "Secret")
+        keys.lock(afterReads: 1); model.settings.excludedApplications = ["bundle:/Applications/Secret.app"]; await model.saveSettings()
+        keys.setLocked(false); let disk = HistoryStore(directory: directory, keyProvider: keys); await disk.load()
+        let names = await disk.state().aggregates.map(\.entityID); XCTAssertFalse(names.isEmpty); XCTAssertFalse(names.contains { $0.contains("Secret") }, "\(names)")
+    }
+    func testWithHistoryOffAStaleSampleLeavesTheScreenBeforeItsIconsGo() async {
+        final class Seen: @unchecked Sendable { var empty: Bool? }
+        await seed(.init(retention: .off)); let (model, _) = await open(), seen = Seen()
+        model.snapshot = Snapshot(timestamp: Date().addingTimeInterval(-1000), cadence: 5, expectedCadence: 5, availability: .available)
+        model.showAgentsForTesting(AgentActivity(), applications: [ResourceGroup(id: "a", name: "A", processes: [])]); model.selectedGroupID = "a"
+        withObservationTracking { _ = model.selectedGroupID } onChange: { MainActor.assumeIsolated { seen.empty = model.applications.isEmpty } }
+        await model.expireMemoryHistory(); XCTAssertEqual(seen.empty, true, "Or a redraw in between would collect the icons again")
+    }
     func testAClearRefusedAtTheLastMomentKeepsWhatTheAlertsKnow() async {
         let event = alert(); await seed(.init(retention: .week), alerts: [event])
         let (model, _) = await open(); keys.lock(afterReads: 1); await model.clearHistory()
@@ -131,6 +154,9 @@ final class BoundaryModelTests: XCTestCase {
         // The save failed, and the window has not heard of it yet.
         keys.setLocked(true); model.settings.excludedApplications = ["owned.x", "owned.y"]; await store.updateSettings(model.settings)
         XCTAssertNil(model.storeError); unsaved = await model.settingsUnsaved(); XCTAssertTrue(unsaved)
+        // An earlier save is still running when the time is up, so the store has not heard of the last change.
+        keys.setLocked(false); unsaved = await model.settingsUnsaved(); XCTAssertFalse(unsaved)
+        model.settings.excludedApplications = ["owned.z"]; unsaved = await model.settingsUnsaved(attempts: 0); XCTAssertTrue(unsaved)
     }
     func testASecondCopyDoesNothingWithTheHistory() async {
         await seed(.init(retention: .week))

@@ -239,11 +239,11 @@ struct KeepAwakeMenu: View {
     private var limits: String { keepAwakeLimits(hasBattery: model.keepAwake.hasBattery, floor: model.settings.keepAwakeBatteryFloor) }
     var body: some View {
         Menu {
-            KeepAwakeChoices(model: model)
+            KeepAwakeChoices(model: model).disabled(model.settingsLocked)
             if model.keepAwake.session != nil { Divider(); Button("Turn off") { model.keepAwake.stop() } }
         } label: {
             Label { Text(verbatim: model.keepAwake.endsAt.map { awakeUntilText($0) } ?? localized("Keep awake")) } icon: { Image(systemName: "cup.and.saucer") }.labelStyle(.titleAndIcon)
-        }.fixedSize().disabled(model.settingsLocked)
+        }.fixedSize().disabled(model.settingsLocked && model.keepAwake.session == nil)
             .help(limits).accessibilityHint(Text(verbatim: limits))
     }
 }

@@ -146,7 +146,16 @@ final class AgentsScreenTests: XCTestCase {
         let model = model(); model.settings.retention = .week; model.fullWindowVisible = true
         model.snapshot = Snapshot(timestamp: Date(), processes: [process(1)], cadence: 5, expectedCadence: 5, availability: .available)
         model.updateOverviewPresentation(); XCTAssertTrue(model.overviewPresentation.live)
-        model.togglePause(); XCTAssertFalse(model.overviewPresentation.live)
+        XCTAssertTrue(model.awaitingFirstSample, "Nothing was measured by this copy yet")
+        model.togglePause(); XCTAssertFalse(model.overviewPresentation.live); XCTAssertFalse(model.awaitingFirstSample)
+        // Resumed, but the reading on screen is still the one from before.
+        model.togglePause(); XCTAssertFalse(model.readingsAreLive); XCTAssertEqual(model.overviewStatusTitle, "Resuming"); XCTAssertEqual(model.statusTitle, "Resuming")
+        model.updateOverviewPresentation(); XCTAssertFalse(model.overviewPresentation.live)
+        model.togglePause()
+    }
+    func testThePanelPromisesASampleOnlyWhenOneIsComing() async {
+        let model = model(); model.settings.retention = .week; XCTAssertTrue(model.awaitingFirstSample)
+        await model.setSuspension("sleep", enabled: true); XCTAssertFalse(model.awaitingFirstSample)
     }
     func testAClosedMenuPanelDoesNotFollowSamples() {
         for visible in [true, false] {

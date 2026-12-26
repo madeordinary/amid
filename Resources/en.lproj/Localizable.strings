@@ -1128,3 +1128,4 @@
 "No agents when monitoring stopped" = "No agents when monitoring stopped";
 "Some readings missing in %ld rows" = "Some readings missing in %ld rows";
 "These are the last readings, not what is happening now." = "These are the last readings, not what is happening now.";
+"Resuming" = "Resuming";
