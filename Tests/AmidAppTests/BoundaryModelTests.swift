@@ -29,6 +29,9 @@ final class BoundaryModelTests: XCTestCase {
     }
     private func until(_ what: String, _ condition: () async -> Bool) async { for _ in 0..<200 { if await condition() { return }; try? await Task.sleep(for: .milliseconds(10)) }; XCTFail("Never: " + what) }
 
+    /// A reading can be over in milliseconds, so this looks between any two steps of the main actor.
+    private func untilReading(_ model: AppModel) async { let end = Date().addingTimeInterval(20); while !model.busy, Date() < end { await Task.yield() }; XCTAssertTrue(model.busy, "No reading began") }
+
     func testSavedSettingsThatCannotBeReadAreNeitherAskedAgainNorReplaced() async {
         let saved = HistorySettings(retention: .month, aliases: ["a": "Mine"], excludedApplications: ["owned.x"])
         await seed(saved); keys.setLocked(true)
@@ -198,14 +201,14 @@ final class BoundaryModelTests: XCTestCase {
     }
     func testAReadingUnderWayDoesNotBringBackWhatWasJustForgotten() async {
         await seed(.init(retention: .off)); let (model, _) = await open(); await model.refresh()
-        let reading = Task { await model.refresh() }; await until("reading") { model.busy }
+        let reading = Task { await model.refresh() }; await untilReading(model)
         let observation = model.observationID; await model.expireMemoryHistory(now: Date().addingTimeInterval(901)); await reading.value
         XCTAssertEqual(model.observationID, observation, "Only that reading is dropped, not a review or a save under way")
         XCTAssertEqual(model.snapshot.availability, .stale); XCTAssertTrue(model.snapshot.processes.isEmpty)
     }
     func testAReadingFromBeforeHistoryWasTurnedOnIsNotSaved() async {
         await seed(.init(retention: .off)); let (model, store) = await open(); await model.refresh()
-        let reading = Task { await model.refresh() }; await until("reading") { model.busy }
+        let reading = Task { await model.refresh() }; await untilReading(model)
         model.settings.retention = .week; await model.saveSettings(); await reading.value; await store.flush()
         let rows = await store.state().aggregates; XCTAssertTrue(rows.isEmpty); let judged = await model.alerts.hasSampled; XCTAssertFalse(judged, "An alert that began then would never be saved")
     }
