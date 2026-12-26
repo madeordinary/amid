@@ -173,6 +173,29 @@ final class BoundaryModelTests: XCTestCase {
         model.togglePause(); model.togglePause(); XCTAssertTrue(model.awaitingFirstSample, "Forgotten later, it could be the new reading's time")
         model.togglePause()
     }
+    func testAReadingThatNeverComesIsNotShownAsCurrent() async {
+        var chosen = HistorySettings(retention: .week); chosen.numericMenuMetric = "memory"; await seed(chosen); let (model, _) = await open(); model.fullWindowVisible = true
+        await model.refresh(); XCTAssertTrue(model.readingsAreLive); XCTAssertNotEqual(model.menuTitle, "—"); XCTAssertTrue(model.overviewPresentation.live)
+        model.checkReadingAge(now: Date().addingTimeInterval(29)); XCTAssertTrue(model.readingsAreLive)
+        model.checkReadingAge(now: Date().addingTimeInterval(40)); XCTAssertFalse(model.readingsAreLive); XCTAssertFalse(model.overviewPresentation.live)
+        XCTAssertEqual(model.menuTitle, "—"); XCTAssertEqual(model.statusTitle, "Sample stale"); XCTAssertEqual(model.overviewStatusTitle, "Sample stale")
+        await model.refresh(); XCTAssertTrue(model.readingsAreLive); XCTAssertNotEqual(model.menuTitle, "—")
+        model.checkReadingAge(now: Date().addingTimeInterval(40)); model.togglePause(); XCTAssertFalse(model.readingsAreLate, "Nothing is expected while paused")
+    }
+    func testWakingUpBehindTheLockScreenMeasuresNothing() async {
+        await seed(.init(retention: .week)); let (model, _) = await open()
+        await model.setSuspension("sleep", enabled: true); await model.macDidWake(session: ["CGSSessionScreenIsLocked": true])
+        XCTAssertFalse(model.sleeping); XCTAssertTrue(model.locked); XCTAssertTrue(model.snapshot.processes.isEmpty)
+        await model.setSuspension("screen", enabled: false); XCTAssertFalse(model.locked); XCTAssertFalse(model.snapshot.processes.isEmpty)
+        await model.setSuspension("sleep", enabled: true); await model.macDidWake(session: [:]); XCTAssertFalse(model.locked); XCTAssertFalse(model.snapshot.processes.isEmpty)
+    }
+    func testSwitchesFollowWhatSystemSettingsSay() async {
+        var chosen = HistorySettings(retention: .week); chosen.launchAtLogin = true; chosen.notificationsEnabled = true; await seed(chosen); let notifier = FakeNotifier(), (model, store) = await open(notifier: notifier)
+        await model.matchSystemSettings(opensAtLogin: true); XCTAssertTrue(model.settings.launchAtLogin); XCTAssertTrue(model.settings.notificationsEnabled)
+        notifier.allows = false; await model.matchSystemSettings(opensAtLogin: false)
+        XCTAssertFalse(model.settings.launchAtLogin); XCTAssertFalse(model.settings.notificationsEnabled); let saved = await store.metadata().settings; XCTAssertEqual(saved, model.settings)
+        notifier.allows = true; await model.matchSystemSettings(opensAtLogin: true); XCTAssertTrue(model.settings.launchAtLogin); XCTAssertFalse(model.settings.notificationsEnabled, "Allowed is not the same as wanted")
+    }
     func testClearDuringAResumeLeavesNothingResuming() async {
         await seed(.init(retention: .week, paused: true)); let (model, _) = await open()
         model.togglePause(); XCTAssertEqual(model.statusTitle, "Resuming")

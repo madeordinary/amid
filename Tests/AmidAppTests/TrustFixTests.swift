@@ -10,6 +10,7 @@ final class FakeNotifier: AlertNotifier {
     var shown: Set<String> = [], requests = 0, allows = true
     var whileAdding: (() async -> Void)?
     func requestAuthorization() async throws -> Bool { requests += 1; return allows }
+    func isAuthorized() async -> Bool { allows }
     func add(id: String, title: String, body: String) async throws { await whileAdding?(); shown.insert(id) }
     func withdraw(_ ids: [String]) { shown.subtract(ids) }
     func delivered() async -> [String] { Array(shown) }

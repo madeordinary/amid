@@ -6,6 +6,7 @@ import UserNotifications
 @MainActor
 protocol AlertNotifier: AnyObject {
     func requestAuthorization() async throws -> Bool
+    func isAuthorized() async -> Bool
     func add(id: String, title: String, body: String) async throws
     func withdraw(_ ids: [String])
     func delivered() async -> [String]
@@ -18,6 +19,7 @@ final class SystemAlertNotifier: AlertNotifier {
     /// The notification center needs an app bundle; `swift run` and test hosts have none.
     static func isSupported(_ bundle: Bundle = .main) -> Bool { bundle.bundleURL.pathExtension == "app" && bundle.bundleIdentifier != nil }
     func requestAuthorization() async throws -> Bool { try await center.requestAuthorization(options: [.alert, .sound]) }
+    func isAuthorized() async -> Bool { ![.denied, .notDetermined].contains(await center.notificationSettings().authorizationStatus) }
     func add(id: String, title: String, body: String) async throws {
         let content = UNMutableNotificationContent()
         content.title = title; content.body = body

@@ -92,7 +92,7 @@ struct SettingsScreen: View {
                 }
             }.disabled(model.settingsLocked)
             Section("Keep awake") {
-                if model.keepAwake.hasBattery {
+                if model.hasBattery {
                     Picker("Stop at battery level", selection: Binding(get: { model.settings.keepAwakeBatteryFloor }, set: { model.setKeepAwakeBatteryFloor($0) })) {
                         ForEach(Array(stride(from: KeepAwakePolicy.batteryFloors.lowerBound, through: KeepAwakePolicy.batteryFloors.upperBound, by: 10)), id: \.self) { floor in
                             Text(verbatim: (Double(floor) / 100).formatted(.percent.precision(.fractionLength(0)))).tag(floor)
@@ -100,7 +100,7 @@ struct SettingsScreen: View {
                     }
                 }
                 Text("Start it from the menu bar panel or the Agents screen. It always has an end time, and ends when you quit Amid.").font(.callout).foregroundStyle(.secondary)
-                Text(verbatim: keepAwakeLimits(hasBattery: model.keepAwake.hasBattery, floor: model.settings.keepAwakeBatteryFloor)).font(.caption).foregroundStyle(.secondary)
+                Text(verbatim: keepAwakeLimits(hasBattery: model.hasBattery, floor: model.settings.keepAwakeBatteryFloor)).font(.caption).foregroundStyle(.secondary)
             }.disabled(model.settingsLocked)
             Section("Alert rules") {
                 ForEach(AlertCategory.allCases, id: \.rawValue) { category in
@@ -145,6 +145,7 @@ struct SettingsScreen: View {
                 Text("Amid doesn't measure the GPU, temperatures, disk or network use per app, or what runs inside a container.")
             }.font(.callout)
         }.formStyle(.grouped).disabled(model.settingsLoading)
+            .task { await model.matchSystemSettings() }
             .confirmsHistoryDeletion($pendingDeletion, model: model)
             .sheet(isPresented: $showDiagnostics) { DiagnosticsScreen(model: model) }
             .confirmationDialog("Clear history?", isPresented: $clearConfirm, titleVisibility: .visible) {

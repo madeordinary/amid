@@ -167,8 +167,8 @@ struct HistoryScreen: View {
     /// Gaps, cadence changes and RSS fallback stay visible without opening the details table.
     @ViewBuilder
     private func badges(_ points: [HistoryAggregate]) -> some View {
-        let gaps = points.filter { $0.gapSeconds > 0 }
-        let gapSeconds = gaps.reduce(0.0) { $0 + $1.gapSeconds }
+        let gaps = points.gaps(since: Date().addingTimeInterval(-model.historyHours * 3600))
+        let gapSeconds = gaps.reduce(0, +)
         let cadences = points.reduce(into: Set<Double>()) { $0.formUnion($1.cadences) }
         let rss = points.filter { $0.memoryMethods.contains(.rss) }.count
         let partial = points.filter(\.partial).count
@@ -177,6 +177,17 @@ struct HistoryScreen: View {
             StatusBadge(text: localizedFormat("Measured every %@", historyCadence(cadences)), symbol: "metronome")
             if rss > 0 { StatusBadge(text: localizedFormat("Resident memory (RSS) in %ld rows", rss), symbol: "exclamationmark.circle") }
             if partial > 0 { StatusBadge(text: localizedFormat("Some readings missing in %ld rows", partial), symbol: "circle.lefthalf.filled") }
+        }
+    }
+}
+
+extension [HistoryAggregate] {
+    /// Seconds nobody measured, one value per interruption. A row carries the whole time since the one before it, which may
+    /// have begun before the range that is shown.
+    func gaps(since: Date) -> [Double] {
+        compactMap { row in
+            let shown = Swift.min(row.gapSeconds, row.start.addingTimeInterval(row.resolution).timeIntervalSince(since))
+            return shown > 0 ? shown : nil
         }
     }
 }

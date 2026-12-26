@@ -37,7 +37,7 @@ final class AgentsScreenTests: XCTestCase {
     func testARowSaysWhereQuietAndWhatIsMissing() {
         XCTAssertEqual(row(session(1, "/work/shop", folder: "apps/web")).place, "Claude Code in apps/web"); XCTAssertEqual(row(session(1, "/work/shop")).place, "Claude Code")
         XCTAssertNil(row(session(1, nil, quiet: 299)).quiet, "Only a pause"); XCTAssertEqual(row(session(1, nil, quiet: 14 * 60 + 20)).quiet, "14 min")
-        XCTAssertEqual(row(session(1, nil)).memory, "400 MB"); XCTAssertEqual(row(session(1, nil, unread: 2)).memory, "400 MB+"); XCTAssertEqual(row(session(1, nil, cpu: nil)).cpu(cores: 8), "0.0%")
+        XCTAssertEqual(row(session(1, nil)).memory, "400 MB"); XCTAssertEqual(row(session(1, nil, unread: 2)).memory, "400 MB+"); XCTAssertEqual(row(session(1, nil, cpu: nil)).cpu(cores: 8), "0.0%+")
         XCTAssertEqual(shareText(nil, cores: 8), "—")
         var hidden = session(1, nil).processes; for i in hidden.indices { hidden[i].memoryBytes = nil }
         let unknown = row(AgentSession(tool: .claudeCode, root: hidden[0], processes: hidden)); XCTAssertEqual(unknown.memory, "Unavailable"); XCTAssertEqual(unknown.memoryDetail, "Unavailable")
@@ -55,7 +55,7 @@ final class AgentsScreenTests: XCTestCase {
     func testOneSentenceSumsUpTheAgents() {
         let rows = [row(session(10, nil, cpu: 80)), row(session(20, nil, cpu: 0))]
         XCTAssertEqual(agentsUsage(rows, cores: 8), "10.0% of this Mac's CPU and 800 MB of memory")
-        XCTAssertEqual(agentsUsage([row(session(10, nil, cpu: 80, unread: 1))], cores: 8), "10.0% of this Mac's CPU and at least 400 MB of memory"); XCTAssertNil(agentsUsage([], cores: 8))
+        XCTAssertEqual(agentsUsage([row(session(10, nil, cpu: 80, unread: 1))], cores: 8), "at least 10.0% of this Mac's CPU and at least 400 MB of memory"); XCTAssertNil(agentsUsage([], cores: 8))
         XCTAssertEqual(agentsCount(2, live: true), "2 agents running"); XCTAssertEqual(agentsCount(2, live: false), "2 agents when monitoring stopped")
         XCTAssertEqual(agentsCount(0, live: true), "No agents running"); XCTAssertEqual(agentsCount(0, live: false), "No agents when monitoring stopped")
     }
@@ -83,10 +83,37 @@ final class AgentsScreenTests: XCTestCase {
         XCTAssertTrue(momentText(base, now: base).hasPrefix("at ")); XCTAssertTrue(momentText(base, now: base.addingTimeInterval(3 * 86400)).hasPrefix("on "))
     }
     func testADismissedLeftoverStaysHiddenAndOthersStay() {
-        let model = model(); XCTAssertTrue(model.leftovers.isEmpty); model.dismissLeftover("s")
-        model.showAgentsForTesting(activity([leftover([process(1)])])); XCTAssertTrue(model.leftovers.isEmpty)
+        let model = model(); XCTAssertTrue(model.leftovers.isEmpty)
+        model.showAgentsForTesting(activity([leftover([process(1)])])); model.dismissLeftover("s"); XCTAssertTrue(model.leftovers.isEmpty)
         model.showAgentsForTesting(activity([leftover([process(1)]), AgentLeftover(sessionID: "t", tool: .codex, projectPath: nil, lastSeen: base, endedBy: base, processes: [process(2)])]))
         XCTAssertEqual(model.leftovers.map(\.id), ["t"])
+    }
+    func testADismissedLeftoverComesBackForWhatNobodyHasSeen() {
+        let model = model(), server = process(1, ports: [3000]); model.snapshot = Snapshot(timestamp: Date(timeIntervalSince1970: 1100), cadence: 5, availability: .available)
+        func show(_ processes: [ProcessSample]) -> Int { model.showAgentsForTesting(activity([leftover(processes)])); return model.leftovers.count }
+        XCTAssertEqual(show([server, process(2)]), 1); model.dismissLeftover("s")
+        XCTAssertEqual(show([server, process(2)]), 0); XCTAssertEqual(show([server]), 0, "Less than before is nothing new")
+        XCTAssertEqual(show([server, process(3)]), 0, "Started a minute ago; helpers come and go")
+        XCTAssertEqual(show([server, process(3, ports: [4000])]), 1, "Another port is open"); XCTAssertEqual(show([process(1, ports: [3000, 3001])]), 1)
+        model.snapshot.timestamp = Date(timeIntervalSince1970: 1003 + 600); XCTAssertEqual(show([server, process(3)]), 1, "It stayed too")
+        model.dismissLeftover("s"); XCTAssertEqual(show([server, process(3)]), 0)
+    }
+    func testSearchHidesLeftoversTooAndOpeningAnAgentEndsIt() {
+        let left = leftover([process(1, ports: [4000])]), model = model(), before = model.agentNavigationRevision
+        for found in ["", "claude", "SHOP", "4000", "node"] { XCTAssertTrue(left.matches(found, project: "shop"), found) }
+        XCTAssertFalse(left.matches("storefront", project: "shop")); XCTAssertFalse(left.matches("shop", project: nil))
+        model.openAgent("s"); XCTAssertNotEqual(model.agentNavigationRevision, before)
+    }
+    func testWhatCouldNotBeReadIsSaid() {
+        let whole = row(session(1, nil, ports: [])), part = row(session(1, nil, unread: 1)), unknown = row(session(1, nil, cpu: nil, unread: 0))
+        XCTAssertEqual(whole.cpu(cores: 1), "10.0%"); XCTAssertEqual(whole.portsSeen, "None"); XCTAssertEqual(whole.cpuDetail(cores: 1), "10.0%")
+        XCTAssertEqual(part.cpu(cores: 1), "10.0%+"); XCTAssertEqual(part.cpuDetail(cores: 1), "at least 10.0%"); XCTAssertEqual(part.portsSeen, "Some ports can't be read")
+        XCTAssertEqual(unknown.cpu(cores: 1), "0.0%+", "The agent itself has no reading")
+        var denied = session(1, "/work/shop").processes; denied[1].portAvailability = .denied
+        let snapshot = Snapshot(timestamp: base, processes: denied, cadence: 5, expectedCadence: 5, availability: .available)
+        let value = OverviewPresentation(snapshot: snapshot, applications: [], projects: [ResourceGroup(id: "/work/shop", name: "shop", processes: denied)], agents: [row(AgentSession(tool: .claudeCode, root: denied[0], processes: denied))])
+        XCTAssertEqual(value.agents.first?.portsRead, false); XCTAssertEqual(value.projects.first?.portsRead, false)
+        XCTAssertEqual(agentsUsage([part], cores: 1), "at least 10.0% of this Mac's CPU and at least 400 MB of memory")
     }
     func testOldAgentsAreNotShownAfterALongPause() async {
         let model = model(), now = Date(); model.settings.retention = .week
@@ -119,6 +146,12 @@ final class AgentsScreenTests: XCTestCase {
         XCTAssertEqual(model.keepAwake.choice, .oneHour); XCTAssertEqual(model.menuSymbol, "cup.and.saucer.fill"); XCTAssertTrue(model.menuAccessibilityValue.contains("Awake until"))
         model.settings.paused = true; XCTAssertEqual(model.menuSymbol, "pause.circle"); XCTAssertTrue(model.menuAccessibilityValue.contains("Awake until"), "Still said while paused")
         model.keepAwake.stop(); XCTAssertNil(model.keepAwake.choice); XCTAssertEqual(model.menuAccessibilityValue, "Monitoring paused")
+    }
+    func testNotEvenTheBatteryIsReadBeforeTheFirstChoice() {
+        final class Count { var reads = 0 }; let count = Count()
+        let model = AppModel(arguments: ["Amid"], keepAwake: KeepAwakeController(holder: Hold(), reading: { count.reads += 1; return PowerReading(onBattery: false, batteryPercent: 80, heat: .nominal, hasBattery: true) }))
+        XCTAssertFalse(model.hasBattery); XCTAssertEqual(count.reads, 0)
+        model.settings.retention = .week; XCTAssertTrue(model.hasBattery); XCTAssertEqual(count.reads, 1)
     }
     func testABatteryFloorAppliesToTheRunningSession() {
         let reading = PowerReading(onBattery: true, batteryPercent: 35, heat: .nominal, hasBattery: true)

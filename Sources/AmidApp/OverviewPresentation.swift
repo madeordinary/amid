@@ -5,7 +5,7 @@ import AmidCore
 struct OverviewPresentation {
     struct AgentLine: Identifiable {
         var id: String, name: String, place: String, running: String, quiet: String?
-        var cpuPercent: Double?, memory: String, ports: String?
+        var cpu: String, spokenCPU: String, memory: String, ports: String?, portsRead: Bool
     }
     struct ApplicationRow: Identifiable {
         var id: String
@@ -23,6 +23,7 @@ struct OverviewPresentation {
         var cpuPercent: Double?
         /// Distinct listening ports, numerically ascending (IPv4 and IPv6 listeners on one port count once).
         var portNumbers: [UInt16]
+        var portsRead: Bool
         var ports: String { portNumbers.map(String.init).joined(separator: ", ") }
     }
     var system = SystemSnapshot()
@@ -64,10 +65,11 @@ struct OverviewPresentation {
             ApplicationRow(id: group.id, name: group.name, kind: group.kind, processCount: group.processes.count,
                            memoryMethod: group.memoryMethod, memoryBytes: group.memoryBytes, cpuPercent: group.cpuPercent)
         }
+        let cores = snapshot.system.logicalCPUCount
         agentCount = rows.count
-        agentUsage = agentsUsage(rows, cores: snapshot.system.logicalCPUCount); self.live = live
+        agentUsage = agentsUsage(rows, cores: cores); self.live = live
         agents = AgentRow.busiest(rows).prefix(5).map {
-            AgentLine(id: $0.id, name: $0.name, place: $0.place, running: durationText($0.age), quiet: $0.quiet, cpuPercent: $0.usage.cpuPercent, memory: $0.memory, ports: $0.ports)
+            AgentLine(id: $0.id, name: $0.name, place: $0.place, running: durationText($0.age), quiet: $0.quiet, cpu: $0.cpu(cores: cores), spokenCPU: $0.usage.cpuPercent == nil ? localized("Unavailable") : $0.cpuDetail(cores: cores), memory: $0.memory, ports: $0.ports, portsRead: $0.portsRead)
         }
         leftRunning = leftRunningText(leftovers, now: snapshot.timestamp); leftRunningID = leftovers.first?.id
         holders = MemoryHolder.largest(4, applications: applications, sessions: rows.map(\.session))
@@ -83,12 +85,11 @@ struct OverviewPresentation {
         busiest = measured.prefix(4).map { row($0.group) }
         self.projects = projects.prefix(4).map {
             ProjectRow(id: $0.id, name: $0.name, memoryBytes: $0.memoryBytes, cpuPercent: $0.cpuPercent,
-                       portNumbers: Self.distinctPorts($0.processes))
+                       portNumbers: Self.distinctPorts($0.processes), portsRead: $0.processes.allSatisfy { $0.portAvailability == .available })
         }
-        let cores = Double(max(1, snapshot.system.logicalCPUCount))
         var raw = 0.0, known = false
         for group in applications { if let cpu = group.cpuPercent { raw += cpu; known = true } }
-        attributedCPU = known ? raw / cores : nil
+        attributedCPU = known ? raw / Double(max(1, cores)) : nil
         inaccessibleCount = snapshot.inaccessibleCount
         groupCount = applications.count
         projectCount = projects.count

@@ -28,6 +28,11 @@ final class PolishTests: XCTestCase {
         XCTAssertEqual(runs([point(0, resolution: 5), point(20.0 / 60, resolution: 5, cpu: nil), point(40.0 / 60, resolution: 5)]), [0, 1], "Too short a time to count as a gap, but nothing was read")
         XCTAssertEqual(runs([point(0, resolution: 2), point(0.5, resolution: 10)]), [0, 0], "Measured less often is still measured")
     }
+    func testAnInterruptionCountsOnlyInsideTheRangeShown() {
+        var night = point(480), late = point(500); night.gapSeconds = 8 * 3600; late.gapSeconds = 30
+        XCTAssertEqual([night, point(481), late].gaps(since: point(451).start), [1800, 30], "Asleep for eight hours, 30 minutes of them in this range")
+        XCTAssertEqual([night].gaps(since: point(-100).start), [8 * 3600]); XCTAssertTrue([point(1)].gaps(since: point(0).start).isEmpty)
+    }
     func testOnlyRunningAppsHaveTheirOwnIcon() throws {
         let icons = AppIcons()
         XCTAssertNil(icons.image(for: "executable:/opt/homebrew/bin/node")); XCTAssertNil(icons.image(for: "bundle:/Applications/Not Running.app"))

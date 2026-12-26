@@ -21,17 +21,28 @@ final class AppModel {
     private(set) var agents = AgentActivity()
     @ObservationIgnored var agentTracker = AgentTracker()
     let keepAwake: KeepAwakeController
-    /// Hidden until Amid quits. An ended agent never comes back under the same ID.
-    private var dismissedLeftovers: Set<String> = []
-    var leftovers: [AgentLeftover] { agents.leftovers.filter { !dismissedLeftovers.contains($0.id) } }
-    private func forgetAgents() { agentTracker.reset(); dismissedLeftovers = []; selectedAgentID = nil }
+    /// What was running when it was hidden, until Amid quits. An ended agent never comes back under the same ID.
+    private var dismissedLeftovers: [String: (processes: Set<ProcessIdentity>, ports: Set<UInt16>)] = [:]
+    var leftovers: [AgentLeftover] { agents.leftovers.filter { !isDismissed($0) } }
+    /// What stayed can go on to open another port or start something that stays too, and nobody has seen that yet.
+    private func isDismissed(_ leftover: AgentLeftover) -> Bool {
+        guard let seen = dismissedLeftovers[leftover.id] else { return false }
+        return leftover.processes.allSatisfy { process in
+            process.endpoints.allSatisfy { seen.ports.contains($0.port) }
+                && (seen.processes.contains(process.identity) || snapshot.timestamp.timeIntervalSince(process.identity.startDate) < AgentTracker.grace)
+        }
+    }
+    private func forgetAgents() { agentTracker.reset(); dismissedLeftovers = [:]; selectedAgentID = nil }
     /// With history Off nothing may outlive a lock. Notifications name apps, so they go too; one still on its way is dropped when it arrives.
     func forgetWithoutHistory() {
         forgetAgents(); AppIcons.shared.forget(); selectedProcess = nil; selectedGroupID = nil; historyEntity = "system"
         notificationEpoch += 1; notifier?.withdrawAll(); dismissedAlertIDs.removeAll(); alertEvents = []
     }
     @ObservationIgnored private var suspensionWork: Task<Void, Never>?
-    func dismissLeftover(_ id: String) { dismissedLeftovers.insert(id) }
+    func dismissLeftover(_ id: String) {
+        guard let leftover = agents.leftovers.first(where: { $0.id == id }) else { return }
+        dismissedLeftovers[id] = (Set(leftover.processes.map(\.identity)), Set(leftover.listeners.map(\.port)))
+    }
     /// Tests show made-up agents without sampling this Mac.
     func showAgentsForTesting(_ activity: AgentActivity, applications groups: [ResourceGroup] = [], projects folders: [ResourceGroup] = []) { agents = activity; applications = groups; projects = folders }
     var selectedAgentID: String?
@@ -43,14 +54,37 @@ final class AppModel {
         historyHours = [1.0, 24, 168].first { now.timeIntervalSince(start) < $0 * 3600 * 0.9 } ?? 720
         historyEntity = entity; destination = .history
     }
-    /// False while paused or without a reading: what is on screen is then the last known state, not what is happening now.
-    var readingsAreLive: Bool { !paused && !resuming && snapshot.availability == .available }
+    /// False while paused or without a new reading: what is on screen is then the last known state, not what is happening now.
+    var readingsAreLive: Bool { !paused && !resuming && !readingsAreLate && snapshot.availability == .available }
+    /// No new reading for much longer than usual, as when this Mac is too busy. Changes only when that does.
+    private(set) var readingsAreLate = false
+    @ObservationIgnored private var lateWatch: Task<Void, Never>?
+    private var lateAfter: TimeInterval { max(30, cadence * 3) }
+    func checkReadingAge(now: Date = Date()) {
+        let late = lastRefresh.map { now.timeIntervalSince($0) > lateAfter } ?? false
+        if readingsAreLate != late { readingsAreLate = late; updateOverviewPresentation() }
+    }
+    /// On its own, because a reading that never comes can't say that it is late.
+    private func watchReadingAge() {
+        lateWatch = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                self.checkReadingAge()
+                let left = self.lastRefresh.map { self.lateAfter - Date().timeIntervalSince($0) } ?? self.lateAfter
+                try? await Task.sleep(for: .seconds(max(5, left + 1)), tolerance: .seconds(2))
+            }
+        }
+    }
     /// After a pause, until the first new reading: what is on screen is still from before.
     private var resuming = false
+    /// Read only once monitoring was chosen, because Amid promises to measure nothing before that.
+    var hasBattery: Bool { settings.retention != nil && keepAwake.hasBattery }
     var awaitingFirstSample: Bool { !paused && !sleeping && !locked && !clearingHistory && lastRefresh == nil }
     /// Every running agent, the one that started first on top.
     var agentRows: [AgentRow] { agents.sessions.map { AgentRow($0, name: agentName($0.projectPath), now: snapshot.timestamp) } }
-    func openAgent(_ id: String?) { if let id { selectedAgentID = id }; destination = .agents }
+    /// Counts openings from elsewhere, which must not land behind a search that hides the agent.
+    private(set) var agentNavigationRevision = 0
+    func openAgent(_ id: String?) { if let id { selectedAgentID = id }; destination = .agents; agentNavigationRevision += 1 }
     func agentName(_ projectPath: String?) -> String {
         projectPath.map { alias($0, fallback: URL(fileURLWithPath: $0).lastPathComponent) } ?? localized("No project")
     }
@@ -153,7 +187,7 @@ final class AppModel {
         if resuming { return localized("Resuming") }
         let system = overviewPresentation.system
         let presentedCadence = SamplingPolicy.cadence(detailVisible: detailVisible, onBattery: system.battery?.onBattery == true, thermal: system.thermalState)
-        if let timestamp = overviewPresentation.timestamp, Date().timeIntervalSince(timestamp) > max(30, presentedCadence * 3) { return localized("Sample stale") }
+        if readingsAreLate || overviewPresentation.timestamp.map({ Date().timeIntervalSince($0) > max(30, presentedCadence * 3) }) ?? false { return localized("Sample stale") }
         return overviewPresentation.availability == .available ? localized("Monitoring locally") : localized("Measurements unavailable")
     }
     var detailVisible: Bool { fullWindowVisible && (destination != .overview || selectedProcess != nil) }
@@ -203,7 +237,7 @@ final class AppModel {
     private var dismissedAlertIDs: Set<UUID> = []
     /// The last sample whose 15 minutes ran out with history Off, so its traces are forgotten once.
     private var forgottenSample: Date?
-    private var lastRefresh: Date?
+    private var lastRefresh: Date? { didSet { checkReadingAge() } }
     /// Update checks and installs. The updater is created on first use and never for verification launches.
     private(set) var updateStatus: UpdateStatus
     private let makeUpdater: (@MainActor () -> (any UpdateService)?)?
@@ -292,7 +326,7 @@ final class AppModel {
         if sleeping { return localized("Sleeping") }
         if paused { return localized("Monitoring paused") }
         if resuming { return localized("Resuming") }
-        if let lastRefresh, Date().timeIntervalSince(lastRefresh) > max(30, cadence * 3) { return localized("Sample stale") }
+        if readingsAreLate || lastRefresh.map({ Date().timeIntervalSince($0) > lateAfter }) ?? false { return localized("Sample stale") }
         if snapshot.availability == .available { return localized("Monitoring locally") }
         return localized("Measurements unavailable")
     }
@@ -304,8 +338,8 @@ final class AppModel {
         // Check the preference first: icon-only mode must not observe the per-sample snapshot.
         let metric = settings.numericMenuMetric
         guard ["cpu", "memory", "both"].contains(metric) else { return "" }
-        // The last numbers are not current while paused.
-        guard !paused else { return "—" }
+        // The last numbers are not current while paused, or when no new ones come.
+        guard !paused, !readingsAreLate else { return "—" }
         // A cleared snapshot (sleep, lock, pause expiry) has no readings, so both fall back to a dash.
         let memory = { self.snapshot.system.memory.used.map(bytes) ?? "—" }
         let cpu = { compactPercent(self.snapshot.system.cpuPercent) }
@@ -392,6 +426,7 @@ final class AppModel {
         // A quit that began during startup must not leave a benchmark or sampling loop behind.
         guard !quitting else { return }
         if settings.retention != nil { startRequestedBenchmark() }
+        watchReadingAge()
         loop = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { break }
@@ -873,7 +908,8 @@ final class AppModel {
             // The previewed owner is checked against exclusions too: the target may have left every later snapshot.
             await store?.recordAction(ActionRecord(operation: "gracefulStop", result: result.message, targetID: result.targetID),
                                       applicationID: preview.process.applicationID, projectPath: preview.process.projectPath)
-            if !quitting { await refresh() }
+            // Its ports may be gone while it still runs, so nothing remembered about it is shown again.
+            if !quitting { await refreshNow() }
         }
         return result
     }
@@ -895,6 +931,17 @@ final class AppModel {
             if enabled { try SMAppService.mainApp.register() } else { try await SMAppService.mainApp.unregister() }
             settings.launchAtLogin = enabled; await saveSettings()
         } catch { self.error = localized("Launch at login could not be changed. Review Login Items in System Settings.") }
+    }
+    /// Both can be changed in System Settings too. Opening at login is what macOS says it is; notifications that are allowed
+    /// may still not be wanted, so those are only ever turned off here.
+    func matchSystemSettings(opensAtLogin: Bool = SMAppService.mainApp.status == .enabled) async {
+        guard !settingsLocked, !quitting else { return }
+        let allowed = settings.notificationsEnabled ? await notifier?.isAuthorized() ?? true : true
+        guard !settingsLocked, !quitting else { return }
+        var matched = settings
+        matched.launchAtLogin = opensAtLogin
+        if !allowed { matched.notificationsEnabled = false }
+        if matched != settings { settings = matched; await saveSettings() }
     }
     /// "Sustained CPU · Xcode": the rule plus the entity it is about, with the user's alias when there is one.
     func alertHeadline(_ event: AlertEvent) -> String {
@@ -928,11 +975,17 @@ final class AppModel {
             MainActor.assumeIsolated { self?.keepAwake.macWillSleep() }
             Task { @MainActor in await self?.setSuspension("sleep", enabled: true) }
         })
-        observers.append(center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in Task { @MainActor in await self?.setSuspension("sleep", enabled: false) } })
+        observers.append(center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in Task { @MainActor in await self?.macDidWake() } })
         observers.append(center.addObserver(forName: NSWorkspace.sessionDidResignActiveNotification, object: nil, queue: .main) { [weak self] _ in Task { @MainActor in await self?.setSuspension("session", enabled: true) } })
         observers.append(center.addObserver(forName: NSWorkspace.sessionDidBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in Task { @MainActor in await self?.setSuspension("session", enabled: false) } })
         observers.append(DistributedNotificationCenter.default().addObserver(forName: NSNotification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in Task { @MainActor in await self?.setSuspension("screen", enabled: true) } })
         observers.append(DistributedNotificationCenter.default().addObserver(forName: NSNotification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in Task { @MainActor in await self?.setSuspension("screen", enabled: false) } })
+    }
+    /// The screen may have locked on the way to sleep without Amid being told, and then waking up must not start measuring.
+    /// The unlock is always told.
+    func macDidWake(session: [String: Any]? = CGSessionCopyCurrentDictionary() as? [String: Any]) async {
+        if session?["CGSSessionScreenIsLocked"] as? Bool == true, !screenLocked { await setSuspension("screen", enabled: true) }
+        await setSuspension("sleep", enabled: false)
     }
     func setSuspension(_ reason: String, enabled: Bool) async {
         if enabled { benchmarkSession?.invalidate("Monitoring suspended: " + reason) }
@@ -1073,7 +1126,7 @@ final class AppModel {
         if let phase = benchmarkSession?.evidence.phase { pipelineProfile?.finish(benchmarkPhase:phase.rawValue) }
         keepAwake.stop()
         quitFromGeneration = generation
-        generation += 1; loop?.cancel(); benchmarkTask?.cancel()
+        generation += 1; loop?.cancel(); lateWatch?.cancel(); benchmarkTask?.cancel()
         selectedProcess = nil; selectedGroupID = nil
         historyEntity = "system"
         // A confirmed Clear or Stop already under way finishes first: the Clear must reach the store before the final

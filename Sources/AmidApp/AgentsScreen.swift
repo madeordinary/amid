@@ -20,17 +20,25 @@ struct AgentRow: Identifiable {
     /// Below five minutes it is only a pause.
     var quiet: String? { session.quietSince.map { now.timeIntervalSince($0) }.flatMap { $0 >= 300 ? durationText($0) : nil } }
     var ports: String? { portList(session.listeners) }
+    var portsRead: Bool { session.unreadCount == 0 && session.processes.allSatisfy { $0.portAvailability == .available } }
+    var portsSeen: String { ports ?? localized(portsRead ? "None" : "Some ports can't be read") }
+    var cpuIncomplete: Bool { usage.cpuPercent != nil && (session.unreadCount > 0 || session.processes.contains { $0.cpuPercent == nil }) }
     var incomplete: Bool { session.unreadCount > 0 || session.processes.contains { $0.memoryBytes == nil } }
     var memory: String { memoryText(usage) + (atLeast ? "+" : "") }
     private var atLeast: Bool { incomplete && usage.memoryBytes != nil }
     var memoryDetail: String { atLeast ? localizedFormat("at least %@", memoryText(usage)) : memory }
-    func cpu(cores: Int) -> String { shareText(usage.cpuPercent, cores: cores) }
-    func matches(_ search: String) -> Bool {
-        let wanted = search.trimmingCharacters(in: .whitespaces)
-        return wanted.isEmpty || ([name, place, ports ?? ""] + session.processes.map(\.name)).contains { $0.localizedCaseInsensitiveContains(wanted) }
-    }
+    func cpu(cores: Int) -> String { shareText(usage.cpuPercent, cores: cores) + (cpuIncomplete ? "+" : "") }
+    func cpuDetail(cores: Int) -> String { cpuIncomplete ? localizedFormat("at least %@", shareText(usage.cpuPercent, cores: cores)) : cpu(cores: cores) }
+    func matches(_ search: String) -> Bool { found(search, in: [name, place, ports ?? ""] + session.processes.map(\.name)) }
     /// The busiest first; among equals the one that started first, so idle agents keep their places.
     static func busiest(_ rows: [AgentRow]) -> [AgentRow] { rows.sorted { ($1.cpuSort, $0.session.startedAt, $0.id) < ($0.cpuSort, $1.session.startedAt, $1.id) } }
+}
+private func found(_ search: String, in texts: [String]) -> Bool {
+    let wanted = search.trimmingCharacters(in: .whitespaces)
+    return wanted.isEmpty || texts.contains { $0.localizedCaseInsensitiveContains(wanted) }
+}
+extension AgentLeftover {
+    func matches(_ search: String, project: String?) -> Bool { found(search, in: [tool.title, project ?? "", portList(listeners) ?? ""] + processes.map(\.name)) }
 }
 func agentsCount(_ count: Int, live: Bool) -> String {
     if count == 0 { return live ? localized("No agents running") : localized("No agents when monitoring stopped") }
@@ -40,7 +48,7 @@ func agentsCount(_ count: Int, live: Bool) -> String {
 func agentsUsage(_ rows: [AgentRow], cores: Int) -> String? {
     let all = ResourceGroup(id: "agents", name: "", processes: rows.flatMap(\.session.processes))
     guard let cpu = all.cpuPercent, all.memoryBytes != nil else { return nil }
-    return localizedFormat("%@ of this Mac's CPU and %@ of memory", macShare(cpu, cores: cores), rows.contains(where: \.incomplete) ? localizedFormat("at least %@", memoryText(all)) : memoryText(all))
+    return localizedFormat("%@ of this Mac's CPU and %@ of memory", rows.contains(where: \.cpuIncomplete) ? localizedFormat("at least %@", macShare(cpu, cores: cores)) : macShare(cpu, cores: cores), rows.contains(where: \.incomplete) ? localizedFormat("at least %@", memoryText(all)) : memoryText(all))
 }
 
 struct AgentsScreen: View {
@@ -49,13 +57,14 @@ struct AgentsScreen: View {
     @State private var sortOrder = [KeyPathComparator(\AgentRow.cpuSort, order: .reverse)]
     var body: some View {
         // Hidden: no live rows, like the other screens.
-        let leftovers = model.fullWindowVisible ? model.leftovers : []
+        let allLeftovers = model.fullWindowVisible ? model.leftovers : []
+        let leftovers = allLeftovers.filter { $0.matches(search, project: $0.projectPath.map(model.agentName)) }
         let all = model.fullWindowVisible ? model.agentRows.sorted(using: sortOrder) : []
         let rows = all.filter { $0.matches(search) }
         VStack(alignment: .leading, spacing: 14) {
             KeepAwakeNote(keepAwake: model.keepAwake)
             if !model.fullWindowVisible { Spacer(minLength: 0) }
-            else if all.isEmpty && leftovers.isEmpty { nothing.frame(maxHeight: .infinity) }
+            else if all.isEmpty && allLeftovers.isEmpty { nothing.frame(maxHeight: .infinity) }
             else {
                 GeometryReader { geometry in
                     HStack(alignment: .top, spacing: 18) {
@@ -64,15 +73,16 @@ struct AgentsScreen: View {
                             if !leftovers.isEmpty { leftRunning(leftovers) }
                             if all.isEmpty { nothing } else { running(rows, of: all.count) }
                         }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                        details(all, leftovers).frame(width: min(420, max(280, geometry.size.width * 0.4)))
+                        details(rows, leftovers).frame(width: min(420, max(280, geometry.size.width * 0.4)))
                     }
                 }
             }
         }.padding(24)
-            .onChange(of: all.map(\.id) + leftovers.map(\.id), initial: true) { _, ids in
+            .onChange(of: rows.map(\.id) + leftovers.map(\.id), initial: true) { _, ids in
                 // Chosen once, so the details don't jump to another agent when the order changes.
                 if let first = ids.first, !ids.contains(model.selectedAgentID ?? "") { model.selectedAgentID = first }
             }
+            .onChange(of: model.agentNavigationRevision) { search = "" }
     }
     @ViewBuilder
     private var nothing: some View {
@@ -140,6 +150,7 @@ struct AgentsScreen: View {
         VStack(alignment: .leading, spacing: 14) {
             if let leftover = leftovers.first(where: { $0.id == model.selectedAgentID }) { self.leftover(leftover) }
             else if let row = rows.first(where: { $0.id == model.selectedAgentID }) ?? rows.first { agent(row) }
+            else { note(localized("No matches")) }
         }.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(.background, in: RoundedRectangle(cornerRadius: 10)).overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.primary.opacity(0.09)))
     }
@@ -151,8 +162,8 @@ struct AgentsScreen: View {
             Spacer(minLength: 8)
             if let project = session.projectPath { Button("Show project") { model.openGroup(project, projects: true) } }
         }
-        facts([(localized("CPU, share of this Mac"), row.cpu(cores: cores)), (localized("Memory"), row.memoryDetail),
-               (localized("Ports it opened"), row.ports ?? localized("None")), (localized("Processes"), String(session.processes.count + session.unreadCount))])
+        facts([(localized("CPU, share of this Mac"), row.cpuDetail(cores: cores)), (localized("Memory"), row.memoryDetail),
+               (localized("Ports it opened"), row.portsSeen), (localized("Processes"), String(session.processes.count + session.unreadCount))])
         if let quiet = row.quiet { note(localizedFormat("Little CPU use for %@. It may be waiting for you, finished, or waiting for an answer from its service. Amid can only see what your Mac does.", quiet)) }
         if session.unreadCount > 0 {
             note(localizedFormat("%ld of its %ld processes can't be read. Its CPU and memory may be higher, and it may have other ports open.", session.unreadCount, session.processes.count + session.unreadCount))
@@ -170,7 +181,7 @@ struct AgentsScreen: View {
     private func leftover(_ leftover: AgentLeftover) -> some View {
         heading(leftoverTitle(leftover), leftoverOrigin(leftover, project: leftover.projectPath.map { model.agentName($0) }))
         facts([(localized("CPU, share of this Mac"), shareText(leftover.usage.cpuPercent, cores: model.snapshot.system.logicalCPUCount)), (localized("Memory"), memoryText(leftover.usage)),
-               (localized("Open ports"), portList(leftover.listeners) ?? localized("None")), (localized("Processes"), String(leftover.processes.count))])
+               (localized("Open ports"), portList(leftover.listeners) ?? localized(leftover.processes.allSatisfy { $0.portAvailability == .available } ? "None" : "Some ports can't be read")), (localized("Processes"), String(leftover.processes.count))])
         note(localized("Amid can't tell whether you still need this. Dismiss hides it here, and it keeps running."))
         HStack {
             if leftover.processes.count == 1 { Button("Show process") { model.selectedProcess = leftover.processes[0] } }
@@ -236,7 +247,7 @@ struct KeepAwakeNote: View {
 /// The main window's control: the current end time, with the choices behind it.
 struct KeepAwakeMenu: View {
     @Bindable var model: AppModel
-    private var limits: String { keepAwakeLimits(hasBattery: model.keepAwake.hasBattery, floor: model.settings.keepAwakeBatteryFloor) }
+    private var limits: String { keepAwakeLimits(hasBattery: model.hasBattery, floor: model.settings.keepAwakeBatteryFloor) }
     var body: some View {
         Menu {
             KeepAwakeChoices(model: model).disabled(model.settingsLocked)
@@ -280,7 +291,7 @@ struct KeepAwakeSection: View {
                 HStack(spacing: 6) { KeepAwakeChoices(model: model) }.toggleStyle(.button).controlSize(.small).disabled(model.settingsLocked)
             }
             KeepAwakeNote(keepAwake: model.keepAwake)
-            Text(verbatim: keepAwakeLimits(hasBattery: model.keepAwake.hasBattery, floor: model.settings.keepAwakeBatteryFloor))
+            Text(verbatim: keepAwakeLimits(hasBattery: model.hasBattery, floor: model.settings.keepAwakeBatteryFloor))
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }

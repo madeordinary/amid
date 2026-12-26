@@ -116,7 +116,7 @@ struct OverviewScreen: View {
                     Notice(title: model.overviewStatusTitle, detail: localized("These are the last readings, not what is happening now."))
                 }
                 KeepAwakeNote(keepAwake: model.keepAwake)
-                if presentation.availability == .available { agents(presentation, cores: cores) }
+                if presentation.availability == .available { agents(presentation) }
                 VStack(alignment: .leading, spacing: 12) {
                     SectionHeading(title: localized("This Mac"))
                     HStack(alignment: .top, spacing: 12) {
@@ -157,7 +157,7 @@ struct OverviewScreen: View {
                                         Image(systemName: "folder").foregroundStyle(.teal).accessibilityHidden(true)
                                         VStack(alignment: .leading, spacing: 5) {
                                             Text(verbatim: model.alias(project.id, fallback: project.name)).font(.callout.weight(.medium)).lineLimit(1)
-                                            Text(verbatim: project.portNumbers.isEmpty ? localized("No open ports") : localizedFormat(project.portNumbers.count == 1 ? "Port %@" : "Ports %@", project.ports))
+                                            Text(verbatim: project.portNumbers.isEmpty ? localized(project.portsRead ? "No open ports" : "Some ports can't be read") : localizedFormat(project.portNumbers.count == 1 ? "Port %@" : "Ports %@", project.ports))
                                                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
                                         }
                                         Spacer()
@@ -235,7 +235,7 @@ struct OverviewScreen: View {
     }
     // MARK: Agents
     @ViewBuilder
-    private func agents(_ presentation: OverviewPresentation, cores: Int) -> some View {
+    private func agents(_ presentation: OverviewPresentation) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
                 SectionHeading(title: agentsCount(presentation.agentCount, live: presentation.live), subtitle: presentation.agentUsage)
@@ -248,9 +248,9 @@ struct OverviewScreen: View {
                         .font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.vertical, 7).accessibilityHidden(true)
                     ForEach(presentation.agents) { agent in
                         Divider()
-                        Button { model.openAgent(agent.id) } label: { line(agent, cores: cores) }.buttonStyle(.plain)
+                        Button { model.openAgent(agent.id) } label: { line(agent) }.buttonStyle(.plain)
                             .accessibilityElement(children: .ignore).accessibilityLabel(Text(verbatim: agent.name + ", " + agent.place))
-                            .accessibilityValue(Text(verbatim: spoken(agent, cores: cores))).accessibilityAddTraits(.isButton).accessibilityHint(localized("Open agent details"))
+                            .accessibilityValue(Text(verbatim: spoken(agent))).accessibilityAddTraits(.isButton).accessibilityHint(localized("Open agent details"))
                     }
                 }.background(.background, in: RoundedRectangle(cornerRadius: 10)).overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.primary.opacity(0.09)))
             }
@@ -266,19 +266,19 @@ struct OverviewScreen: View {
             }
         }
     }
-    private func line(_ agent: OverviewPresentation.AgentLine, cores: Int) -> some View {
+    private func line(_ agent: OverviewPresentation.AgentLine) -> some View {
         AgentColumns(name: {
             HStack(alignment: .firstTextBaseline, spacing: 7) {
                 Text(verbatim: agent.name).fontWeight(.semibold).lineLimit(1).truncationMode(.middle).layoutPriority(1)
                 Text(verbatim: agent.place).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             }
-        }, running: Text(verbatim: agent.running), quiet: agent.quiet.map { Text(verbatim: localizedFormat("quiet %@", $0)) }, cpu: Text(verbatim: shareText(agent.cpuPercent, cores: cores)),
+        }, running: Text(verbatim: agent.running), quiet: agent.quiet.map { Text(verbatim: localizedFormat("quiet %@", $0)) }, cpu: Text(verbatim: agent.cpu),
            memory: Text(verbatim: agent.memory), ports: Text(verbatim: agent.ports ?? "—"))
             .font(.callout).padding(.vertical, 8).contentShape(Rectangle())
     }
-    private func spoken(_ agent: OverviewPresentation.AgentLine, cores: Int) -> String {
-        [localizedFormat("Running for %@", agent.running), agent.quiet.map { localizedFormat("quiet %@", $0) }, localizedFormat("CPU %@ of Mac", macShare(agent.cpuPercent, cores: cores)),
-         localizedFormat("Memory %@", agent.memory), agent.ports.map { localizedFormat("Ports %@", $0) } ?? localized("No ports opened")].compactMap { $0 }.joined(separator: ", ")
+    private func spoken(_ agent: OverviewPresentation.AgentLine) -> String {
+        [localizedFormat("Running for %@", agent.running), agent.quiet.map { localizedFormat("quiet %@", $0) }, localizedFormat("CPU %@ of Mac", agent.spokenCPU),
+         localizedFormat("Memory %@", agent.memory), agent.ports.map { localizedFormat("Ports %@", $0) } ?? localized(agent.portsRead ? "No ports opened" : "Some ports can't be read")].compactMap { $0 }.joined(separator: ", ")
     }
 
     // MARK: Memory and CPU
