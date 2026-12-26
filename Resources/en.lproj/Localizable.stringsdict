@@ -322,5 +322,37 @@
 			<string>%ld projects</string>
 		</dict>
 	</dict>
+	<key>%ld related alerts and Stop records will be deleted.</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@count@</string>
+		<key>count</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>ld</string>
+			<key>one</key>
+			<string>%ld related alert or Stop record will be deleted.</string>
+			<key>other</key>
+			<string>%ld related alerts and Stop records will be deleted.</string>
+		</dict>
+	</dict>
+	<key>%ld agents when monitoring stopped</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@count@</string>
+		<key>count</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>ld</string>
+			<key>one</key>
+			<string>%ld agent when monitoring stopped</string>
+			<key>other</key>
+			<string>%ld agents when monitoring stopped</string>
+		</dict>
+	</dict>
 </dict>
 </plist>

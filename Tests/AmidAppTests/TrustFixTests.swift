@@ -6,7 +6,7 @@ import CryptoKit
 @testable import AmidApp
 
 @MainActor
-private final class FakeNotifier: AlertNotifier {
+final class FakeNotifier: AlertNotifier {
     var shown: Set<String> = [], requests = 0, allows = true
     var whileAdding: (() async -> Void)?
     func requestAuthorization() async throws -> Bool { requests += 1; return allows }

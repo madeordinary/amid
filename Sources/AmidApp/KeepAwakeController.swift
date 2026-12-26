@@ -39,7 +39,14 @@ final class KeepAwakeController {
     /// The length picked for the running session.
     private(set) var choice: KeepAwakeChoice?
     /// Without an internal battery, the battery and lid rules have nothing to say.
-    @ObservationIgnored private(set) lazy var hasBattery = reading().hasBattery
+    @ObservationIgnored private(set) lazy var hasBattery = power().hasBattery
+    @ObservationIgnored private var sawBattery = false
+    /// A Mac that has shown a battery still has one when macOS lists none for a moment.
+    private func power() -> PowerReading {
+        let now = reading()
+        if now.hasBattery { sawBattery = true }
+        return now.hasBattery || !sawBattery ? now : PowerReading(onBattery: nil, batteryPercent: nil, heat: now.heat, hasBattery: true)
+    }
     @ObservationIgnored private var policy = KeepAwakePolicy()
     @ObservationIgnored private var timer: Task<Void, Never>?
     @ObservationIgnored private let holder: any PowerAssertionHolding
@@ -91,7 +98,7 @@ final class KeepAwakeController {
     func check() {
         guard let session else { return }
         let now = clock(), elapsed = steadyClock() - steadyStart
-        if let reason = policy.evaluate(session, reading: reading(), now: now, elapsed: elapsed) { end(reason); return }
+        if let reason = policy.evaluate(session, reading: power(), now: now, elapsed: elapsed) { end(reason); return }
         let left = session.remaining(now: now, elapsed: elapsed)
         let realEnd = session.endsAt.timeIntervalSince(now) > left + 1 ? now.addingTimeInterval(left) : session.endsAt
         if endsAt != realEnd { endsAt = realEnd }

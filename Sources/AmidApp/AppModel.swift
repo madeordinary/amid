@@ -35,6 +35,13 @@ final class AppModel {
     /// Tests show made-up agents without sampling this Mac.
     func showAgentsForTesting(_ activity: AgentActivity, applications groups: [ResourceGroup] = []) { agents = activity; applications = groups }
     var selectedAgentID: String?
+    /// The shortest range that still shows when it began.
+    func openHistory(_ entity: String, since start: Date, now: Date = Date()) {
+        historyHours = [1.0, 24, 168].first { now.timeIntervalSince(start) < $0 * 3600 * 0.9 } ?? 720
+        historyEntity = entity; destination = .history
+    }
+    /// False while paused or without a reading: what is on screen is then the last known state, not what is happening now.
+    var readingsAreLive: Bool { !paused && snapshot.availability == .available }
     func openAgent(_ id: String?) { if let id { selectedAgentID = id }; destination = .agents }
     func agentName(_ projectPath: String?) -> String {
         projectPath.map { alias($0, fallback: URL(fileURLWithPath: $0).lastPathComponent) } ?? localized("No project")
@@ -48,6 +55,7 @@ final class AppModel {
         keepAwake.start(choice, batteryFloor: settings.keepAwakeBatteryFloor)
     }
     func setKeepAwakeBatteryFloor(_ floor: Int) {
+        guard !settingsLocked else { return }
         settings.keepAwakeBatteryFloor = floor; keepAwake.setBatteryFloor(floor)
         Task { await saveSettings() }
     }
@@ -58,7 +66,7 @@ final class AppModel {
             if settings.excludedApplications != oldValue.excludedApplications || settings.excludedProjects != oldValue.excludedProjects { notificationEpoch += 1 }
             if settings.retention != oldValue.retention || settings.excludedApplications != oldValue.excludedApplications || settings.excludedProjects != oldValue.excludedProjects { invalidateHistoryPresentation(); markHistoryPresentationPending() }
             // A Stop preview names its project from the roots it was made with; new roots need a new preview, saved or not.
-            if settings.projectBoundaries != oldValue.projectBoundaries { Task { await actions.resetObservation() } }
+            if settings.projectBoundaries != oldValue.projectBoundaries { Task { await actions.resetObservation(); await refreshNow() } }
         }
     }
     // Only the selected retained entity/range; never a full archive copy.
@@ -128,6 +136,7 @@ final class AppModel {
         }
     }
     var overviewStatusTitle: String {
+        if settingsUnknown { return localized("Saved history is unavailable") }
         if settings.retention == nil { return localized("Awaiting your choice") }
         if locked { return localized("Session locked") }
         if sleeping { return localized("Sleeping") }
@@ -145,6 +154,9 @@ final class AppModel {
     private var savingSettings = false
     // True while saved settings load; the draft holds only defaults until importSavedSettings().
     private(set) var settingsLoading = false
+    /// Saved settings exist but can't be read, so nothing may be chosen or sampled in their place: they may exclude something.
+    var settingsUnknown: Bool { settings.retention == nil && !storeReadable }
+    var settingsLocked: Bool { settingsLoading || settingsUnknown }
     private(set) var clearingHistory = false
     var sleeping = false
     var locked: Bool { sessionInactive || screenLocked }
@@ -264,6 +276,7 @@ final class AppModel {
     /// Alerts still being observed. Interrupted ones stay listed in Alerts, but nothing says they are happening now.
     var openAlertCount: Int { alertEvents.filter { $0.recoveredAt == nil && !$0.observationSuspended }.count }
     var statusTitle: String {
+        if settingsUnknown { return localized("Saved history is unavailable") }
         if settings.retention == nil { return localized("Awaiting your choice") }
         if locked { return localized("Session locked") }
         if sleeping { return localized("Sleeping") }
@@ -317,6 +330,7 @@ final class AppModel {
         let rawID = String(entityID.dropFirst(entityID.hasPrefix("app:") ? 4 : entityID.hasPrefix("project:") ? 8 : 0))
         return settings.aliases[entityID] ?? settings.aliases[rawID] ?? friendlyGroupName(fallback)
     }
+    static var historyDirectory: URL { FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Amid", isDirectory: true) }
     func start() async {
         guard !started, !quitting else { return }; started = true
         settingsLoading = true
@@ -346,7 +360,7 @@ final class AppModel {
             directory = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("amid-ui-verification-\(ProcessInfo.processInfo.processIdentifier)")
             store = HistoryStore(directory: directory, keyProvider: EphemeralHistoryKeyProvider())
         } else {
-            directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Amid", isDirectory: true)
+            directory = Self.historyDirectory
             store = HistoryStore(directory: directory)
         }
         if verificationSeedEvidence == nil { await store?.load() }
@@ -354,9 +368,8 @@ final class AppModel {
         await importSavedSettings()
         // A quit that began while loading must not install anything that samples.
         guard !quitting else { return }
-        showOnboarding = settings.retention == nil
         await configureAlerts()
-        await alerts.restore(events: alertEvents)
+        await restoreAlerts()
         guard !quitting else { return }
         if isPerformanceVerification,
            let index = CommandLine.arguments.firstIndex(of: "--benchmark-retention"),
@@ -378,6 +391,8 @@ final class AppModel {
             }
         }
     }
+    /// Refresh Now, and new project folders: paths, folders and ports are read again too, not only CPU and memory.
+    func refreshNow() async { await sampler.rereadDetails(); await refresh() }
     func refresh() async {
         // After quit begins the store has been flushed and its RAM cleared; nothing may sample or ingest again.
         guard !verificationStartupFailed, !quitting else { return }
@@ -440,7 +455,7 @@ final class AppModel {
         pipelineProfile?.end(alertsToken)
         guard activeGeneration == generation, !sleeping, !locked, !paused else { return }
         let recordToken = pipelineProfile?.begin(.alertRecord)
-        await store?.recordAlerts(events)
+        let recorded = await store?.recordAlerts(events) ?? events
         pipelineProfile?.end(recordToken)
         let syncToken = pipelineProfile?.begin(.storeSync)
         await syncStore()
@@ -451,7 +466,7 @@ final class AppModel {
         refreshCount += 1
         if panelRenderPath != nil { renderPanelIfRequested() }
         let notificationToken = pipelineProfile?.begin(.notifications)
-        await deliverNotifications(events, generation: activeGeneration) { [weak self] event in await self?.deliver(event, epoch: observedEpoch) }
+        await deliverNotifications(recorded, generation: activeGeneration) { [weak self] event in await self?.deliver(event, epoch: observedEpoch) }
         pipelineProfile?.end(notificationToken)
     }
     func deliverNotifications(_ events: [AlertEvent], generation activeGeneration: Int, delivery: (AlertEvent) async -> Void) async {
@@ -463,7 +478,7 @@ final class AppModel {
         }
     }
     func acceptHistory(_ retention: HistoryRetention, updateChecks: Bool = false, launchAtLogin: Bool = false, notifications: Bool = false) async {
-        guard !settingsLoading, !quitting else { return }
+        guard !settingsLocked, !quitting else { return }
         settings.retention = retention
         if updatesSupported { settings.updateChecks = updateChecks }
         await saveSettings()
@@ -527,9 +542,12 @@ final class AppModel {
             // Their notifications go too, as do those of alerts a shorter retention removed.
             if let previous, previous.excludedApplications != requested.excludedApplications || previous.excludedProjects != requested.excludedProjects || previous.retention != requested.retention,
                let kept = await store?.metadata().alerts {
-                if previous.excludedApplications != requested.excludedApplications || previous.excludedProjects != requested.excludedProjects {
+                // Nor may anything from while saved history was off be saved once it is on.
+                let startsSaving = previous.retention == .off && requested.retention != .off
+                if startsSaving || previous.excludedApplications != requested.excludedApplications || previous.excludedProjects != requested.excludedProjects {
                     await alerts.forgetEvents(except: Set(kept.map(\.id)))
                 }
+                if startsSaving { await alerts.suspendObservation() }
                 notificationEpoch += 1
                 await withdrawNotifications(except: Set(kept.map(\.id.uuidString)))
             }
@@ -537,6 +555,14 @@ final class AppModel {
             if revision == settingsRevision { break }
         } while true
     }
+    /// Every saved alert, dismissed ones too: the engine must know them, or the same condition would open and notify again.
+    private func restoreAlerts() async {
+        guard let store else { return }
+        await store.amendAlerts(await alerts.restore(events: store.metadata().alerts))
+        await syncStore()
+    }
+    /// Nothing is watching the open alerts until sampling goes on, and the Alerts screen says so.
+    private func stopWatchingAlerts() async { await store?.amendAlerts(await alerts.suspendObservation()) }
     private func configureAlerts() async {
         await alerts.updateSettings(AlertSettings(enabledRules: Set(settings.alertEnabledRules.compactMap(AlertCategory.init(rawValue:))), excludedApplications: settings.excludedApplications, excludedProjects: settings.excludedProjects, diskThresholdBytes: settings.diskThresholdBytes))
     }
@@ -582,14 +608,16 @@ final class AppModel {
     /// Saved settings always replace the pre-load draft; settings writers are refused until then.
     private func importSavedSettings() async {
         if let state = await store?.metadata() { settings = state.settings }
-        // Recovered preferences include the first-run choice; making it again would delete history without asking.
-        if settings.retention != nil { showOnboarding = false }
         settingsLoading = false
         resumeHeldRelaunch()
         let migrated = ExclusionMigration.settings(settings)
         if migrated != settings, !quitting { settings = migrated; await saveSettings() }
         await syncStore()
+        offerFirstChoice()
     }
+    /// Only a store without saved settings has no choice yet. One that can't be read has, and choosing again would delete
+    /// history without asking.
+    private func offerFirstChoice() { showOnboarding = settings.retention == nil && storeReadable && !quitting }
     private func syncStore() async {
         guard !clearingHistory, !quitting else { return }
         let activeGeneration = generation
@@ -683,7 +711,11 @@ final class AppModel {
         }
         // The store may just have saved what it could not before, so its notice is refreshed.
         guard expired || stale else { if storeError != nil { await syncStore() }; return }
-        if expired { memoryHistoryRevision += 1 }
+        if expired {
+            memoryHistoryRevision += 1
+            // With history Off a notification goes when the alert it is about does.
+            if settings.retention == .off, notifier != nil, let kept = await store?.metadata().alerts { await withdrawNotifications(except: Set(kept.map(\.id.uuidString))) }
+        }
         if stale {
             // It keeps its time, so turning history Off later still knows how old everything is.
             snapshot = Snapshot(timestamp: snapshot.timestamp, availability: .stale)
@@ -701,7 +733,7 @@ final class AppModel {
         return points
     }
     func togglePause() {
-        guard !settingsLoading, !quitting else { return }
+        guard !settingsLocked, !quitting else { return }
         benchmarkSession?.invalidate("Monitoring pause changed during the run.")
         generation += 1
         settings.paused.toggle()
@@ -709,20 +741,20 @@ final class AppModel {
             await sampler.resetBaselines(); lastRefresh = nil
             await actions.resetObservation()
             await store?.suspendObservation()
-            await alerts.suspendObservation()
+            await stopWatchingAlerts()
             await saveSettings()
             if !paused { await refresh() }
         }
     }
     func setAlias(_ id: String, value: String) {
-        guard !settingsLoading else { return }
+        guard !settingsLocked else { return }
         let name = String(value.trimmingCharacters(in: .whitespacesAndNewlines).prefix(100))
         if name.isEmpty { settings.aliases.removeValue(forKey: id) } else { settings.aliases[id] = name }
         Task { await saveSettings() }
     }
     /// Applies a settings change, or returns it unapplied when it would delete saved history, so the view asks first.
     func changeOrAsk(_ change: @escaping (inout HistorySettings) -> Void) async -> PendingHistoryDeletion? {
-        guard !settingsLoading else { return nil }
+        guard !settingsLocked else { return nil }
         var proposed = settings
         change(&proposed)
         let impact = await store?.deletionImpact(of: proposed) ?? HistoryDeletionImpact()
@@ -731,7 +763,7 @@ final class AppModel {
         return nil
     }
     func change(_ change: (inout HistorySettings) -> Void) {
-        guard !settingsLoading, !quitting else { return }
+        guard !settingsLocked, !quitting else { return }
         change(&settings)
         Task { await saveSettings() }
     }
@@ -741,8 +773,13 @@ final class AppModel {
             else { if excluded { settings.excludedApplications.insert(id) } else { settings.excludedApplications.remove(id) } }
         }
     }
-    func clearHistory() async {
+    /// Clear was refused because the Keychain is locked, and Settings asks what to do. Nothing was deleted.
+    var clearRefused = false
+    /// `resettingPreferences` also deletes names, exclusions and every other setting, and starts Amid over.
+    func clearHistory(resettingPreferences: Bool = false) async {
         guard !quitting else { return }
+        // Asked before anything on screen changes.
+        if !resettingPreferences, await store?.refusesClear() == true { clearRefused = true; return }
         benchmarkSession?.invalidate("History was cleared during the run.")
         generation += 1
         clearingHistory = true
@@ -758,17 +795,17 @@ final class AppModel {
         historyEntity = "system"
         await sampler.resetBaselines(); lastRefresh = nil
         await actions.resetObservation()
-        let recovered = await store?.clear()
+        let result = await store?.clear(resettingPreferences: resettingPreferences)
+        if result?.refused == true { clearRefused = true }
         // Clear restored saved preferences it could not read before (Keychain locked at launch); the window adopts them.
-        if let recovered {
-            if recovered != settings { settings = recovered }
-            if recovered.retention != nil { showOnboarding = false }
-        }
+        let adopted = resettingPreferences ? HistorySettings() : result?.recovered
+        if let adopted, adopted != settings { settings = adopted }
         await alerts.reset(); dismissedAlertIDs.removeAll()
-        if recovered != nil { await configureAlerts() }
+        if adopted != nil { await configureAlerts() }
         clearingHistory = false
         resumeHeldRelaunch()
         await syncStore()
+        offerFirstChoice()
     }
     /// Only saving failed: reloading would drop what memory still holds, so this saves again and never loads.
     func saveHistoryNow() async {
@@ -781,12 +818,13 @@ final class AppModel {
         await store?.load()
         await importSavedSettings()
         await configureAlerts()
-        await alerts.restore(events: alertEvents)
+        await restoreAlerts()
     }
     func dismissAlert(_ event: AlertEvent) {
         dismissedAlertIDs.insert(event.id); alertEvents.removeAll { $0.id == event.id }
         notifier?.withdraw([event.id.uuidString])
-        Task { if let dismissed = await alerts.dismiss(event.id) { await store?.recordAlerts([dismissed]) }; await syncStore() }
+        var dismissed = event; dismissed.dismissedAt = Date(); dismissed.notificationEligible = false
+        Task { await store?.amendAlerts([await alerts.dismiss(event.id) ?? dismissed]); await syncStore() }
     }
     func previewStop(_ process: ProcessSample) async -> StopPreview {
         let activeGeneration = generation
@@ -822,7 +860,7 @@ final class AppModel {
         return result
     }
     func notifications(_ enabled: Bool) async {
-        guard !settingsLoading, !quitting else { return }
+        guard !settingsLocked, !quitting else { return }
         if enabled {
             do {
                 guard let notifier else { throw CocoaError(.featureUnsupported) }
@@ -834,7 +872,7 @@ final class AppModel {
         } else { settings.notificationsEnabled = false; await saveSettings() }
     }
     func launchAtLogin(_ enabled: Bool) async {
-        guard !settingsLoading, !quitting else { return }
+        guard !settingsLocked, !quitting else { return }
         do {
             if enabled { try SMAppService.mainApp.register() } else { try await SMAppService.mainApp.unregister() }
             settings.launchAtLogin = enabled; await saveSettings()
@@ -909,7 +947,7 @@ final class AppModel {
         if clears {
             let off = settings.retention == .off
             await store?.clearMemory(records: off)
-            if off { await alerts.reset() } else { await alerts.suspendObservation() }
+            if off { await alerts.reset() } else { await stopWatchingAlerts() }
             await syncStore()
         }
         if !sleeping, !locked, current == generation { await refresh() }
@@ -984,6 +1022,22 @@ final class AppModel {
         updater.install()
     }
     private func resumeHeldRelaunch() { if readyToRelaunchForUpdate { updater?.resumeIfReady() } }
+    /// This copy found another one running. It reads, samples and saves nothing, and quits.
+    func standDown() { quitting = true }
+    /// Whether the latest settings still are not on disk after one more try. Quitting then would bring back what they deleted.
+    func settingsUnsaved() async -> Bool {
+        guard let store, !quitting, !settingsLoading, !clearingHistory, settings.retention != nil else { return false }
+        // Another save may be under way, or start while this one looks; at most five seconds.
+        for _ in 0..<50 {
+            if savingSettings { try? await Task.sleep(for: .milliseconds(100)); continue }
+            if await store.metadata().settings == settings, !savingSettings { break }
+            await saveSettings()
+        }
+        guard storeError != nil else { return false }
+        let saved = await store.flush()
+        await syncStore()
+        return !saved
+    }
     func prepareToQuit() async {
         quitting = true
         // Captured before the first suspension: a Retry import or a Clear in progress decides preferences, so a pre-import
@@ -1009,6 +1063,8 @@ final class AppModel {
         // A preference change whose save had not reached the store yet is committed with the final flush; later saves stop.
         if !importPending, !settingsLoading, let saved = await store?.metadata().settings, saved != finalSettings { await store?.updateSettings(finalSettings); purging = true }
         if purging, let state = await store?.metadata(), state.readable { await withdrawNotifications(except: Set(state.alerts.map(\.id.uuidString))) }
+        // With history Off nothing outlives this run, and a notification may name an app.
+        if finalSettings.retention == .off { notificationEpoch += 1; notifier?.withdrawAll() }
         await store?.flush(); await store?.clearMemory(); await alerts.reset()
     }
     var diagnosticPreview: String {

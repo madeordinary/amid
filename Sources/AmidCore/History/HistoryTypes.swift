@@ -38,8 +38,21 @@ public struct MetricAggregate: Codable, Sendable {
     public var sum: Double = 0
     public var average: Double? { count > 0 ? sum / Double(count) : nil }
     public init() {}
-    mutating func add(_ value: Double?) { guard let value, value.isFinite else { return }; count += 1; sum += value; minimum = min(minimum ?? value, value); maximum = max(maximum ?? value, value) }
-    mutating func merge(_ other: Self) { count += other.count; sum += other.sum; if let v = other.minimum { minimum = min(minimum ?? v,v) }; if let v = other.maximum { maximum = max(maximum ?? v,v) } }
+    /// Keeps `average` an average over time, so refreshing more often does not make a reading count for more. `seconds` is
+    /// what this reading covers and `held` what the earlier ones do. The saved form is unchanged.
+    mutating func add(_ value: Double?, seconds: Double, held: Double) {
+        guard let value, value.isFinite else { return }
+        var reading = Self(); reading.count = 1; reading.sum = value; reading.minimum = value; reading.maximum = value
+        merge(reading, seconds: seconds, held: held)
+    }
+    mutating func merge(_ other: Self, seconds: Double, held: Double) {
+        guard let theirs = other.average else { return }
+        guard let mine = average else { self = other; sum = 0 + other.sum; return } // Never saves a negative zero.
+        let total = held + seconds, joined = count + other.count
+        sum = total > 0 && held >= 0 && seconds >= 0 ? (mine * held + theirs * seconds) / total * Double(joined) : sum + other.sum
+        count = joined
+        if let v = other.minimum { minimum = min(minimum ?? v,v) }; if let v = other.maximum { maximum = max(maximum ?? v,v) }
+    }
 }
 public struct HistoryAggregate: Codable, Sendable, Identifiable {
     public var id: String { "\(entityID):\(start.timeIntervalSince1970):\(resolution)" }
@@ -74,6 +87,14 @@ public struct HistoryAggregate: Codable, Sendable, Identifiable {
     public var coverage: Double { min(1, observedSeconds / resolution) }
     public var cpuCoverage: Double { min(1, max(0, cpuObservedSeconds / resolution)) }
     public var memoryCoverage: Double { min(1, max(0, memoryObservedSeconds / resolution)) }
+}
+extension Collection where Element == HistoryAggregate {
+    /// The average over all of these, each weighted by the time it measured.
+    public func average(_ metric: KeyPath<HistoryAggregate, MetricAggregate>, over seconds: KeyPath<HistoryAggregate, Double>) -> Double? {
+        var result = MetricAggregate(), held = 0.0
+        for row in self { result.merge(row[keyPath: metric], seconds: row[keyPath: seconds], held: held); held += row[keyPath: seconds] }
+        return result.average
+    }
 }
 public struct ActionRecord: Codable, Sendable, Identifiable {
     public var id: UUID
@@ -149,6 +170,13 @@ extension HistoryAggregate {
     }
 }
 
+/// What Clear did. Refused means the Keychain can't give the key right now: preferences could not be saved again, so nothing
+/// was deleted.
+public struct HistoryClearResult: Sendable, Equatable {
+    /// Preferences read from the store that were unknown until now.
+    public var recovered: HistorySettings?
+    public var refused = false
+}
 /// Lightweight production state. Full archive materialization belongs to diagnostic state().
 public struct HistoryMetadata: Sendable {
     public var settings: HistorySettings
@@ -173,6 +201,8 @@ public struct HistoryDeletionImpact: Sendable, Equatable {
     public var applications = 0
     public var projects = 0
     public var quietProcesses = false
+    /// Alerts and Stop records an exclusion removes, on their own or with the measurements above.
+    public var records = 0
     public init() {}
     public var isEmpty: Bool { self == HistoryDeletionImpact() }
 }

@@ -63,7 +63,16 @@ public actor AlertEngine {
     private var lastNotification: [Key:Date] = [:]
     private var lastSample: Date?
     private var normalSince: Date?
-    private func suspend(_ category: AlertCategory? = nil, entity: String? = nil) { for i in retained.indices where retained[i].recoveredAt == nil && (category == nil || retained[i].category == category) && (entity == nil || retained[i].entityID == entity) { retained[i].observationSuspended = true; retained[i].notificationEligible = false } }
+    /// Open events nobody is watching any more. Returns those that changed, so the Alerts screen can say so.
+    @discardableResult private func suspend(_ category: AlertCategory? = nil, entity: String? = nil) -> [AlertEvent] {
+        var changed: [AlertEvent] = []
+        for i in retained.indices where retained[i].recoveredAt == nil && (category == nil || retained[i].category == category) && (entity == nil || retained[i].entityID == entity) {
+            let known = retained[i].observationSuspended
+            retained[i].observationSuspended = true; retained[i].notificationEligible = false
+            if !known { changed.append(retained[i]) }
+        }
+        return changed
+    }
     private var listenerSince: [String:Date] = [:]
     public init(settings: AlertSettings = .init()) { self.settings = settings }
     public func updateSettings(_ value: AlertSettings) { guard settings != value else { return }; settings = value; suspendObservation() }
@@ -73,14 +82,19 @@ public actor AlertEngine {
         retained[i].dismissedAt = date; retained[i].updatedAt = date; retained[i].notificationEligible = false
         return retained[i]
     }
-    public func suspendObservation() { suspend(); windows.removeAll(); listenerSince.removeAll(); normalSince = nil; lastSample = nil }
-    public func restore(events: [AlertEvent]) {
+    @discardableResult public func suspendObservation() -> [AlertEvent] {
+        windows.removeAll(); listenerSince.removeAll(); normalSince = nil; lastSample = nil
+        return suspend()
+    }
+    /// Tests show an alert that is being observed without the minutes of samples that open one.
+    func watchForTesting(_ events: [AlertEvent]) { retained = events }
+    @discardableResult public func restore(events: [AlertEvent]) -> [AlertEvent] {
         retained = events
         for event in events {
             let key = Key(category: event.category, entity: event.entityID)
             if let time = event.lastNotificationAt, time > (lastNotification[key] ?? .distantPast) { lastNotification[key] = time }
         }
-        suspendObservation()
+        return suspendObservation()
     }
     /// Drops events History no longer keeps after an exclusion change purged them, so a later observation opens a new event
     /// instead of reviving one whose identity and start predate the exclusion.
@@ -89,12 +103,14 @@ public actor AlertEngine {
     /// `applications` may carry `ResourceGroup.applications(snapshot)` already computed for this same snapshot.
     public func evaluate(_ snapshot: Snapshot, applications: [ResourceGroup]? = nil, sessions: [AgentSession] = []) -> [AlertEvent] {
         let now = snapshot.timestamp
-        if let lastSample, now <= lastSample { return [] }
-        let discontinuity = lastSample.map { now.timeIntervalSince($0) > max(30,(snapshot.expectedCadence ?? snapshot.cadence) * 2.5) } ?? false
+        if let lastSample, now == lastSample { return [] }
+        // Too long since the last sample, or the clock was set back: either way the windows start again.
+        let clockSetBack = lastSample.map { now < $0 } ?? false
+        let discontinuity = clockSetBack || lastSample.map { now.timeIntervalSince($0) > max(30,(snapshot.expectedCadence ?? snapshot.cadence) * 2.5) } ?? false
+        if clockSetBack { for (key,time) in lastNotification where time > now { lastNotification[key] = now } }
+        guard snapshot.availability == .available else { let stopped = suspendObservation(); lastSample = now; return stopped }
+        var updates = discontinuity ? suspendObservation() : []
         self.lastSample = now
-        guard snapshot.availability == .available else { suspend(); windows.removeAll(); listenerSince.removeAll(); normalSince = nil; return [] }
-        if discontinuity { suspend(); windows.removeAll(); listenerSince.removeAll(); normalSince = nil }
-        var updates: [AlertEvent] = []
         evaluation &+= 1
         let stamp = evaluation
         // Keys with an open event. Almost every entity has none, so most observations skip scanning `retained`.
@@ -102,7 +118,7 @@ public actor AlertEngine {
         for event in retained where event.recoveredAt == nil { openKeys.insert(Key(category: event.category, entity: event.entityID)) }
         func observe(_ category: AlertCategory, _ entity: String, _ value: Double?, _ duration: Double, _ method: MemoryMethod = .unavailable, name: String? = nil, condition: (ArraySlice<Point>) -> Bool, recoveryCondition: ((ArraySlice<Point>) -> Bool)? = nil, detail: @autoclosure () -> String) {
             let key = Key(category: category, entity: entity)
-            guard settings.enabledRules.contains(category), let value, value.isFinite else { windows.removeValue(forKey:key); if openKeys.contains(key) { suspend(category,entity:entity) }; return }
+            guard settings.enabledRules.contains(category), let value, value.isFinite else { windows.removeValue(forKey:key); if openKeys.contains(key) { updates += suspend(category,entity:entity) }; return }
             // Mutate the stored window in place (one lookup, no copy of the whole array).
             var methodChanged = false
             func advance(_ window: inout Window) -> ArraySlice<Point> {
@@ -114,7 +130,7 @@ public actor AlertEngine {
                 return window.active
             }
             let points = advance(&windows[key, default: Window()])
-            if methodChanged && openKeys.contains(key) { suspend(category,entity:entity) }
+            if methodChanged && openKeys.contains(key) { updates += suspend(category,entity:entity) }
             let opened = points.first!.time
             let satisfied = now.timeIntervalSince(opened) >= duration && condition(points)
             if satisfied {
@@ -200,9 +216,9 @@ public actor AlertEngine {
         for key in unobserved {
             windows.removeValue(forKey:key)
             guard openKeys.contains(key) else { continue }
-            for i in retained.indices where retained[i].category == key.category && retained[i].entityID == key.entity && retained[i].recoveredAt == nil { retained[i].observationSuspended = true; retained[i].notificationEligible = false }
+            updates += suspend(key.category,entity:key.entity)
         }
-        for i in updates.indices where updates[i].category == .appCPU {
+        for i in updates.indices where updates[i].category == .appCPU && !updates[i].observationSuspended {
             let points = windows[Key(category: .appCPU, entity: updates[i].entityID)]?.active ?? []
             let raw = Self.timeWeightedAverage(points, windowStart: now.addingTimeInterval(-300)) ?? points.last?.value ?? 0
             let name = appNames[updates[i].entityID] ?? updates[i].entityName ?? updates[i].entityID
@@ -210,7 +226,10 @@ public actor AlertEngine {
             if let index = retained.firstIndex(where: { $0.id == updates[i].id }) { retained[index].detail = updates[i].detail }
         }
         retained.removeAll { now.timeIntervalSince($0.updatedAt) > 2592000 }
-        return updates
+        // An alert that stopped being observed and recovered in the same sample is reported once, as it ended up.
+        guard updates.count > 1 else { return updates }
+        var reported = Set<UUID>()
+        return updates.reversed().filter { reported.insert($0.id).inserted }.reversed()
     }
 }
 

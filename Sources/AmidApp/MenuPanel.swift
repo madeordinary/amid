@@ -12,9 +12,7 @@ struct MenuPanel: View {
         showWindow()
     }
     private func showWindow() {
-        DockPresenceController.showForWindow()
-        openWindow(id: "main")
-        NSApplication.shared.activate(ignoringOtherApps: true)
+        DockPresenceController.showMainWindow(openWindow)
         dismiss()
     }
     var body: some View {
@@ -28,7 +26,8 @@ struct MenuPanel: View {
                 Spacer()
                 Text(verbatim: model.statusTitle).font(.caption).foregroundStyle(.secondary)
             }
-            if model.settings.retention == nil {
+            if model.settingsUnknown { EmptyView() } // The notice below says why, with the way out.
+            else if model.settings.retention == nil {
                 Text("Choose your local history preference to begin.").font(.callout)
                 Button("Choose…") { open(.overview) }
             } else {
@@ -78,7 +77,7 @@ struct MenuPanel: View {
             HStack {
                 Button("Open Amid") { open(model.destination) }.buttonStyle(.borderedProminent).keyboardShortcut("o")
                 Spacer()
-                Button(model.paused ? localized("Resume") : localized("Pause")) { model.togglePause() }.disabled(model.settings.retention == nil || model.settingsLoading)
+                Button(model.paused ? localized("Resume") : localized("Pause")) { model.togglePause() }.disabled(model.settings.retention == nil || model.settingsLocked)
                 Button("Quit") { NSApplication.shared.terminate(nil) }.keyboardShortcut("q")
             }
         }.padding(18).frame(width: 380)

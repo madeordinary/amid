@@ -38,10 +38,10 @@ struct MainWindow: View {
                     if model.destination == .agents { KeepAwakeMenu(model: model) }
                     if model.isVerification { Text("VERIFICATION").font(.caption2.weight(.semibold)).padding(7).background(.quaternary, in: Capsule()) }
                     Button { model.togglePause() } label: { Image(systemName: model.paused ? "play" : "pause") }
-                        .disabled(model.settingsLoading)
+                        .disabled(model.settingsLocked)
                         .help(model.paused ? "Resume monitoring" : "Pause monitoring")
                         .accessibilityLabel(model.paused ? "Resume monitoring" : "Pause monitoring")
-                    Button { Task { await model.refresh() } } label: { Image(systemName: "arrow.clockwise") }
+                    Button { Task { await model.refreshNow() } } label: { Image(systemName: "arrow.clockwise") }
                         .help("Refresh now").accessibilityLabel("Refresh now")
                 }.padding(26)
                 Divider()

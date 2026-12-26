@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 
 /// Amid lives in the menu bar and shows a Dock icon only while one of its windows is open. Every titled window counts
-/// (the main window, Settings, About, Sparkle's windows and alerts) except the menu bar panel; a minimized window keeps
+/// (the main window, About, Sparkle's windows and alerts) except the menu bar panel; a minimized window keeps
 /// the icon so it can be restored, and while Amid is hidden (Command-H) it keeps the icon it had.
 enum DockPresence {
     struct WindowState: Equatable {
@@ -78,6 +78,12 @@ final class DockPresenceController {
         if app.activationPolicy() != policy { app.setActivationPolicy(policy) }
     }
 
+    /// Brings the main window to the front, wherever it was.
+    static func showMainWindow(_ openWindow: OpenWindowAction) {
+        showForWindow()
+        openWindow(id: "main")
+        NSApplication.shared.activate(ignoringOtherApps: true)
+    }
     /// Called when an Amid window opens or comes back, and just before the menu bar panel opens the window, so the
     /// window arrives with its Dock icon and menus.
     static func showForWindow() {

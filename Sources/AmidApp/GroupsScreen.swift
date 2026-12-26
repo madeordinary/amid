@@ -388,8 +388,10 @@ struct ProcessDetail: View {
                         }
                         if !stopPreview.canStop { Notice(title: localized("Stop unavailable"), detail: stopPreview.disabledReason) }
                         HStack {
-                            Button("Cancel") { Task { _ = await model.confirmStop(stopPreview, confirmed: false); showStopConfirmation = false } }.keyboardShortcut(.cancelAction)
+                            Button("Cancel") { Task { _ = await model.confirmStop(stopPreview, confirmed: false); showStopConfirmation = false } }.keyboardShortcut(.cancelAction).disabled(actionBusy)
                             Spacer()
+                            // Once confirmed it can't be taken back, so nothing here may look as if it could.
+                            if actionBusy { ProgressView().controlSize(.small); Text("Stopping…").foregroundStyle(.secondary) }
                             Button("Confirm graceful stop", role: .destructive) {
                                 actionBusy = true
                                 let declaration = developmentConfirmed
@@ -400,7 +402,7 @@ struct ProcessDetail: View {
                             }.disabled(!stopPreview.canStop || actionBusy || (stopPreview.requiresDevelopmentConfirmation && !developmentConfirmed))
                         }
                         Text("Preview expires after two minutes; an expired or changed target is refused.").font(.caption).foregroundStyle(.secondary)
-                    }.padding(26).frame(width: 630)
+                    }.padding(26).frame(width: 630).interactiveDismissDisabled(actionBusy)
                 }
             }
     }

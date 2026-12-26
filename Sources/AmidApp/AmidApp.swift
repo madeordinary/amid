@@ -25,20 +25,7 @@ struct AmidApplication: App {
         }
         .defaultSize(width: 1180, height: 780)
         .defaultLaunchBehavior(.presented)
-        .commands {
-            CommandGroup(replacing: .newItem) {}
-            CommandMenu("Monitor") {
-                Button(model.paused ? localized("Resume Monitoring") : localized("Pause Monitoring")) { model.togglePause() }
-                    .keyboardShortcut("p", modifiers: [.command, .shift]).disabled(model.settingsLoading)
-                Button("Refresh Now") { Task { await model.refresh() } }
-                    .keyboardShortcut("r", modifiers: .command)
-                Divider()
-                ForEach(Destination.allCases) { destination in
-                    Button(destination.title) { model.destination = destination }
-                        .keyboardShortcut(destination.shortcut, modifiers: .command)
-                }
-            }
-        }
+        .commands { AmidCommands(model: model) }
         MenuBarExtra {
             MenuPanel(model: model).preferredColorScheme(model.verificationColorScheme).task { await model.start() }
                 .background(MenuBarPanelMarker { if model.menuPanelVisible != $0 { model.menuPanelVisible = $0 } })
@@ -48,7 +35,29 @@ struct AmidApplication: App {
                 .accessibilityValue(model.menuAccessibilityValue)
         }
         .menuBarExtraStyle(.window)
-        Settings { SettingsScreen(model: model).preferredColorScheme(model.verificationColorScheme).frame(width: 740, height: 670) }
+    }
+}
+
+/// Every command that names a screen also brings the window that shows it, which may be closed, minimized or behind others.
+/// Settings is one of those screens, not a second window that would hide which of the two a command changed.
+struct AmidCommands: Commands {
+    @Bindable var model: AppModel
+    @Environment(\.openWindow) private var openWindow
+    private func show(_ destination: Destination) { model.destination = destination; DockPresenceController.showMainWindow(openWindow) }
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {}
+        CommandGroup(replacing: .appSettings) { Button("Settings…") { show(.settings) }.keyboardShortcut(",", modifiers: .command) }
+        CommandMenu("Monitor") {
+            Button(model.paused ? localized("Resume Monitoring") : localized("Pause Monitoring")) { model.togglePause() }
+                .keyboardShortcut("p", modifiers: [.command, .shift]).disabled(model.settingsLocked)
+            Button("Refresh Now") { Task { await model.refreshNow() } }
+                .keyboardShortcut("r", modifiers: .command)
+            Divider()
+            ForEach(Destination.allCases) { destination in
+                Button(destination.title) { show(destination) }
+                    .keyboardShortcut(destination.shortcut, modifiers: .command)
+            }
+        }
     }
 }
 
@@ -57,6 +66,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     static var launchModel: AppModel?
     var model: AppModel? { Self.launchModel }
     private let dockPresence = DockPresenceController()
+    private var lease: HistoryLease?
+    /// Another copy of Amid already uses this history: that one opens its window, and this one quits before it reads anything.
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        guard let model, !model.isVerification else { return }
+        switch HistoryLease.claim(in: AppModel.historyDirectory) {
+        case .held(let lease): self.lease = lease
+        // Without a lock file Amid runs as it always has; the store reports what is wrong with its folder.
+        case .unavailable: break
+        case .taken:
+            model.standDown()
+            let own = ProcessInfo.processInfo.processIdentifier
+            let other = Bundle.main.bundleIdentifier.flatMap { NSRunningApplication.runningApplications(withBundleIdentifier: $0).first { $0.processIdentifier != own } }
+            guard let url = other?.bundleURL else { exit(0) }
+            NSWorkspace.shared.openApplication(at: url, configuration: .init()) { _, _ in exit(0) }
+        }
+    }
     func applicationDidFinishLaunching(_ notification: Notification) {
         // The Dock icon follows Amid's windows; the menu bar item is always there.
         dockPresence.start()
@@ -69,8 +94,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // A second Quit (or an update restart) while the first is still saving waits for that one's reply.
         guard !terminating else { return .terminateLater }
         terminating = true
-        Task { await model?.prepareToQuit(); sender.reply(toApplicationShouldTerminate: true) }
+        // Logging out, restarting and shutting down can't wait for an answer.
+        let asks = NSAppleEventManager.shared().currentAppleEvent?.attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason)) == nil
+        Task {
+            while asks, let model, await model.settingsUnsaved() {
+                switch unsavedSettingsAlert().runModal() {
+                case .alertFirstButtonReturn: continue
+                case .alertSecondButtonReturn: terminating = false; sender.reply(toApplicationShouldTerminate: false); return
+                default: break
+                }
+                break
+            }
+            await model?.prepareToQuit(); sender.reply(toApplicationShouldTerminate: true)
+        }
         return .terminateLater
+    }
+    private func unsavedSettingsAlert() -> NSAlert {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = localized("Your latest settings aren't saved yet")
+        alert.informativeText = localized("Amid can't write to its encrypted history right now. If you quit, your previous settings come back next time, along with any history the new ones deleted. Check free disk space and that your login Keychain is unlocked.")
+        for title in [localized("Try Again"), localized("Cancel"), localized("Quit Anyway")] { alert.addButton(withTitle: title) }
+        return alert
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 }

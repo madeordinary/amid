@@ -311,7 +311,7 @@ final class HistoryQueryPresentationTests: XCTestCase {
                 model.historyEntity = entity
             }
             var point = HistoryAggregate(entityID: entity, name: "Owned fixture", start: Date(), resolution: 60)
-            point.cpu.add(20)
+            point.cpu.add(20, seconds: 1, held: 0)
             if inspector {
                 model.inspectorHistoryEntity = entity
                 model.inspectorHistoryPoints = [point]

@@ -136,12 +136,10 @@ struct HistoryScreen: View {
         let known = [Pressure.normal, .warning, .critical].filter(states.contains)
         return known.isEmpty ? localized("Not reported") : known.map { localized($0.rawValue.capitalized) }.joined(separator: ", ")
     }
-    /// Count-weighted averages over saved buckets, peaks from recorded maxima.
+    /// Averages over the measured time, peaks from recorded maxima.
     @ViewBuilder
     private func summary(_ points: [HistoryAggregate]) -> some View {
-        let cpuCount = points.reduce(0) { $0 + $1.cpu.count }, memoryCount = points.reduce(0) { $0 + $1.memory.count }
-        let cpuAverage = cpuCount > 0 ? points.reduce(0.0) { $0 + $1.cpu.sum } / Double(cpuCount) : nil
-        let memoryAverage = memoryCount > 0 ? points.reduce(0.0) { $0 + $1.memory.sum } / Double(memoryCount) : nil
+        let cpuAverage = points.average(\.cpu, over: \.cpuObservedSeconds), memoryAverage = points.average(\.memory, over: \.memoryObservedSeconds)
         let cpuPeak = points.compactMap(\.cpu.maximum).max(), memoryPeak = points.compactMap(\.memory.maximum).max()
         let swapPeak = points.compactMap(\.swap.maximum).max()
         let pressures = points.reduce(into: Set<Pressure>()) { $0.formUnion($1.pressureStates) }
@@ -195,11 +193,11 @@ struct AlertsScreen: View {
                             switch event.category {
                             case .appCPU, .appMemoryGrowth:
                                 Button("Show application") { model.openGroup(event.entityID, projects: false) }
-                                Button("View history") { model.historyEntity = "app:" + event.entityID; model.destination = .history }
+                                Button("View history") { model.openHistory("app:" + event.entityID, since: event.startedAt) }
                             case .lowActivityServer:
                                 Button("Show ports") { model.destination = .ports }
                             case .memoryPressure, .swapGrowth:
-                                Button("View system history") { model.historyEntity = "system"; model.destination = .history }
+                                Button("View system history") { model.openHistory("system", since: event.startedAt) }
                             case .diskCapacity:
                                 EmptyView()
                             }

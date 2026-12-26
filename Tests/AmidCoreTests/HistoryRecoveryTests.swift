@@ -305,10 +305,12 @@ final class HistoryRecoveryTests: XCTestCase, @unchecked Sendable {
         let off = await store.deletionImpact(of: .init(retention: .off), now: now); XCTAssertTrue(off.everything)
         await store.updateSettings(excluding, now: now)
         let left = await store.entities().map(\.id); XCTAssertEqual(left, ["system"])
-        // Including it again cannot restore anything, but Other (recorded without it) goes once more.
+        // Including it again cannot restore anything, and everything recorded without it stays true.
         await ingest(store, t, seconds: 65...70)
-        expected = HistoryDeletionImpact(); expected.quietProcesses = true
-        let include = await store.deletionImpact(of: .init(retention: .week), now: now); XCTAssertEqual(include, expected)
+        let recorded = await store.entities().map(\.id)
+        let include = await store.deletionImpact(of: .init(retention: .week), now: now); XCTAssertTrue(include.isEmpty)
+        await store.updateSettings(.init(retention: .week), now: now)
+        let after = await store.entities().map(\.id); XCTAssertEqual(after, recorded)
     }
 }
 

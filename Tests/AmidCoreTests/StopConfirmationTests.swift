@@ -9,7 +9,7 @@ final class StopConfirmationTests: XCTestCase, @unchecked Sendable {
         private var _signals: [Int32] = [], _boundaries: [[String]] = []
         private var _snapshot = Snapshot.empty, _path: String?, _hash: String? = String(repeating: "a", count: 40)
         private var _state = ActionController.TokenState.alive, _gone = TargetValidation.alreadyExited, _signalResult: Int32 = 0, _token = true
-        private var _offset: TimeInterval = 0, _afterSignal: (@Sendable (FakeMac) -> Void)?
+        private var _offset: TimeInterval = 0, _elapsed: TimeInterval = 0, _afterSignal: (@Sendable (FakeMac) -> Void)?
         private func access<T>(_ body: () -> T) -> T { lock.withLock(body) }
         var signals: [Int32] { access { _signals } }
         var boundaries: [[String]] { access { _boundaries } }
@@ -20,6 +20,8 @@ final class StopConfirmationTests: XCTestCase, @unchecked Sendable {
         var gone: TargetValidation { get { access { _gone } } set { access { _gone = newValue } } }
         var signalResult: Int32 { get { access { _signalResult } } set { access { _signalResult = newValue } } }
         var hasToken: Bool { get { access { _token } } set { access { _token = newValue } } }
+        /// Time that really passed, whatever the clock says.
+        var elapsed: TimeInterval { get { access { _elapsed } } set { access { _elapsed = newValue } } }
         var clockOffset: TimeInterval { get { access { _offset } } set { access { _offset = newValue } } }
         var afterSignal: (@Sendable (FakeMac) -> Void)? { get { access { _afterSignal } } set { access { _afterSignal = newValue } } }
         func edit(_ change: (inout ProcessSample) -> Void) { access { change(&_snapshot.processes[0]) } }
@@ -32,7 +34,7 @@ final class StopConfirmationTests: XCTestCase, @unchecked Sendable {
                            self.access { self._signals.append(signal) }
                            if self.signalResult == 0 { self.afterSignal?(self) }
                            return self.signalResult
-                       }, verificationWindow: .milliseconds(1))
+                       }, verificationWindow: .milliseconds(1), steadyNow: { ContinuousClock.now.advanced(by: .seconds(self.elapsed)) })
         }
     }
     private let node = "/Users/dev/.nvm/versions/node/v22.0.0/bin/node", roots = ["/test"]
@@ -81,6 +83,7 @@ final class StopConfirmationTests: XCTestCase, @unchecked Sendable {
             ("sample unavailable", { $0.snapshot.availability = .unavailable }),
             ("preview expired", { $0.clockOffset = 121 }),
             ("clock moved back", { $0.clockOffset = -60 }),
+            ("preview expired behind a changed clock", { $0.elapsed = 121 }),
             ("token path", { $0.path = "/other/node" }),
             ("token path unreadable", { $0.path = nil }),
             ("running code", { $0.hash = String(repeating: "b", count: 40) })

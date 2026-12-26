@@ -50,6 +50,8 @@ struct StopSystem: Sendable {
     /// Token-bound kernel lookup checks process incarnation. Never kill(pid).
     var signal: @Sendable (inout audit_token_t, Int32) -> Int32
     var verificationWindow: Duration = .seconds(10)
+    /// Changing the Mac's clock does not move it.
+    var steadyNow: @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
     static func live(_ sampler: Sampler) -> StopSystem {
         StopSystem(sample: { await sampler.sample(projectBoundaries: $0) }, reset: { await sampler.resetBaselines() },
                    auditToken: { ActionController.auditToken(pid: $0) }, tokenState: { ActionController.tokenState($0) },
@@ -68,6 +70,8 @@ public actor ActionController {
         let projectBoundaries: [String]
         var token: audit_token_t
         let codeDirectoryHash: String
+        /// Two minutes on a clock nobody can set.
+        let expires: ContinuousClock.Instant
     }
     private let adapters: [TrustedServerAdapter]
     private let system: StopSystem
@@ -160,7 +164,8 @@ public actor ActionController {
             enabled.ancestors = Self.ancestors(of: process, in: current)
         }
         pending = pending.filter { current.timestamp.timeIntervalSince($0.value.preview.createdAt) <= ActionSafety.previewValidity }
-        pending[id] = Authorization(preview: enabled, adapter: adapter, projectBoundaries: projectBoundaries, token: token, codeDirectoryHash: codeDirectoryHash)
+        pending[id] = Authorization(preview: enabled, adapter: adapter, projectBoundaries: projectBoundaries, token: token, codeDirectoryHash: codeDirectoryHash,
+                                    expires: system.steadyNow().advanced(by: .seconds(ActionSafety.previewValidity)))
         return enabled
     }
     public func confirm(preview: StopPreview, confirmed: Bool, developmentConfirmed: Bool = false) async -> StopResult {
@@ -208,6 +213,8 @@ public actor ActionController {
             await beforeDispatch()
             guard isCurrentObservation(generation) else { return invalidatedResult(preview: preview) }
         }
+        // Last, because the checks above take time themselves.
+        guard system.steadyNow() <= authorization.expires else { return Self.refusal(preview: preview, current: current, validation: .stale) }
         // Token-bound kernel lookup checks process incarnation. Never fall back to kill(pid).
         let sent = system.signal(&authorization.token, SIGTERM)
         guard sent == 0 else {

@@ -24,14 +24,16 @@ struct AgentsScreen: View {
     // MARK: Running agents
     @ViewBuilder
     private func running(_ sessions: [AgentSession]) -> some View {
-        if sessions.isEmpty {
+        if sessions.isEmpty, !model.readingsAreLive {
+            EmptyState(title: localized("No current readings"), detail: localized("Amid can't tell which agents are running until monitoring goes on."), symbol: "pause.circle")
+        } else if sessions.isEmpty {
             EmptyState(title: localized("No agents running"), detail: localized("Amid recognizes Claude Code, Codex, Antigravity, GitHub Copilot and opencode by their program file. An agent that runs inside Node.js, such as Gemini CLI, shows as Node.js in Applications."), symbol: Destination.agents.symbol)
         } else {
             let cores = model.snapshot.system.logicalCPUCount
             let all = ResourceGroup(id: "agents", name: "", processes: sessions.flatMap(\.processes))
             let selected = sessions.first { $0.id == model.selectedAgentID } ?? sessions[0]
             VStack(alignment: .leading, spacing: 12) {
-                SectionHeading(title: localizedFormat("%ld agents running", sessions.count),
+                SectionHeading(title: model.readingsAreLive ? localizedFormat("%ld agents running", sessions.count) : localizedFormat("%ld agents when monitoring stopped", sessions.count),
                                subtitle: localizedFormat("%@ of this Mac's CPU and %@ of memory, across %@.", macShare(all.cpuPercent, cores: cores), memoryText(all), localizedFormat("%ld processes", all.processes.count)))
                 VStack(spacing: 0) {
                     AgentColumns(name: { Text("Agent") }, running: Text("Running for"), cpu: Text("CPU (% of Mac)"), memory: Text("Memory"), processes: Text("Processes"), ports: Text("Ports it opened"))

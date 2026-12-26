@@ -18,7 +18,7 @@ struct PendingHistoryDeletion {
         if !parts.isEmpty {
             sentences.append(localizedFormat("The saved history of %@ will be deleted, with any related alerts and Stop records.", parts.formatted(.list(type: .and))))
             if impact.quietProcesses || (impact.applications > 0 && impact.projects > 0) { sentences.append(localized("Saved totals are included because one app or project can't be taken out of them afterwards.")) }
-        }
+        } else if impact.records > 0 { sentences.append(localizedFormat("%ld related alerts and Stop records will be deleted.", impact.records)) }
         sentences.append(localized("This can't be undone."))
         return sentences.joined(separator: " ")
     }

@@ -42,16 +42,17 @@ public actor HistoryStore {
     }
     /// What an exclusion change removes from saved history. Shared by the purge and by the question asked before it.
     private struct ExclusionChange {
-        let exclusions: Exclusions, apps: Bool, addedApps: Bool, projects: Bool
+        let exclusions: Exclusions, addedApps: Bool, addedProjects: Bool
+        var adds: Bool { addedApps || addedProjects }
         init(from old: HistorySettings, to new: HistorySettings) {
             exclusions = Exclusions(new)
-            apps = old.excludedApplications != new.excludedApplications; projects = old.excludedProjects != new.excludedProjects
             addedApps = !new.excludedApplications.isSubset(of:old.excludedApplications)
+            addedProjects = !new.excludedProjects.isSubset(of:old.excludedProjects)
         }
-        /// Folded Other sums cannot subtract a newly excluded contribution, so any exclusion change purges them.
-        /// Only an added app exclusion taints project sums; rows recorded while an app was excluded stay valid after Include.
+        /// Saved sums cannot subtract a newly excluded contribution, so an added exclusion purges those it may be part of.
+        /// Including something again purges nothing: what was recorded without it stays true.
         func purges(_ id: String) -> Bool {
-            (apps || projects) && (exclusions.entity(id) || id == HistoryEntityID.other || (addedApps && id.hasPrefix("project:")) || (projects && id.hasPrefix("app:")))
+            adds && (exclusions.entity(id) || id == HistoryEntityID.other || (addedApps && id.hasPrefix("project:")) || (addedProjects && id.hasPrefix("app:")))
         }
     }
     private var aggregates: [HistoryAggregate] = []
@@ -125,14 +126,19 @@ public actor HistoryStore {
     private var actionOwners: [UUID:String] = [:]
     /// Alerts removed by an exclusion change; an update evaluated before the change and recorded after it is refused.
     private var purgedAlertIDs = Set<UUID>()
-    /// When an exclusion last changed what an alert may name. One measured before it can still arrive afterwards.
-    private var holdersExcludedAt: Date?
+    /// When an exclusion was last added, and a project's. An alert measured before it can still arrive afterwards.
+    private var exclusionAddedAt: Date?
+    private var projectExclusionAddedAt: Date?
+    /// When saved history was last turned on after being Off. Nothing that began before it may be saved.
+    private var recordingSince: Date?
     /// When an application exclusion was last added; a first low-activity alert whose evidence started before it must prove
     /// its owner, since its evaluation may have begun before the exclusion.
     private var appExclusionAddedAt: Date?
     /// Whether `settings` reflect disk: an authenticated manifest's, or committed since. Clear recovers preferences from the
     /// manifest only when this is false (its key was unavailable, or it could not be seen, when the store loaded).
     private var settingsLoaded = false
+    /// False while the latest settings, and the deletions that belong to them, have not reached the disk.
+    private var settingsSaved = true
     private var lastAlertWrite: Date?
     /// Wall-clock minute of the last full retention pass.
     private var enforcedMinute: Double?
@@ -236,7 +242,7 @@ public actor HistoryStore {
         guard (1...4).contains(archive.version) else { throw HistoryStorageError.unsupportedVersion(archive.version) }
         // Preferences come from the authenticated manifest even if a generation then fails to load, so the app shows them and
         // Clear (the recovery path) re-commits them instead of deleting aliases, exclusions and retention.
-        settings = archive.settings; settingsLoaded = true
+        settings = archive.settings; settingsLoaded = true; settingsSaved = true
         // No key or decoded row array is retained by the actor after this synchronous operation.
         resetDirectory(); nextToken = 0
         aggregates.removeAll(); aggregateIndex.removeAll(); workingName = nil; workingCommittedIDs.removeAll(); dirtySegments.removeAll(); stagedWrites = 0
@@ -340,6 +346,8 @@ public actor HistoryStore {
         let cutoff = now.addingTimeInterval(-retention.seconds)
         if retention.seconds < current.seconds, catalog.values.contains(where: { $0.first < cutoff }) || alerts.contains(where: { $0.updatedAt < cutoff }) || actions.contains(where: { $0.timestamp < cutoff }) { impact.olderThan = retention }
         let change = ExclusionChange(from:settings,to:value)
+        guard change.adds else { return impact }
+        impact.records = alerts.count { removes($0,change) } + actions.count { removes($0,change) }
         for token in memberRefs.keys {
             guard let id = entityRecords[token]?.id, change.purges(id) else { continue }
             if id.hasPrefix("app:") { impact.applications += 1 } else if id.hasPrefix("project:") { impact.projects += 1 } else { impact.quietProcesses = true }
@@ -482,32 +490,48 @@ public actor HistoryStore {
     }
     func launchDecodeCount() -> Int { launchDecodes }
     func pagingDiagnostics() -> (residentRows: Int, bucketReads: Int, cachedPoints: Int, buckets: Int, committedIDs: Int, entityDirectoryCount: Int) { (aggregates.count,bucketReads,queryCaches.reduce(0) { $0 + $1.buckets.values.reduce(0) { $0 + $1.points.count } },catalog.count,workingCommittedIDs.count,entityRecords.count) }
+    /// Alerts and Stop records an added exclusion deletes. A record about one process (low activity, Stop) stays only if the RAM
+    /// ring covers its whole lifetime and shows that process in permitted applications and projects only (a pid can exec into
+    /// another app); the app also drops those open alerts from the alert engine, so an active one starts again as a new alert.
+    private func removes(_ alert: AlertEvent, _ change: ExclusionChange) -> Bool {
+        guard change.adds else { return false }
+        if change.exclusions.application(alert.entityID) || alert.category.namesMemoryHolders { return true }
+        switch alert.category {
+        case .appCPU, .appMemoryGrowth: return change.addedProjects
+        case .lowActivityServer: return change.addedProjects || !provablyPermitted(alert.entityID, since:alert.startedAt, change.exclusions)
+        default: return false
+        }
+    }
+    /// The app a Stop was previewed in counts too, even if the target later exec'd.
+    private func removes(_ action: ActionRecord, _ change: ExclusionChange) -> Bool {
+        change.adds && (change.addedProjects || (actionOwners[action.id].map(change.exclusions.application) ?? false) || !provablyPermitted(action.targetID, since:action.timestamp, change.exclusions))
+    }
     public func updateSettings(_ value: HistorySettings, now: Date = Date()) {
         let change = ExclusionChange(from:settings,to:value)
-        let changedApps = change.apps, changedProjects = change.projects, addedApps = change.addedApps
+        let exclusionsChanged = settings.excludedApplications != value.excludedApplications || settings.excludedProjects != value.excludedProjects
         // The catalog carries entity names, so exclusion and retention changes rewrite it in the same commit.
-        if changedApps || changedProjects || settings.retention != value.retention { catalogDue = true }
+        if exclusionsChanged || settings.retention != value.retention { catalogDue = true }
+        if settings != value { settingsSaved = false }
+        // Nothing from while saving was off may be saved, and what turning it off deleted may not come back.
+        if settings.retention == .off, value.retention != .off {
+            purgedAlertIDs.formUnion(alerts.map(\.id)); alerts.removeAll(); actions.removeAll(); recordingSince = now
+        }
+        let removedAlerts = Set(alerts.filter { removes($0,change) }.map(\.id)), removedActions = Set(actions.filter { removes($0,change) }.map(\.id))
         settings = value; recentHistoryCache = nil; recentEntitiesCache = nil; clearQueryCache()
-        if let latest = recent.last { excludedAlertIDs = excludedEntities(in:latest) }
-        if changedApps || changedProjects { promoted = promoted.filter { !excluded($0.key) }; entityListCache = nil }
+        if let latest = recent.last { excludedAlertIDs = excludedProcesses(in:latest) }
+        if exclusionsChanged { promoted = promoted.filter { !excluded($0.key) }; entityListCache = nil }
         if value.retention == .off || value.retention == nil { lastIngested = nil; savedThrough = nil; gapStart = nil }
-        if failure == nil && (changedApps || changedProjects) {
+        if failure == nil, change.adds {
             // The current minute lives in memory, so it is cleaned at once; what it records from now on follows the new settings.
             aggregates.removeAll { change.purges($0.entityID) }; rebuildAggregateIndex()
             pendingPurges.append(change)
             do { try purge() } catch is Unsaved { saveFailed() } catch { unavailable() }
         }
-        // Process-keyed records (low-activity alerts, Stop records) keep their owner only while the RAM ring covers the record's
-        // whole lifetime and shows that process in a permitted application and never in an excluded one (a pid can exec into
-        // another app). After a new app exclusion, unproven ownership is purged; the app also drops those open alerts from the alert
-        // engine, so a still-active one starts again as a new alert.
-        if addedApps { appExclusionAddedAt = now }
-        if addedApps || changedProjects { holdersExcludedAt = now }
-        let alertsBefore = Set(alerts.map(\.id))
-        alerts.removeAll { applicationExcluded($0.entityID) || isExcludedEntity($0.entityID) || ((addedApps || changedProjects) && $0.category.namesMemoryHolders) || (changedProjects && [.appCPU,.appMemoryGrowth,.lowActivityServer].contains($0.category)) || (addedApps && $0.category == .lowActivityServer && !provablyPermitted($0.entityID, since: $0.startedAt)) }
-        if changedApps || changedProjects { purgedAlertIDs.formUnion(alertsBefore.subtracting(alerts.map(\.id))) }
-        // A Stop record is also purged when the app it was previewed in becomes excluded, even if the target later exec'd.
-        actions.removeAll { isExcludedEntity($0.targetID) || (changedProjects && !settings.excludedProjects.isEmpty) || (addedApps && ((actionOwners[$0.id].map(applicationExcluded) ?? false) || !provablyPermitted($0.targetID, since: $0.timestamp))) }
+        if change.addedApps { appExclusionAddedAt = now }
+        if change.addedProjects { projectExclusionAddedAt = now }
+        if change.adds { exclusionAddedAt = now }
+        alerts.removeAll { removedAlerts.contains($0.id) }; purgedAlertIDs.formUnion(removedAlerts)
+        actions.removeAll { removedActions.contains($0.id) }
         revision &+= 1
         enforce(now:now); save()
     }
@@ -529,12 +553,12 @@ public actor HistoryStore {
         pendingPurges.removeAll()
     }
     /// Whether the RAM ring covers `since` onward and shows process-keyed `id` in a permitted application and project only.
-    private func provablyPermitted(_ id: String, since: Date) -> Bool {
+    private func provablyPermitted(_ id: String, since: Date, _ exclusions: Exclusions) -> Bool {
         guard let oldest = recent.first?.timestamp, oldest <= since else { return false }
         var sighted = false
         for snapshot in recent {
             for process in snapshot.processes where id == process.id || id.hasPrefix(process.id + ":") {
-                if applicationExcluded(process.applicationID) || (process.projectPath.map { settings.excludedProjects.contains($0) } ?? false) { return false }
+                if exclusions.application(process.applicationID) || (process.projectPath.map { exclusions.projects.contains($0) } ?? false) { return false }
                 sighted = true
             }
         }
@@ -555,10 +579,11 @@ public actor HistoryStore {
     }
     private func applicationExcluded(_ applicationID: String) -> Bool { exclusions.application(applicationID) }
     private func excluded(_ id: String) -> Bool { exclusions.entity(id) }
-    private func excludedEntities(in snapshot: Snapshot) -> Set<String> {
-        Set(snapshot.processes.filter { settings.excludedApplications.contains($0.applicationID) || ($0.projectPath.map { settings.excludedProjects.contains($0) } ?? false) }.flatMap { [$0.applicationID,$0.id] })
+    /// Processes of excluded apps and projects. An app with processes in both kinds of project is not itself excluded.
+    private func excludedProcesses(in snapshot: Snapshot) -> Set<String> {
+        guard !settings.excludedApplications.isEmpty || !settings.excludedProjects.isEmpty else { return [] }
+        return Set(snapshot.processes.filter { settings.excludedApplications.contains($0.applicationID) || ($0.projectPath.map { settings.excludedProjects.contains($0) } ?? false) }.map(\.id))
     }
-    private func isExcludedEntity(_ id: String) -> Bool { excludedAlertIDs.contains(id) || excludedAlertIDs.contains { id.hasPrefix($0 + ":") } }
     /// Opt-in own-current-thread timing around the unchanged synchronous ingestion path.
     public func profiledIngest(_ snapshot: Snapshot, applications: [ResourceGroup]? = nil, projects: [ResourceGroup]? = nil) -> OwnCurrentThreadMeasurement.Report {
         let measurement = OwnCurrentThreadMeasurement()
@@ -596,8 +621,13 @@ public actor HistoryStore {
     /// They are used only when nothing is excluded, because exclusions remove processes before grouping.
     public func ingest(_ snapshot: Snapshot, applications: [ResourceGroup]? = nil, projects: [ResourceGroup]? = nil) {
         guard settings.retention != nil else { return }
-        guard recent.last.map({snapshot.timestamp > $0.timestamp}) ?? true else { return }
-        excludedAlertIDs = excludedEntities(in:snapshot)
+        if let last = recent.last?.timestamp, snapshot.timestamp <= last {
+            guard snapshot.timestamp < last else { return }
+            // The clock was set back. What it called the last 15 minutes is no longer that, and recording goes on from here.
+            recent.removeAll(); recentIntervals.removeAll(); promoted.removeAll(); previous = nil; observationInterrupted = true
+            exclusionAddedAt = nil; projectExclusionAddedAt = nil; appExclusionAddedAt = nil; recordingSince = nil
+        }
+        excludedAlertIDs = excludedProcesses(in:snapshot)
         var interval = previous.map { snapshot.timestamp.timeIntervalSince($0) } ?? (snapshot.expectedCadence ?? snapshot.cadence)
         var continuous = !observationInterrupted && !settings.paused && interval <= max(30,(snapshot.expectedCadence ?? snapshot.cadence) * 2.5) && snapshot.availability == .available
         observationInterrupted = false
@@ -679,17 +709,18 @@ public actor HistoryStore {
                 if workingMembers.insert(token).inserted { retainMember(token) }
                 record(aggregates[index],token:token)
             }
+            let duration = max(0, min(interval,60))
             if id == HistoryEntityID.system, continuous {
-                if snapshot.system.loadAverage.count >= 3 { aggregates[index].load1.add(snapshot.system.loadAverage[0]); aggregates[index].load5.add(snapshot.system.loadAverage[1]); aggregates[index].load15.add(snapshot.system.loadAverage[2]) }
-                aggregates[index].swap.add(snapshot.system.memory.swapUsed.map { Double($0) }); aggregates[index].pressureStates.insert(snapshot.system.memory.pressure)
+                let held = aggregates[index].observedSeconds
+                if snapshot.system.loadAverage.count >= 3 { aggregates[index].load1.add(snapshot.system.loadAverage[0],seconds:duration,held:held); aggregates[index].load5.add(snapshot.system.loadAverage[1],seconds:duration,held:held); aggregates[index].load15.add(snapshot.system.loadAverage[2],seconds:duration,held:held) }
+                aggregates[index].swap.add(snapshot.system.memory.swapUsed.map { Double($0) },seconds:duration,held:held); aggregates[index].pressureStates.insert(snapshot.system.memory.pressure)
             }
             aggregates[index].samples += 1; aggregates[index].cadences.insert(snapshot.cadence); aggregates[index].cadences = HistoryAggregate.cadenceBounds(aggregates[index].cadences); aggregates[index].partial = aggregates[index].partial || partial
             if continuous {
-                let duration = max(0, min(interval,60))
+                aggregates[index].cpu.add(cpu,seconds:duration,held:aggregates[index].cpuObservedSeconds); aggregates[index].memory.add(memory,seconds:duration,held:aggregates[index].memoryObservedSeconds)
                 aggregates[index].observedSeconds += duration
                 if let cpu, cpu.isFinite { aggregates[index].cpuObservedSeconds += duration }
                 if let memory, memory.isFinite { aggregates[index].memoryObservedSeconds += duration; aggregates[index].memoryMethods.formUnion(methods) }
-                aggregates[index].cpu.add(cpu); aggregates[index].memory.add(memory)
             }
             else { aggregates[index].gapSeconds += max(0,interval) }
         }
@@ -729,11 +760,11 @@ public actor HistoryStore {
             if interval.continuous {
                 let duration = max(0,min(interval.seconds,resolution))
                 value.observedSeconds = duration
-                if let cpu, cpu.isFinite { value.cpuObservedSeconds = duration; value.cpu.add(cpu) }
-                if let memory, memory.isFinite { value.memoryObservedSeconds = duration; value.memory.add(memory); value.memoryMethods = methods }
+                if let cpu, cpu.isFinite { value.cpuObservedSeconds = duration; value.cpu.add(cpu,seconds:duration,held:0) }
+                if let memory, memory.isFinite { value.memoryObservedSeconds = duration; value.memory.add(memory,seconds:duration,held:0); value.memoryMethods = methods }
                 if entityID == "system" {
-                    if snapshot.system.loadAverage.count >= 3 { value.load1.add(snapshot.system.loadAverage[0]); value.load5.add(snapshot.system.loadAverage[1]); value.load15.add(snapshot.system.loadAverage[2]) }
-                    value.swap.add(snapshot.system.memory.swapUsed.map { Double($0) }); value.pressureStates.insert(snapshot.system.memory.pressure)
+                    if snapshot.system.loadAverage.count >= 3 { value.load1.add(snapshot.system.loadAverage[0],seconds:duration,held:0); value.load5.add(snapshot.system.loadAverage[1],seconds:duration,held:0); value.load15.add(snapshot.system.loadAverage[2],seconds:duration,held:0) }
+                    value.swap.add(snapshot.system.memory.swapUsed.map { Double($0) },seconds:duration,held:0); value.pressureStates.insert(snapshot.system.memory.pressure)
                 }
             } else { value.gapSeconds = max(0,interval.seconds) }
             return value
@@ -765,8 +796,28 @@ public actor HistoryStore {
         if let applicationID { actionOwners[record.id] = applicationID }
         actions.append(record); enforce(now:record.timestamp); if settings.retention != .off && settings.retention != nil && !settings.paused { save() }
     }
-    public func recordAlerts(_ values: [AlertEvent]) { guard !settings.paused, !values.isEmpty else { return }; let isImportant = values.contains { $0.notificationEligible || $0.recoveredAt != nil }; for value in values where !purgedAlertIDs.contains(value.id) && !(value.category.namesMemoryHolders && holdersExcludedAt.map { value.updatedAt <= $0 } ?? false) && !applicationExcluded(value.entityID) && !excludedAlertIDs.contains(value.entityID) && !excludedAlertIDs.contains(where: { value.entityID.hasPrefix($0 + ":") }) { if let i = alerts.firstIndex(where: { $0.id == value.id }) { alerts[i] = value } else if value.category != .lowActivityServer || appExclusionAddedAt.map({ value.startedAt > $0 }) ?? true || provablyPermitted(value.entityID, since: value.startedAt) { alerts.append(value) } }
-        if let now = values.map(\.updatedAt).max() {
+    /// Whether an alert follows the current exclusions and began after saving was turned on.
+    private func accepts(_ value: AlertEvent) -> Bool {
+        func precedes(_ date: Date?) -> Bool { date.map { value.updatedAt <= $0 } ?? false }
+        if purgedAlertIDs.contains(value.id) || applicationExcluded(value.entityID) || recordingSince.map({ value.startedAt < $0 }) ?? false { return false }
+        if value.category.namesMemoryHolders, precedes(exclusionAddedAt) { return false }
+        if [.appCPU,.appMemoryGrowth].contains(value.category), precedes(projectExclusionAddedAt) { return false }
+        return !excludedAlertIDs.contains(value.entityID) && !excludedAlertIDs.contains { value.entityID.hasPrefix($0 + ":") }
+    }
+    /// Returns the alerts it kept. The others must not be sent as notifications either.
+    @discardableResult public func recordAlerts(_ values: [AlertEvent]) -> [AlertEvent] {
+        guard !settings.paused, !values.isEmpty else { return [] }
+        let isImportant = values.contains { $0.notificationEligible || $0.recoveredAt != nil }
+        var kept: [AlertEvent] = []
+        for value in values where accepts(value) {
+            if let i = alerts.firstIndex(where: { $0.id == value.id }) { alerts[i] = value }
+            else if value.observationSuspended { continue }
+            else if value.category != .lowActivityServer || appExclusionAddedAt.map({ value.startedAt > $0 }) ?? true || provablyPermitted(value.entityID, since:value.startedAt, exclusions) { alerts.append(value) }
+            else { continue }
+            kept.append(value)
+        }
+        // An interrupted alert keeps the time it was last observed, which says nothing about now.
+        if let now = values.filter({ !$0.observationSuspended }).map(\.updatedAt).max() {
             let writes = settings.retention != .off && settings.retention != nil && (isImportant || lastAlertWrite.map { now.timeIntervalSince($0) >= 60 } ?? true)
             // Bucket ends, the retention cutoff and the 24-hour rollup boundary are all minute-aligned, so a full pass made
             // strictly inside a wall-clock minute already does all bucket work for that minute; later passes in it only expire records.
@@ -775,6 +826,13 @@ public actor HistoryStore {
             else { expireRecords(now:now) }
             if writes { save(); lastAlertWrite = now }
         }
+        return kept
+    }
+    /// Changes alerts already recorded: dismissed, or no longer observed. Monitoring may be paused or the screen locked.
+    public func amendAlerts(_ values: [AlertEvent]) {
+        var changed = false
+        for value in values { if let i = alerts.firstIndex(where: { $0.id == value.id }), alerts[i] != value { alerts[i] = value; changed = true } }
+        if changed, settings.retention != .off, settings.retention != nil { save() }
     }
     /// The record-expiry part of enforce for retained modes.
     private func expireRecords(now: Date) {
@@ -787,7 +845,7 @@ public actor HistoryStore {
         retryFailedSave(now:now)
         let oldCount = recent.count
         recent.removeAll { now.timeIntervalSince($0.timestamp) > 900 }
-        var expired = false
+        var expired = expireSaved(now:now)
         if settings.retention == .off || settings.retention == nil {
             let kept = alerts.count + actions.count
             alerts.removeAll { now.timeIntervalSince($0.updatedAt) > 900 }; actions.removeAll { now.timeIntervalSince($0.timestamp) > 900 }
@@ -798,6 +856,15 @@ public actor HistoryStore {
         recentIntervals = recentIntervals.filter { timestamps.contains($0.key) }
         recentHistoryCache = nil; recentEntitiesCache = nil
         if recent.isEmpty { excludedAlertIDs.removeAll() }
+        return true
+    }
+    /// Recording applies retention every minute by itself. Paused or locked nothing else would, so this does it hourly.
+    private func expireSaved(now: Date) -> Bool {
+        guard failure == nil, let retention = settings.retention, retention != .off, lastEnforced.map({ now.timeIntervalSince($0) >= 3600 }) ?? true else { return false }
+        let before = (revision,alerts.count,actions.count)
+        enforce(now:now)
+        guard before != (revision,alerts.count,actions.count) else { return false }
+        save()
         return true
     }
     public func suspendObservation() { observationInterrupted = true; clearQueryCache() }
@@ -811,9 +878,20 @@ public actor HistoryStore {
         struct Saved: Decodable { var settings: HistorySettings }
         return (try? JSONDecoder().decode(Saved.self,from:plain))?.settings
     }
-    /// Returns the preferences it recovered from the manifest, which the app then adopts, or nil when it kept its own.
+    /// Whether there is a store whose key macOS refuses for now, as with a locked Keychain. Without the key the preferences
+    /// could not be saved again. A key that no longer exists never comes back, so it does not count.
+    public func refusesClear() -> Bool {
+        var info = stat()
+        guard lstat(file.path,&info) == 0 || errno != ENOENT else { return false }
+        do { _ = try keyProvider.existingKey(); return false }
+        catch HistoryStorageError.keychain(errSecItemNotFound), HistoryStorageError.invalidKey { return false }
+        catch { return true }
+    }
+    /// Deletes saved history and keeps the preferences, or refuses. `resettingPreferences` deletes them too, for a person whose
+    /// Keychain never opens again.
     @discardableResult
-    public func clear() -> HistorySettings? {
+    public func clear(resettingPreferences: Bool = false) -> HistoryClearResult {
+        if !resettingPreferences, refusesClear() { return HistoryClearResult(refused:true) }
         let saved = (try? validateDirectory()) != nil ? manifestSettings() : nil
         // Preferences never loaded (the key was unavailable at launch) come from the manifest, migrated as an import would,
         // instead of committing defaults chosen meanwhile or deleting them. Loaded or since-committed ones stay as they are.
@@ -821,6 +899,7 @@ public actor HistoryStore {
         if var saved, !settingsLoaded { saved = ExclusionMigration.settings(saved); settings = saved; settingsLoaded = true; recovered = saved }
         let readable = saved != nil
         aggregates.removeAll(); resetDirectory(); workingName = nil; workingCommittedIDs.removeAll(); clearQueryCache(); revision &+= 1
+        if resettingPreferences { settings = HistorySettings(); settingsLoaded = false }
         alerts.removeAll(); actions.removeAll(); actionOwners.removeAll(); purgedAlertIDs.removeAll(); recent.removeAll(); recentIntervals.removeAll(); recentHistoryCache = nil; recentEntitiesCache = nil; excludedAlertIDs.removeAll(); promoted.removeAll(); previous = nil; lastIngested = nil; savedThrough = nil; gapStart = nil; pendingPurges.removeAll(); observationInterrupted = false; shortened = false; failure = nil; saveError = nil
         catalogDue = true; catalogBytes = 0; catalogWrittenAt = nil
         do {
@@ -839,12 +918,13 @@ public actor HistoryStore {
                 }
                 if settings.retention != nil { try persist() }
             }
-            settingsLoaded = true
+            settingsLoaded = true; settingsSaved = true
         } catch { failure = "Could not clear the encrypted history store." }
-        return recovered
+        return HistoryClearResult(recovered:recovered)
     }
-    /// The quit commit, and a retry after a failed save, also refresh the launch catalog.
-    public func flush() { guard settings.retention != nil else { return }; catalogDue = true; save() }
+    /// The quit commit, and a retry after a failed save, also refresh the launch catalog. False when the latest settings, and
+    /// what they delete, are still not on disk.
+    @discardableResult public func flush() -> Bool { guard settings.retention != nil else { return true }; catalogDue = true; save(); return settingsSaved }
     private func readRows(_ logical: String, using key: SymmetricKey) throws -> [HistoryAggregate] {
         if logical == workingName { return aggregates }
         if let rolledHour, let entry = catalog[logical], entry.path == rolledHour.path { return rolledHour.rows }
@@ -883,7 +963,9 @@ public actor HistoryStore {
         return rows
     }
     private func merge(_ value: HistoryAggregate, into result: inout HistoryAggregate) {
-        result.cpu.merge(value.cpu); result.memory.merge(value.memory); result.memoryMethods.formUnion(value.memoryMethods); result.cpuObservedSeconds += value.cpuObservedSeconds; result.memoryObservedSeconds += value.memoryObservedSeconds; result.metricCoverageEstimated = result.metricCoverageEstimated || value.metricCoverageEstimated; result.load1.merge(value.load1); result.load5.merge(value.load5); result.load15.merge(value.load15); result.swap.merge(value.swap); result.pressureStates.formUnion(value.pressureStates); result.samples += value.samples; result.observedSeconds += value.observedSeconds; result.gapSeconds += value.gapSeconds; result.cadences = HistoryAggregate.cadenceBounds(result.cadences.union(value.cadences)); result.partial = result.partial || value.partial
+        result.cpu.merge(value.cpu,seconds:value.cpuObservedSeconds,held:result.cpuObservedSeconds); result.memory.merge(value.memory,seconds:value.memoryObservedSeconds,held:result.memoryObservedSeconds)
+        let seconds = value.observedSeconds, held = result.observedSeconds
+        result.memoryMethods.formUnion(value.memoryMethods); result.cpuObservedSeconds += value.cpuObservedSeconds; result.memoryObservedSeconds += value.memoryObservedSeconds; result.metricCoverageEstimated = result.metricCoverageEstimated || value.metricCoverageEstimated; result.load1.merge(value.load1,seconds:seconds,held:held); result.load5.merge(value.load5,seconds:seconds,held:held); result.load15.merge(value.load15,seconds:seconds,held:held); result.swap.merge(value.swap,seconds:seconds,held:held); result.pressureStates.formUnion(value.pressureStates); result.samples += value.samples; result.observedSeconds += value.observedSeconds; result.gapSeconds += value.gapSeconds; result.cadences = HistoryAggregate.cadenceBounds(result.cadences.union(value.cadences)); result.partial = result.partial || value.partial
     }
     private func enforce(now: Date, using loadKey: SymmetricKey? = nil) {
         guard failure == nil else { return }
@@ -968,7 +1050,7 @@ public actor HistoryStore {
         guard failure == nil, settings.retention != nil else { return }
         // Saved rows that no longer authenticate or decode will not on the next try either.
         do { try autoreleasepool { try purge() } } catch is Unsaved { saveFailed(); return } catch { unavailable(); return }
-        do { try autoreleasepool { try persist() }; saveError = nil; settingsLoaded = true } catch { saveFailed() }
+        do { try autoreleasepool { try persist() }; saveError = nil; settingsLoaded = true; settingsSaved = true } catch { saveFailed() }
     }
     /// Recording saves every minute by itself. Paused, locked or Off, nothing else would, and a deletion whose commit failed
     /// would stay on disk.

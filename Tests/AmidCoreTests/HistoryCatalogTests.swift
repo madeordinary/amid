@@ -255,7 +255,7 @@ final class HistoryCatalogTests: XCTestCase, @unchecked Sendable {
         let hidden = await fresh.metadata()
         XCTAssertNotNil(hidden.error, "An unreadable manifest is not a new store."); XCTAssertNil(hidden.settings.retention)
         let recovered = await fresh.clear()
-        XCTAssertEqual(recovered, preferences)
+        XCTAssertEqual(recovered, HistoryClearResult(recovered: preferences))
         let reloaded = HistoryStore(directory: dir, keyProvider: provider); await reloaded.load()
         let metadata = await reloaded.metadata()
         XCTAssertNil(metadata.error); XCTAssertEqual(metadata.settings, preferences); XCTAssertEqual(metadata.aggregateCount, 0)

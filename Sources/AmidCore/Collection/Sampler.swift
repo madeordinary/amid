@@ -126,6 +126,8 @@ public actor Sampler {
         pressureObserver = MemoryPressureObserver()
     }
     public func resetBaselines() { pressureObserver?.reset(); tracked.removeAll(); unreadable.removeAll(); previousSample = nil; interfaceCounters.removeAll(); systemCounter = nil; powerSampleTime = nil; projectCache = nil }
+    /// The next sample reads every process's folder, project and ports again. CPU is still measured since the last one.
+    public func rereadDetails() { projectCache = nil; for entry in tracked.values { entry.metadata?.refreshed = -.infinity } }
     /// Verification-only synchronous own-current-thread attribution; sampling behavior is unchanged.
     public func profiledSample(cadence: Double = 5, projectBoundaries: [String] = []) -> (snapshot: Snapshot, measurement: OwnCurrentThreadMeasurement.Report, breakdown: SamplerProfile.Report) {
         let measurement = OwnCurrentThreadMeasurement()
@@ -164,8 +166,11 @@ public actor Sampler {
         let previous = previousSample, abstime = amid_now()
         previousSample = rows == nil ? nil : (start, abstime)
         var ended: [Int32: FinishedChildren.Ended] = [:], stillUnreadable: [Int32: (key: ProcessKey, parent: Int32)] = [:]
+        let caller = geteuid()
+        var ownUnread = Set<ProcessIdentity>()
         func unread(_ row: AmidRow?) {
             inaccessible += 1
+            if let row, row.uid == caller { ownUnread.insert(ProcessIdentity(bootID: bootID, pid: row.pid, uid: row.uid, startSeconds: row.seconds, startMicroseconds: row.micros)) }
             if let row, row.parent > 1 { stillUnreadable[row.pid] = (ProcessKey(row), row.parent) }
         }
         /// It has ended, before or during this sample. Its parent has its CPU only once it collects it, perhaps samples later.
@@ -178,7 +183,6 @@ public actor Sampler {
             if row.no_wait != 0 { entry.ignoresChildren = true }
             entry.parent = row.parent; entry.zombie = true; entry.pass = pass; tracked[row.pid] = entry; inaccessible += 1
         }
-        let caller = geteuid()
         var ports = [AmidPort](repeating: AmidPort(), count: 256)
         profile?.begin(.processLoop)
         for index in 0..<expected {
@@ -292,7 +296,9 @@ public actor Sampler {
         profile?.end(.processLoop)
         if policy != nil, let epoch = projectCache?.epoch { projectCache = (epoch, projectsByCWD, markerCache) }
         let system = collectSystem(time: start, profile: profile)
-        return Snapshot(timestamp: date, system: system, processes: processes, enumeratedCount: count, inaccessibleCount: inaccessible, duration: ProcessInfo.processInfo.systemUptime - start, cadence: cadence, expectedCadence: cadence, availability: .available, notes: ["CPU is percent of one logical core; first samples and reset counters are unknown.", "Project attribution uses explicit containing roots or marker existence within twelve ancestors.", "Application grouping uses outer bundle path or exact executable path; ancestry is not inferred."])
+        var snapshot = Snapshot(timestamp: date, system: system, processes: processes, enumeratedCount: count, inaccessibleCount: inaccessible, duration: ProcessInfo.processInfo.systemUptime - start, cadence: cadence, expectedCadence: cadence, availability: .available, notes: ["CPU is percent of one logical core; first samples and reset counters are unknown.", "Project attribution uses explicit containing roots or marker existence within twelve ancestors.", "Application grouping uses outer bundle path or exact executable path; ancestry is not inferred."])
+        if !ownUnread.isEmpty { snapshot.unread = ownUnread }
+        return snapshot
     }
     private func creditFinishedChildren(to processes: inout [ProcessSample], ended: [Int32: FinishedChildren.Ended], interval: Double) {
         let limit = UInt64(interval * 1_000_000_000) * UInt64(ProcessInfo.processInfo.processorCount)

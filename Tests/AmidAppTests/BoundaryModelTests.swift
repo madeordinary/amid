@@ -1,0 +1,116 @@
+import XCTest
+import CryptoKit
+@testable import AmidCore
+@testable import AmidApp
+
+/// The app's half of `BoundaryTests`: what the window, the alert engine and quitting do when settings and history disagree.
+@MainActor
+final class BoundaryModelTests: XCTestCase {
+    private final class Keys: HistoryKeyProvider, @unchecked Sendable {
+        private let inner = EphemeralHistoryKeyProvider(), lock = NSLock(); private var locked = false
+        func setLocked(_ value: Bool) { lock.withLock { locked = value } }
+        func key() throws -> SymmetricKey { try existingKey() }
+        func existingKey() throws -> SymmetricKey { if lock.withLock({ locked }) { throw HistoryStorageError.keychain(errSecInteractionNotAllowed) }; return try inner.key() }
+    }
+    private let keys = Keys()
+    private var directory = URL(fileURLWithPath: "/")
+    override func setUp() async throws { directory = FileManager.default.temporaryDirectory.appendingPathComponent("amid-owned-model-" + UUID().uuidString) }
+    override func tearDown() async throws { try? FileManager.default.removeItem(at: directory) }
+
+    private func alert(_ category: AlertCategory = .appCPU, startedAt: Date = Date()) -> AlertEvent {
+        AlertEvent(id: UUID(), category: category, entityID: category == .appCPU ? "bundle:/Applications/Editor.app" : "system", title: "Fixture", detail: "Synthetic", startedAt: startedAt, updatedAt: Date(), lastNotificationAt: startedAt, notificationEligible: true)
+    }
+    private func seed(_ settings: HistorySettings, alerts: [AlertEvent] = []) async { let store = HistoryStore(directory: directory, keyProvider: keys); await store.updateSettings(settings); await store.recordAlerts(alerts); await store.flush() }
+    private func open(notifier: FakeNotifier? = nil) async -> (AppModel, HistoryStore) {
+        let store = HistoryStore(directory: directory, keyProvider: keys), model = AppModel(store: store, arguments: ["Amid"], notifier: notifier)
+        await model.retryStore()
+        return (model, store)
+    }
+    private func until(_ what: String, _ condition: () async -> Bool) async { for _ in 0..<200 { if await condition() { return }; try? await Task.sleep(for: .milliseconds(10)) }; XCTFail("Never: " + what) }
+
+    func testSavedSettingsThatCannotBeReadAreNeitherAskedAgainNorReplaced() async {
+        let saved = HistorySettings(retention: .month, aliases: ["a": "Mine"], excludedApplications: ["owned.x"])
+        await seed(saved); keys.setLocked(true)
+        let (model, _) = await open()
+        XCTAssertTrue(model.settingsUnknown); XCTAssertFalse(model.showOnboarding, "The first-run question would cover the way back")
+        await model.acceptHistory(.day); model.change { $0.retention = .day }; model.setAlias("b", value: "New"); model.togglePause(); model.setKeepAwakeBatteryFloor(50); await model.notifications(true)
+        let asked = await model.changeOrAsk { $0.retention = .off }; XCTAssertNil(asked)
+        XCTAssertEqual(model.settings, HistorySettings()); XCTAssertEqual(model.statusTitle, "Saved history is unavailable")
+        keys.setLocked(false); await model.retryStore()
+        XCTAssertEqual(model.settings, saved); XCTAssertFalse(model.settingsUnknown); XCTAssertFalse(model.showOnboarding)
+    }
+    func testANewStoreStillAsksTheFirstQuestion() async {
+        let (model, _) = await open()
+        XCTAssertTrue(model.showOnboarding); XCTAssertFalse(model.settingsLocked)
+    }
+    func testClearAsksWhatToDoWhenTheKeychainIsLocked() async {
+        let saved = HistorySettings(retention: .month, excludedApplications: ["owned.x"])
+        await seed(saved, alerts: [alert()])
+        let (model, _) = await open(); XCTAssertEqual(model.alertEvents.count, 1)
+        keys.setLocked(true); await model.clearHistory()
+        XCTAssertTrue(model.clearRefused); XCTAssertEqual(model.alertEvents.count, 1, "Nothing on screen changes either"); XCTAssertEqual(model.settings, saved)
+        model.clearRefused = false; keys.setLocked(false); await model.clearHistory()
+        XCTAssertFalse(model.clearRefused); XCTAssertTrue(model.alertEvents.isEmpty); XCTAssertEqual(model.settings, saved)
+        keys.setLocked(true); await model.clearHistory(resettingPreferences: true)
+        XCTAssertEqual(model.settings, HistorySettings()); XCTAssertTrue(model.showOnboarding)
+    }
+    func testADismissedAlertStaysDismissedAfterARestartAndIsNotOpenedAgain() async {
+        let event = alert()
+        await seed(.init(retention: .week), alerts: [event])
+        let (model, store) = await open(); model.change { $0.paused = true }; await until("paused") { await store.metadata().settings.paused }
+        model.dismissAlert(event); XCTAssertTrue(model.alertEvents.isEmpty)
+        await until("saved") { await store.metadata().alerts.first?.dismissedAt != nil }
+        let (next, _) = await open()
+        XCTAssertTrue(next.alertEvents.isEmpty)
+        let known = await next.alerts.events(); XCTAssertEqual(known.map(\.id), [event.id], "The engine still knows it, so the same condition is not news"); XCTAssertNotNil(known.first?.dismissedAt)
+    }
+    func testAfterALaunchAndAPauseAnOpenAlertIsNoLongerCalledActive() async {
+        await seed(.init(retention: .week), alerts: [alert()])
+        let (model, store) = await open()
+        XCTAssertEqual(model.alertEvents.first?.observationSuspended, true, "Nothing is watching it yet"); XCTAssertEqual(model.openAlertCount, 0)
+        let watched = alert(.memoryPressure); await store.recordAlerts([watched]); await model.alerts.watchForTesting([watched])
+        await model.refreshHistoryPresentation(); XCTAssertEqual(model.openAlertCount, 1)
+        model.togglePause()
+        await until("interrupted") { model.openAlertCount == 0 }
+        XCTAssertEqual(model.alertEvents.count, 2, "Both stay listed")
+    }
+    func testTurningHistoryOnForgetsWhatTheEngineSawWhileItWasOff() async {
+        let (model, _) = await open(); model.settings.retention = .off; await model.saveSettings()
+        _ = await model.alerts.restore(events: [alert()])
+        model.settings.retention = .week; await model.saveSettings()
+        let known = await model.alerts.events(); XCTAssertTrue(known.isEmpty)
+    }
+    func testWithHistoryOffNoNotificationOutlivesItsAlertOrTheApp() async {
+        for quits in [true, false] {
+            let notifier = FakeNotifier(); await seed(.init(retention: .off))
+            let (model, store) = await open(notifier: notifier)
+            let old = alert(); var recent = alert(.memoryPressure); recent.updatedAt = Date().addingTimeInterval(600)
+            await store.recordAlerts([old, recent]); await model.deliver(old); await model.deliver(recent); XCTAssertEqual(notifier.shown.count, 2)
+            if quits { await model.prepareToQuit(); XCTAssertTrue(notifier.shown.isEmpty) }
+            else { await model.expireMemoryHistory(now: Date().addingTimeInterval(901)); XCTAssertFalse(notifier.shown.contains(old.id.uuidString)) }
+            try? FileManager.default.removeItem(at: directory)
+        }
+    }
+    func testQuitAsksOnlyWhileTheLatestSettingsCannotBeSaved() async {
+        await seed(.init(retention: .week))
+        let (model, _) = await open()
+        var unsaved = await model.settingsUnsaved(); XCTAssertFalse(unsaved)
+        keys.setLocked(true); model.change { $0.excludedApplications = ["owned.x"] }
+        unsaved = await model.settingsUnsaved(); XCTAssertTrue(unsaved)
+        keys.setLocked(false); unsaved = await model.settingsUnsaved(); XCTAssertFalse(unsaved, "Trying again worked")
+        let reloaded = HistoryStore(directory: directory, keyProvider: keys); await reloaded.load()
+        let saved = await reloaded.metadata().settings; XCTAssertEqual(saved.excludedApplications, ["owned.x"])
+    }
+    func testASecondCopyDoesNothingWithTheHistory() async {
+        await seed(.init(retention: .week))
+        let store = HistoryStore(directory: directory, keyProvider: keys), model = AppModel(store: store, arguments: ["Amid"])
+        model.standDown(); await model.start(); await model.refresh(); await model.retryStore()
+        let state = await store.metadata(); XCTAssertNil(state.settings.retention, "Not even read"); XCTAssertTrue(model.snapshot.processes.isEmpty)
+    }
+    func testViewHistoryOpensARangeThatShowsWhenTheAlertBegan() async {
+        let (model, _) = await open(), now = Date()
+        for (ago, hours) in [(600.0, 1.0), (3600, 24), (80_000, 168), (500_000, 168), (600_000, 720)] {
+            model.openHistory("system", since: now.addingTimeInterval(-ago), now: now); XCTAssertEqual(model.historyHours, hours, "\(ago)"); XCTAssertEqual(model.destination, .history)
+        }
+    }
+}

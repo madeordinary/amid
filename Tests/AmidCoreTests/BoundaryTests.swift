@@ -1,0 +1,243 @@
+import XCTest
+import CryptoKit
+@testable import AmidCore
+
+/// Where two correct parts disagreed: settings and records, the wall clock and time passed, what ended and what could not be read.
+final class BoundaryTests: XCTestCase, @unchecked Sendable {
+    private final class Keys: HistoryKeyProvider, @unchecked Sendable {
+        private let inner = EphemeralHistoryKeyProvider(), lock = NSLock(); private var refusal: OSStatus?
+        func refuse(_ status: OSStatus?) { lock.withLock { refusal = status } }
+        func key() throws -> SymmetricKey { try existingKey() }
+        func existingKey() throws -> SymmetricKey { if let status = lock.withLock({ refusal }) { throw HistoryStorageError.keychain(status) }; return try inner.key() }
+    }
+    private final class Disk: @unchecked Sendable {
+        private let lock = NSLock(); private var full = false
+        func setFull(_ value: Bool) { lock.withLock { full = value } }
+        func observe(_ stage: HistoryCommitStage) throws { if lock.withLock({ full }) { throw CocoaError(.fileWriteOutOfSpace) } }
+    }
+    private var directory = URL(fileURLWithPath: "/")
+    private let keys = Keys()
+    override func setUp() { directory = FileManager.default.temporaryDirectory.appendingPathComponent("amid-owned-boundary-" + UUID().uuidString) }
+    override func tearDown() { try? FileManager.default.removeItem(at: directory) }
+
+    private func minute(_ ago: Double) -> Date { Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970 / 60) * 60 - ago * 60) }
+    private func process(_ pid: Int32, _ app: String = "Editor", parent: Int32 = 1, project: String? = nil, runtime: String? = nil, cpu: Double = 10) -> ProcessSample {
+        ProcessSample(identity: .init(bootID: "b", pid: pid, uid: 501, startSeconds: 1000 + UInt64(pid), startMicroseconds: 0), parentPID: parent, executable: "/x/\(app)", name: app, runtime: runtime,
+                      cpuPercent: cpu, memoryBytes: 1 << 20, memoryMethod: .footprint, projectPath: project, applicationID: "bundle:/Applications/\(app).app", applicationName: app, groupingReason: "fixture", portAvailability: .available)
+    }
+    private func snapshot(_ time: Date, _ processes: [ProcessSample], cadence: Double = 5, system cpu: Double = 10) -> Snapshot {
+        var value = Snapshot(timestamp: time, processes: processes, cadence: cadence, expectedCadence: cadence, availability: .available)
+        value.system.cpuPercent = cpu; value.system.logicalCPUCount = 8
+        return value
+    }
+    private func alert(_ app: String = "Editor", category: AlertCategory = .appCPU, startedAt: Date = Date(), updatedAt: Date? = nil) -> AlertEvent {
+        AlertEvent(id: UUID(), category: category, entityID: "bundle:/Applications/\(app).app", title: "Fixture", detail: "Synthetic", startedAt: startedAt, updatedAt: updatedAt ?? startedAt, notificationEligible: true)
+    }
+    private func reload() async -> HistoryState { let store = HistoryStore(directory: directory, keyProvider: keys); await store.load(); return await store.state() }
+
+    // MARK: History off
+    func testNothingRecordedWhileHistoryIsOffIsSavedOnceItIsOn() async {
+        let store = HistoryStore(directory: directory, keyProvider: keys)
+        await store.updateSettings(.init(retention: .off))
+        let before = alert(); let shown = await store.recordAlerts([before]); XCTAssertEqual(shown.count, 1, "Still shown while Off")
+        await store.recordAction(.init(operation: "gracefulStop", result: "Done", targetID: "fixture"))
+        await store.updateSettings(.init(retention: .week))
+        // Measured before the change, delivered after it; and one that had been building up since before it.
+        var update = before; update.updatedAt = Date()
+        let late = await store.recordAlerts([update, alert(startedAt: Date().addingTimeInterval(-60), updatedAt: Date())]); XCTAssertTrue(late.isEmpty)
+        let since = await store.recordAlerts([alert()]); XCTAssertEqual(since.count, 1)
+        await store.flush()
+        let saved = await reload(); XCTAssertEqual(saved.alerts.map(\.id), since.map(\.id)); XCTAssertTrue(saved.actions.isEmpty)
+    }
+    func testWhatTurningHistoryOffDeletedDoesNotComeBack() async {
+        let store = HistoryStore(directory: directory, keyProvider: keys)
+        await store.updateSettings(.init(retention: .week)); await store.recordAlerts([alert()])
+        await store.updateSettings(.init(retention: .off)); await store.updateSettings(.init(retention: .week)); await store.flush()
+        let saved = await reload(); XCTAssertTrue(saved.alerts.isEmpty)
+    }
+
+    // MARK: Clear
+    func testClearRefusesWhileTheKeychainIsLockedAndDeletesNothing() async {
+        let preferences = HistorySettings(retention: .month, aliases: ["a": "Mine"], excludedApplications: ["owned.x"])
+        for launchedLocked in [true, false] {
+            let first = HistoryStore(directory: directory, keyProvider: keys)
+            await first.updateSettings(preferences); await first.recordAlerts([alert()]); await first.flush()
+            if launchedLocked { keys.refuse(errSecInteractionNotAllowed) }
+            let store = HistoryStore(directory: directory, keyProvider: keys); await store.load()
+            keys.refuse(errSecInteractionNotAllowed)
+            let result = await store.clear(); XCTAssertEqual(result, HistoryClearResult(refused: true))
+            keys.refuse(nil)
+            var saved = await reload(); XCTAssertEqual(saved.settings, preferences); XCTAssertEqual(saved.alerts.count, 1)
+            let retried = await store.clear(); XCTAssertEqual(retried, HistoryClearResult(recovered: launchedLocked ? preferences : nil))
+            saved = await reload(); XCTAssertEqual(saved.settings, preferences); XCTAssertTrue(saved.alerts.isEmpty)
+            try? FileManager.default.removeItem(at: directory)
+        }
+    }
+    func testStartingOverDeletesPreferencesTooAndAKeyThatIsGoneNeedsNoSecondQuestion() async {
+        for status in [errSecInteractionNotAllowed, errSecItemNotFound] {
+            let first = HistoryStore(directory: directory, keyProvider: keys)
+            await first.updateSettings(.init(retention: .month, excludedApplications: ["owned.x"])); await first.flush()
+            keys.refuse(status)
+            let store = HistoryStore(directory: directory, keyProvider: keys); await store.load()
+            let result = await store.clear(resettingPreferences: status == errSecInteractionNotAllowed); XCTAssertFalse(result.refused)
+            let state = await store.metadata(); XCTAssertNil(state.settings.retention); XCTAssertTrue(state.readable)
+            let left = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []; XCTAssertEqual(left.filter { $0.hasSuffix(".aesgcm") }, [])
+            keys.refuse(nil); try? FileManager.default.removeItem(at: directory)
+        }
+    }
+    func testFlushSaysWhetherTheLatestSettingsReachedTheDisk() async {
+        let disk = Disk(), store = HistoryStore(directory: directory, keyProvider: keys, commitObserver: { try disk.observe($0) })
+        await store.updateSettings(.init(retention: .week)); var saved = await store.flush(); XCTAssertTrue(saved)
+        disk.setFull(true)
+        // A minute that can't be saved is a gap, not a setting that would come back.
+        saved = await store.flush(); XCTAssertTrue(saved)
+        await store.updateSettings(.init(retention: .week, excludedApplications: ["owned.x"])); saved = await store.flush(); XCTAssertFalse(saved)
+        disk.setFull(false); saved = await store.flush(); XCTAssertTrue(saved)
+    }
+    func testOnlyOneCopyHoldsTheHistory() {
+        guard case .held(let first) = HistoryLease.claim(in: directory) else { return XCTFail("The first copy gets it") }
+        withExtendedLifetime(first) { guard case .taken = HistoryLease.claim(in: directory) else { return XCTFail("The second must not") } }
+        guard case .unavailable = HistoryLease.claim(in: URL(fileURLWithPath: "/dev/null/amid")) else { return XCTFail("No folder is not another copy") }
+    }
+    func testTheHistoryIsFreeAgainOnceACopyIsGone() {
+        do { guard case .held = HistoryLease.claim(in: directory) else { return XCTFail("Free") } }
+        guard case .held = HistoryLease.claim(in: directory) else { return XCTFail("Free again") }
+    }
+
+    // MARK: Exclusions
+    func testIncludingAProjectAgainDeletesNothing() async {
+        let store = HistoryStore(directory: directory, keyProvider: keys), start = minute(10)
+        await store.updateSettings(.init(retention: .week, excludedProjects: ["/w/a"]), now: start)
+        for step in 0..<5 { await store.ingest(snapshot(start.addingTimeInterval(Double(step) * 60 + 1), [process(1, project: "/w/b"), process(2, "quietd", project: "/w/a")], cadence: 60)) }
+        await store.recordAlerts([alert(), alert(category: .memoryPressure)])
+        let before = await store.state()
+        let impact = await store.deletionImpact(of: .init(retention: .week)); XCTAssertTrue(impact.isEmpty)
+        await store.updateSettings(.init(retention: .week), now: start.addingTimeInterval(400)); await store.flush()
+        let after = await reload()
+        XCTAssertFalse(before.aggregates.isEmpty); XCTAssertEqual(after.aggregates.count, before.aggregates.count); XCTAssertEqual(after.alerts.count, 2)
+    }
+    func testAnExclusionThatOnlyRemovesAlertsStillAsks() async {
+        let store = HistoryStore(directory: directory, keyProvider: keys)
+        await store.updateSettings(.init(retention: .week)); await store.recordAlerts([alert(), alert("Other")])
+        let impact = await store.deletionImpact(of: .init(retention: .week, excludedApplications: ["bundle:/Applications/Editor.app"]))
+        XCTAssertEqual(impact.records, 1); XCTAssertFalse(impact.isEmpty)
+        await store.updateSettings(.init(retention: .week, excludedApplications: ["bundle:/Applications/Editor.app"]))
+        let left = await store.metadata().alerts.count; XCTAssertEqual(left, 1, "It said what it did")
+    }
+    func testAnAppInAnExcludedAndAnAllowedProjectKeepsTheAlertItsNotificationIsAbout() async {
+        let store = HistoryStore(directory: directory, keyProvider: keys), engine = AlertEngine(settings: .init(enabledRules: [.appCPU], excludedProjects: ["/w/a"])), start = Date()
+        await store.updateSettings(.init(retention: .week, excludedProjects: ["/w/a"]), now: start.addingTimeInterval(-1))
+        var sent: [AlertEvent] = []
+        for step in 0...61 {
+            let value = snapshot(start.addingTimeInterval(Double(step) * 5), [process(1, "node", project: "/w/a", cpu: 5), process(2, "node", project: "/w/b", cpu: 400)])
+            await store.ingest(value); sent += await store.recordAlerts(engine.evaluate(value)).filter(\.notificationEligible)
+        }
+        let shown = await store.metadata().alerts
+        XCTAssertEqual(sent.count, 1); XCTAssertEqual(shown.map(\.id), sent.map(\.id))
+        // One measured before another project was excluded may still contain that project's work.
+        await store.updateSettings(.init(retention: .week, excludedProjects: ["/w/a", "/w/b"]), now: start.addingTimeInterval(400))
+        let late = await store.recordAlerts([alert("node", startedAt: start.addingTimeInterval(399))]); XCTAssertTrue(late.isEmpty)
+        let excluded = await store.metadata().alerts; XCTAssertTrue(excluded.isEmpty)
+    }
+
+    // MARK: Time
+    func testSavedHistoryExpiresWhilePaused() async {
+        let store = HistoryStore(directory: directory, keyProvider: keys), start = minute(3 * 1440)
+        await store.updateSettings(.init(retention: .day), now: start)
+        for step in 0..<5 { await store.ingest(snapshot(start.addingTimeInterval(Double(step) * 60), [process(1)])) }
+        await store.recordAlerts([alert(startedAt: start)])
+        await store.updateSettings(.init(retention: .day, paused: true), now: start.addingTimeInterval(301))
+        let early = await store.expireRecent(now: start.addingTimeInterval(7200)); _ = early
+        var count = await store.metadata().aggregateCount; XCTAssertGreaterThan(count, 0)
+        await store.expireRecent(now: Date())
+        count = await store.metadata().aggregateCount; XCTAssertEqual(count, 0)
+        let saved = await reload(); XCTAssertTrue(saved.aggregates.isEmpty); XCTAssertTrue(saved.alerts.isEmpty)
+    }
+    func testAClockSetBackStopsNeitherHistoryNorAlerts() async {
+        let store = HistoryStore(directory: directory, keyProvider: keys), engine = AlertEngine(settings: .init(enabledRules: [.appCPU])), start = minute(0)
+        await store.updateSettings(.init(retention: .week), now: start.addingTimeInterval(-7200))
+        var opened: [AlertEvent] = []
+        for step in 0...61 { let value = snapshot(start.addingTimeInterval(Double(step) * 5), [process(1, cpu: 400)]); await store.ingest(value); opened += await engine.evaluate(value) }
+        XCTAssertEqual(Set(opened.map(\.id)).count, 1)
+        let back = start.addingTimeInterval(-3600); var after: [AlertEvent] = []
+        for step in 0...61 { let value = snapshot(back.addingTimeInterval(Double(step) * 5), [process(1, cpu: 400)]); await store.ingest(value); after.append(contentsOf: await engine.evaluate(value)) }
+        let kept = await store.state(); XCTAssertEqual(kept.recentSnapshots.count, 62); XCTAssertNil(kept.error)
+        XCTAssertGreaterThanOrEqual(kept.aggregates.filter { $0.entityID == "system" && $0.start < start }.count, 5)
+        XCTAssertEqual(after.first?.observationSuspended, true); XCTAssertEqual(after.last?.observationSuspended, false, "The same alert, watched again")
+        XCTAssertFalse(after.contains(where: \.notificationEligible))
+    }
+    func testAnAverageCountsTimeNotSamples() async throws {
+        let store = HistoryStore(directory: directory, keyProvider: keys), hour = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970 / 3600) * 3600 - 2 * 86400)
+        await store.updateSettings(.init(retention: .week), now: hour)
+        await store.ingest(snapshot(hour, [process(1, cpu: 100)], cadence: 2, system: 100))
+        for step in 1...150 { await store.ingest(snapshot(hour.addingTimeInterval(Double(step) * 2), [process(1, cpu: 100)], cadence: 2, system: 100)) }
+        for step in 1...30 { await store.ingest(snapshot(hour.addingTimeInterval(300 + Double(step) * 10), [process(1, cpu: 0)], cadence: 10, system: 0)) }
+        let minutes = await store.state().aggregates
+        await store.expireRecent(now: Date())
+        let hours = await store.state().aggregates.filter { $0.resolution == 3600 }
+        for rows in [minutes, hours] {
+            for entity in ["system", "app:bundle:/Applications/Editor.app"] {
+                let mine = rows.filter { $0.entityID == entity }; XCTAssertFalse(mine.isEmpty)
+                XCTAssertEqual(try XCTUnwrap(mine.average(\.cpu, over: \.cpuObservedSeconds)), 50, accuracy: 1)
+                XCTAssertEqual(mine.compactMap(\.cpu.maximum).max(), 100); XCTAssertEqual(mine.compactMap(\.cpu.minimum).min(), 0)
+            }
+        }
+        XCTAssertNil([HistoryAggregate]().average(\.cpu, over: \.cpuObservedSeconds))
+    }
+
+    // MARK: Alerts
+    func testAnAlertSaysItIsNoLongerObservedOnceAndNothingElse() async {
+        for ending in ["gone", "unavailable", "gap"] {
+            let engine = AlertEngine(settings: .init(enabledRules: [.appCPU])), start = Date(); var id: UUID?
+            for step in 0...61 { if let event = await engine.evaluate(snapshot(start.addingTimeInterval(Double(step) * 5), [process(1, cpu: 400)])).first { id = event.id } }
+            var last = snapshot(start.addingTimeInterval(ending == "gap" ? 900 : 310), ending == "gone" ? [] : [process(1, cpu: 400)])
+            if ending == "unavailable" { last.availability = .denied }
+            let told = await engine.evaluate(last)
+            XCTAssertEqual(told.map(\.id), [id], ending); XCTAssertEqual(told.first?.observationSuspended, true, ending); XCTAssertEqual(told.first?.notificationEligible, false, ending)
+            last.timestamp += 5; let again = await engine.evaluate(last); XCTAssertTrue(again.isEmpty, ending)
+            let paused = await engine.suspendObservation(); XCTAssertTrue(paused.isEmpty, "Already said")
+        }
+    }
+    func testAnAlertChangedWhilePausedIsSaved() async {
+        let store = HistoryStore(directory: directory, keyProvider: keys); await store.updateSettings(.init(retention: .week))
+        var event = alert(); await store.recordAlerts([event]); await store.updateSettings(.init(retention: .week, paused: true))
+        event.dismissedAt = Date(); await store.amendAlerts([event, alert("Unknown")])
+        let saved = await reload(); XCTAssertEqual(saved.alerts.count, 1, "Changing never adds"); XCTAssertNotNil(saved.alerts.first?.dismissedAt)
+    }
+    func testAnInterruptedAlertThatWasNeverRecordedStaysOut() async {
+        let store = HistoryStore(directory: directory, keyProvider: keys); await store.updateSettings(.init(retention: .week))
+        var event = alert(); event.observationSuspended = true
+        let kept = await store.recordAlerts([event]); XCTAssertTrue(kept.isEmpty)
+    }
+
+    // MARK: Agents, folders and Stop
+    func testAnAgentThatCannotBeReadHasNotEnded() {
+        var tracker = AgentTracker(); let start = Date(), agent = process(10, "claude", project: "/w/a", runtime: "Claude Code CLI"), server = process(11, "node", parent: 10, project: "/w/a")
+        XCTAssertEqual(tracker.observe(snapshot(start, [agent, server])).sessions.count, 1)
+        var unread = snapshot(start.addingTimeInterval(5), [server]); unread.unread = [agent.identity]
+        for step in 1...200 { unread.timestamp = start.addingTimeInterval(Double(step) * 5); XCTAssertTrue(tracker.observe(unread).leftovers.isEmpty) }
+        XCTAssertEqual(tracker.observe(snapshot(start.addingTimeInterval(1005), [agent, server])).sessions.first?.processes.count, 2)
+        // Once it is neither read nor running, the ten minutes begin.
+        XCTAssertTrue(tracker.observe(snapshot(start.addingTimeInterval(1010), [server])).leftovers.isEmpty)
+        XCTAssertEqual(tracker.observe(snapshot(start.addingTimeInterval(1611), [server])).leftovers.count, 1)
+    }
+    func testAClockSetBackDoesNotDelayWhatWasLeftRunning() {
+        var tracker = AgentTracker(); let start = Date(), agent = process(10, "claude", runtime: "Claude Code CLI"), server = process(11, "node", parent: 10)
+        _ = tracker.observe(snapshot(start, [agent, server])); _ = tracker.observe(snapshot(start.addingTimeInterval(5), [server]))
+        let back = start.addingTimeInterval(-3600)
+        XCTAssertTrue(tracker.observe(snapshot(back, [server])).leftovers.isEmpty)
+        XCTAssertEqual(tracker.observe(snapshot(back.addingTimeInterval(601), [server])).leftovers.count, 1)
+    }
+    func testANewProjectFolderCountsAtTheNextSampleAndKeepsCPU() async throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let child = Process(); child.executableURL = URL(fileURLWithPath: "/bin/sleep"); child.arguments = ["30"]; child.currentDirectoryURL = directory
+        try child.run(); defer { child.terminate(); child.waitUntilExit() }
+        let sampler = Sampler(mode: .incremental()), pid = child.processIdentifier
+        func own(_ roots: [String]) async throws -> ProcessSample { let sample = await sampler.sample(projectBoundaries: roots); return try XCTUnwrap(sample.processes.first { $0.identity.pid == pid }) }
+        _ = try await own([]); try await Task.sleep(for: .milliseconds(50)); let before = try await own([])
+        let folder = try XCTUnwrap(before.workingDirectory); XCTAssertNil(before.projectPath)
+        let cached = try await own([folder]); XCTAssertNil(cached.projectPath, "Folders are otherwise read again later")
+        await sampler.rereadDetails(); let after = try await own([folder])
+        XCTAssertEqual(after.projectPath.map { ($0 as NSString).lastPathComponent }, directory.lastPathComponent); XCTAssertNotNil(after.cpuPercent)
+    }
+}
