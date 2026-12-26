@@ -53,6 +53,8 @@ func macShare(_ raw: Double?, cores: Int) -> String {
     guard let raw, raw.isFinite, cores > 0 else { return localized("Unavailable") }
     return percent(raw / Double(cores))
 }
+/// The same for a narrow column, where a missing reading is a dash.
+func shareText(_ raw: Double?, cores: Int) -> String { raw == nil ? "—" : macShare(raw, cores: cores) }
 /// Raw CPU expressed as cores in use: 100% of one core is 1.00 cores.
 func coresText(_ raw: Double?) -> String {
     guard let raw, raw.isFinite else { return localized("Unavailable") }
@@ -171,6 +173,16 @@ func leftoverOrigin(_ leftover: AgentLeftover, project: String?, now: Date = Dat
     }
     let seen = clockText(leftover.lastSeen, now: now), ended = clockText(leftover.endedBy, now: now)
     return project.map { localizedFormat("Started by %@ in %@, which ended between %@ and %@.", tool, $0, seen, ended) } ?? localizedFormat("Started by %@, which ended between %@ and %@.", tool, seen, ended)
+}
+
+/// "node on port 4000 was left running by an agent that ended at 9:52 PM. It uses 412 MB."
+func leftRunningText(_ leftovers: [AgentLeftover], now: Date = Date()) -> String? {
+    guard let first = leftovers.first else { return nil }
+    if leftovers.count > 1 { return localizedFormat("Left running by %ld agents", leftovers.count) }
+    let title = leftoverTitle(first), memory = memoryText(first.usage)
+    return first.endedBy.timeIntervalSince(first.lastSeen) < 120
+        ? localizedFormat("%@ was left running by an agent that ended %@. It uses %@.", title, momentText(first.endedBy, now: now), memory)
+        : localizedFormat("%@ was left running by an agent that has ended. It uses %@.", title, memory)
 }
 
 // MARK: Keep awake

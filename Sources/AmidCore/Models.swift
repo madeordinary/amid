@@ -207,6 +207,8 @@ public struct Snapshot: Codable, Sendable {
     public var notes: [String]
     /// This user's processes that are running but could not be read this time.
     public var unread: Set<ProcessIdentity>? = nil
+    /// Every running process that could not be read this time, with its parent. Those macOS itself started are left out.
+    public var unreadParents: [Int32: Int32]? = nil
     public init(timestamp: Date = Date(), system: SystemSnapshot = .init(), processes: [ProcessSample] = [],
                 enumeratedCount: Int = 0, inaccessibleCount: Int = 0, duration: Double = 0,
                 cadence: Double = 5, expectedCadence: Double? = nil, availability: Availability = .unavailable, notes: [String] = []) {

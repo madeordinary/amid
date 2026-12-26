@@ -21,11 +21,6 @@ struct MenuPanel: View {
     }
     private var content: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Label("Amid", systemImage: "circle.hexagongrid.fill").font(.headline).foregroundStyle(.teal)
-                Spacer()
-                Text(verbatim: model.statusTitle).font(.caption).foregroundStyle(.secondary)
-            }
             if model.settingsUnknown { EmptyView() } // The notice below says why, with the way out.
             else if model.settings.retention == nil {
                 Text("Choose your local history preference to begin.").font(.callout)
@@ -33,32 +28,31 @@ struct MenuPanel: View {
             } else {
                 let system = model.snapshot.system
                 let cores = system.logicalCPUCount
-                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 10) {
-                    GridRow {
-                        tile(title: localized("CPU"), value: percent(system.cpuPercent), detail: localizedFormat("of %ld cores", cores))
-                        tile(title: localized("Memory used"), value: bytes(system.memory.used), detail: localizedFormat("of %@", bytes(system.memory.physical)))
-                    }
-                    GridRow {
-                        tile(title: localized("Swap"), value: bytes(system.memory.swapUsed), detail: localized("moved to disk"))
-                        tile(title: localized("Startup disk"), value: bytes(system.volumes.first(where: \.isStartup)?.available), detail: localized("free"))
-                    }
+                let rows = model.agentRows
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(verbatim: title(rows.count)).font(.headline)
+                        Spacer()
+                        if !rows.isEmpty { Text("CPU and memory").font(.caption).foregroundStyle(.secondary) }
+                    }.padding(.bottom, 2)
+                    if rows.isEmpty { busiest(Self.busiest(model.applications, count: 3), cores: cores) } else { agents(rows, cores: cores) }
+                    leftRunning
                 }
-                StatusBadge.pressure(system.memory.pressure, availability: model.snapshot.availability)
                 Divider()
-                if model.agents.sessions.isEmpty {
-                    let busiest = Self.busiest(model.applications, count: 3)
-                    list(title: localized("BUSIEST NOW"), groups: busiest) { macShare($0.cpuPercent, cores: cores) }
-                } else { agents(model.agents.sessions, cores: cores) }
-                leftRunning
-                Divider()
-                KeepAwakeSection(model: model)
-                Divider()
+                HStack(alignment: .top, spacing: 12) {
+                    tile(title: localized("CPU"), value: percent(system.cpuPercent), detail: localizedFormat("of %ld cores", cores))
+                    tile(title: localized("Memory used"), value: bytes(system.memory.used), detail: pressure(system.memory))
+                    tile(title: localized("Startup disk"), value: bytes(system.volumes.first(where: \.isStartup)?.available), detail: localized("free"))
+                }
                 largest
                 HStack(spacing: 8) {
                     chip(localizedFormat("%ld projects", model.projects.count), symbol: "folder") { open(.projects) }
-                    chip(localizedFormat("%ld listeners", OverviewPresentation.listenerCount(model.snapshot.processes)), symbol: "network") { open(.ports) }
+                    chip(localizedFormat("%ld ports", OverviewPresentation.listenerCount(model.snapshot.processes)), symbol: "network") { open(.ports) }
                     chip(localizedFormat("%ld alerts", model.openAlertCount), symbol: "bell") { open(.alerts) }
                 }
+                Divider()
+                KeepAwakeSection(model: model)
+                Divider()
             }
             StoreErrorNotice(model: model)
             if let error = model.error {
@@ -82,56 +76,56 @@ struct MenuPanel: View {
             }
         }.padding(18).frame(width: 380)
     }
-    /// The busiest agents, with the rest one click away.
-    private func agents(_ sessions: [AgentSession], cores: Int) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(verbatim: localizedFormat("%ld agents", sessions.count).localizedUppercase).font(.system(size: 9, weight: .semibold)).tracking(1).foregroundStyle(.secondary)
-            ForEach(Self.busiest(sessions, count: 4)) { session in
-                let usage = session.usage
-                Button { model.openAgent(session.id); showWindow() } label: {
-                    HStack(spacing: 6) {
-                        Text(verbatim: model.agentName(session.projectPath)).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
-                        Text(verbatim: session.tool.title).foregroundStyle(.secondary).lineLimit(1).layoutPriority(-1)
-                        Spacer()
-                        Text(verbatim: macShare(usage.cpuPercent, cores: cores)).monospacedDigit().frame(width: 54, alignment: .trailing)
-                        Text(verbatim: memoryText(usage)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7).frame(width: 78, alignment: .trailing)
-                    }.font(.callout).padding(.vertical, 2).contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityElement(children: .combine).accessibilityAddTraits(.isButton).accessibilityHint(localized("Open agent details"))
-            }
-            if sessions.count > 4 { Button(localizedFormat("All %ld agents", sessions.count)) { open(.agents) }.buttonStyle(.link).font(.callout) }
-        }
+    private func title(_ count: Int) -> String {
+        if count > 0 { return agentsCount(count, live: model.readingsAreLive) }
+        return model.readingsAreLive ? localized("No agents running") : model.statusTitle
     }
-    static func busiest(_ sessions: [AgentSession], count: Int) -> [AgentSession] {
-        let measured = sessions.map { (session: $0, cpu: $0.usage.cpuPercent ?? -1) }
-        return measured.sorted { ($1.cpu, $0.session.id) < ($0.cpu, $1.session.id) }.prefix(count).map(\.session)
+    private func pressure(_ memory: MemorySnapshot) -> String {
+        [localizedFormat("%@ pressure", memoryPressureLabel(memory.pressure, availability: model.snapshot.availability)), memory.swapUsed.map { localizedFormat("%@ swap", bytes($0)) }].compactMap { $0 }.joined(separator: "\n")
+    }
+    /// The busiest agents, with the rest one click away.
+    @ViewBuilder
+    private func agents(_ rows: [AgentRow], cores: Int) -> some View {
+        ForEach(AgentRow.busiest(rows).prefix(5)) { row in
+            Button { model.openAgent(row.id); showWindow() } label: {
+                HStack(spacing: 6) {
+                    Text(verbatim: row.name).fontWeight(.medium).lineLimit(1).truncationMode(.middle).layoutPriority(1)
+                    Text(verbatim: row.quiet.map { localizedFormat("quiet %@", $0) } ?? row.session.folder ?? row.session.tool.title).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 0)
+                    Text(verbatim: row.cpu(cores: cores)).monospacedDigit().frame(width: 50, alignment: .trailing)
+                    Text(verbatim: row.memory).monospacedDigit().fixedSize().frame(minWidth: 68, alignment: .trailing)
+                }.font(.callout).padding(.vertical, 3).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityElement(children: .combine).accessibilityAddTraits(.isButton).accessibilityHint(localized("Open agent details"))
+        }
+        if rows.count > 5 { Button(localizedFormat("All %ld agents", rows.count)) { open(.agents) }.buttonStyle(.link).font(.callout) }
     }
     @ViewBuilder
     private var leftRunning: some View {
         let leftovers = model.leftovers
         if let first = leftovers.first {
-            Button { open(.agents) } label: {
-                Label { Text(verbatim: leftovers.count == 1 ? localizedFormat("Left running: %@", leftoverTitle(first)) : localizedFormat("Left running by %ld agents", leftovers.count)) } icon: { Image(systemName: "hourglass") }
-                    .font(.callout).lineLimit(1).truncationMode(.middle)
-            }.buttonStyle(.link)
+            Button { model.openAgent(first.id); showWindow() } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "hourglass").foregroundStyle(.orange).accessibilityHidden(true)
+                    Text(verbatim: leftovers.count == 1 ? localizedFormat("Left running: %@", leftoverTitle(first)) : localizedFormat("Left running by %ld agents", leftovers.count)).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 0)
+                    if leftovers.count == 1 { Text(verbatim: memoryText(first.usage)).monospacedDigit() }
+                }.font(.callout).padding(.horizontal, 10).padding(.vertical, 7).background(.orange.opacity(0.09), in: RoundedRectangle(cornerRadius: 8)).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityElement(children: .combine).accessibilityAddTraits(.isButton).padding(.top, 4)
         }
     }
+    @ViewBuilder
     private var largest: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("LARGEST NOW").font(.system(size: 9, weight: .semibold)).tracking(1).foregroundStyle(.secondary)
-            ForEach(MemoryHolder.largest(3, applications: model.applications, sessions: model.agents.sessions)) { holder in
-                Button {
-                    if let id = holder.applicationID { model.openGroup(id, projects: false) } else { model.openAgent(nil) }
-                    showWindow()
-                } label: {
-                    HStack(spacing: 6) {
-                        Text(verbatim: model.holderName(holder)).lineLimit(1).truncationMode(.middle)
-                        Spacer()
-                        Text(verbatim: bytes(holder.memoryBytes)).monospacedDigit()
-                        Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary).accessibilityHidden(true)
-                    }.font(.callout).padding(.vertical, 2).contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
-            }
-            if model.applications.isEmpty { Text("Waiting for the first sample.").font(.caption).foregroundStyle(.secondary) }
+        if let holder = MemoryHolder.largest(1, applications: model.applications, sessions: model.agents.sessions).first {
+            Button {
+                if let id = holder.applicationID { model.openGroup(id, projects: false) } else { model.openAgent(nil) }
+                showWindow()
+            } label: {
+                HStack(spacing: 6) {
+                    Text("Largest in memory").foregroundStyle(.secondary)
+                    Spacer(minLength: 8)
+                    Text(verbatim: localizedFormat("%@, %@", model.holderName(holder), bytes(holder.memoryBytes))).lineLimit(1).truncationMode(.middle)
+                }.font(.callout).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
         }
     }
     /// Top groups by CPU across every application group; groups without a CPU reading are not ranked.
@@ -150,22 +144,16 @@ struct MenuPanel: View {
             .accessibilityElement(children: .combine)
     }
     @ViewBuilder
-    private func list(title: String, groups: [ResourceGroup], value: @escaping (ResourceGroup) -> String) -> some View {
-        Text(verbatim: title).font(.system(size: 9, weight: .semibold)).tracking(1).foregroundStyle(.secondary)
+    private func busiest(_ groups: [ResourceGroup], cores: Int) -> some View {
         ForEach(groups) { group in
-            Button {
-                model.openGroup(group.id, projects: false)
-                showWindow()
-            } label: {
+            Button { model.openGroup(group.id, projects: false); showWindow() } label: {
                 HStack(spacing: 6) {
+                    AppIcon(id: group.id, kind: group.kind)
                     Text(verbatim: model.displayName(group.id, fallback: group.name)).lineLimit(1).truncationMode(.middle)
-                    KindBadge(kind: group.kind)
-                    Spacer()
-                    Text(verbatim: value(group)).monospacedDigit()
-                    Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary).accessibilityHidden(true)
+                    Spacer(minLength: 0)
+                    Text(verbatim: macShare(group.cpuPercent, cores: cores)).monospacedDigit()
                 }.font(.callout).padding(.vertical, 2).contentShape(Rectangle())
-            }.buttonStyle(.plain).help(localized("Open application details"))
-                .accessibilityHint(localized("Open application details"))
+            }.buttonStyle(.plain).accessibilityElement(children: .combine).accessibilityAddTraits(.isButton).accessibilityHint(localized("Open application details"))
         }
         if groups.isEmpty { Text("Waiting for the first sample.").font(.caption).foregroundStyle(.secondary) }
     }

@@ -141,11 +141,11 @@ enum Destination: String, CaseIterable, Identifiable {
         case .settings: "slider.horizontal.3"
         }
     }
-    var hasSearch: Bool { [.applications, .projects, .ports].contains(self) }
+    var hasSearch: Bool { [.agents, .applications, .projects, .ports].contains(self) }
     var shortcut: KeyEquivalent { KeyEquivalent(Character(String(Self.allCases.firstIndex(of: self)! + 1))) }
     var subtitle: String {
         let key: String = switch self {
-        case .overview: "A clear view of what your Mac is doing."
+        case .overview: "What your agents and your Mac are doing right now."
         case .agents: "Each running agent and everything it started."
         case .applications: "Every program Amid can read, grouped by app."
         case .projects: "What runs in each of your project folders."

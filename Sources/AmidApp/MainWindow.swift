@@ -32,10 +32,10 @@ struct MainWindow: View {
                 HStack(alignment: .center) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(model.destination.title).font(.system(size: 29, weight: .semibold, design: .rounded))
-                        Text(model.destination.subtitle).font(.callout).foregroundStyle(.secondary)
+                        HeaderSubtitle(model: model)
                     }
                     Spacer()
-                    if model.destination == .agents { KeepAwakeMenu(model: model) }
+                    if [.overview, .agents].contains(model.destination) { KeepAwakeMenu(model: model) }
                     if model.isVerification { Text("VERIFICATION").font(.caption2.weight(.semibold)).padding(7).background(.quaternary, in: Capsule()) }
                     Button { model.togglePause() } label: { Image(systemName: model.paused ? "play" : "pause") }
                         .disabled(model.settingsLocked)
@@ -88,6 +88,17 @@ struct MainWindow: View {
     }
 }
 
+/// What the running agents use together, on their own screen; what the screen is for on the others.
+private struct HeaderSubtitle: View {
+    let model: AppModel
+    var body: some View {
+        let rows = model.destination == .agents && model.fullWindowVisible ? model.agentRows : []
+        let usage = rows.isEmpty ? nil : agentsUsage(rows, cores: model.snapshot.system.logicalCPUCount)
+        Text(verbatim: usage.map { localizedFormat("%@, using %@", agentsCount(rows.count, live: model.readingsAreLive), $0) } ?? model.destination.subtitle)
+            .font(.callout).foregroundStyle(.secondary)
+    }
+}
+
 struct OverviewScreen: View {
     @Bindable var model: AppModel
     @State private var showSystemDetails = false
@@ -99,44 +110,43 @@ struct OverviewScreen: View {
         let startup = system.volumes.first(where: \.isStartup)
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 210), spacing: 12, alignment: .top)], spacing: 12) {
-                    MetricCard(title: localized("CPU"), value: percent(system.cpuPercent),
-                               detail: localizedFormat("of all %ld cores · load %@", cores, system.loadAverage.first.map { $0.formatted(.number.precision(.fractionLength(1))) } ?? "—"),
-                               symbol: "cpu",
-                               footnote: presentation.unattributedCPU.map { localizedFormat("About %@ not attributed", percent($0)) })
-                    MetricCard(title: localized("Memory used"), value: bytes(system.memory.used),
-                               detail: localizedFormat("of %@ · swap %@", bytes(system.memory.physical), bytes(system.memory.swapUsed)),
-                               symbol: "memorychip",
-                               badge: .pressure(system.memory.pressure, availability: presentation.availability))
-                    MetricCard(title: localized("Startup disk"), value: localizedFormat("%@ free", bytes(startup?.available)),
-                               detail: localizedFormat("of %@", bytes(startup?.capacity)), symbol: "internaldrive")
-                    MetricCard(title: localized("Power & heat"), value: system.battery.map { percent($0.percent) } ?? localized("Power adapter"),
-                               detail: localizedFormat("Thermal state: %@", localized(system.thermalState)),
-                               symbol: system.battery == nil ? "powerplug" : "battery.75percent",
-                               footnote: system.battery.map(batteryPowerDescription))
-                }
                 if presentation.availability != .available {
                     Notice(title: model.overviewStatusTitle, detail: localized("Measurements resume when monitoring is available. Missing readings are never shown as zero."))
                 }
-                if let gap = presentation.unattributedCPU {
-                    Label {
-                        Text(verbatim: localizedFormat("About %@ of CPU isn't attributed to a process Amid can read: the kernel, %ld processes macOS keeps private, and processes that started and ended between samples (such as build steps).", percent(gap), presentation.inaccessibleCount))
-                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    } icon: { Image(systemName: "eye.slash").foregroundStyle(.secondary) }
+                KeepAwakeNote(keepAwake: model.keepAwake)
+                if presentation.availability == .available { agents(presentation, cores: cores) }
+                VStack(alignment: .leading, spacing: 12) {
+                    SectionHeading(title: localized("This Mac"))
+                    HStack(alignment: .top, spacing: 12) {
+                        MetricCard(title: localized("CPU"), value: percent(system.cpuPercent),
+                                   detail: localizedFormat("of all %ld cores · load %@", cores, system.loadAverage.first.map { $0.formatted(.number.precision(.fractionLength(1))) } ?? "—"),
+                                   symbol: "cpu",
+                                   footnote: presentation.unattributedCPU.map { localizedFormat("About %@ not attributed", percent($0)) })
+                        MetricCard(title: localized("Memory used"), value: bytes(system.memory.used),
+                                   detail: localizedFormat("of %@ · swap %@", bytes(system.memory.physical), bytes(system.memory.swapUsed)),
+                                   symbol: "memorychip",
+                                   badge: .pressure(system.memory.pressure, availability: presentation.availability))
+                        MetricCard(title: localized("Startup disk"), value: localizedFormat("%@ free", bytes(startup?.available)),
+                                   detail: localizedFormat("of %@", bytes(startup?.capacity)), symbol: "internaldrive")
+                        MetricCard(title: localized("Power & heat"), value: system.battery.map { percent($0.percent) } ?? localized("Power adapter"),
+                                   detail: localizedFormat("Thermal state: %@", localized(system.thermalState)),
+                                   symbol: system.battery == nil ? "powerplug" : "battery.75percent",
+                                   footnote: system.battery.map(batteryPowerDescription))
+                    }.fixedSize(horizontal: false, vertical: true)
                 }
-                HStack(alignment: .top, spacing: 24) {
-                    rankedList(title: localized("Busiest now"), subtitle: localized("By CPU, as a share of this Mac"), rows: presentation.busiest, cpuFirst: true, cores: cores)
-                    rankedList(title: localized("Largest now"), subtitle: localized("By memory"), rows: presentation.applications, cpuFirst: false, cores: cores)
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .top, spacing: 28) { memory(presentation).frame(minWidth: 330); busiest(presentation, cores: cores).frame(minWidth: 280) }
+                    VStack(alignment: .leading, spacing: 24) { memory(presentation); busiest(presentation, cores: cores) }
                 }
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(alignment: .firstTextBaseline) {
-                        SectionHeading(title: localized("Projects & ports"), subtitle: localized("Development work, found from the folder each process runs in."))
+                        SectionHeading(title: localized("Projects and ports"))
                         Spacer()
                         Button(localizedFormat("All %ld projects", presentation.projectCount)) { model.destination = .projects }.buttonStyle(.link)
-                        Button(localizedFormat("%ld listeners", presentation.listenerCount)) { model.destination = .ports }.buttonStyle(.link)
+                        Button(localizedFormat("All %ld ports", presentation.listenerCount)) { model.destination = .ports }.buttonStyle(.link)
                     }
                     if presentation.projects.isEmpty {
-                        Text("No project folders observed. Processes in hidden or protected folders stay unattributed.").foregroundStyle(.secondary).font(.callout)
+                        Text("No projects yet").foregroundStyle(.secondary).font(.callout)
                     } else {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 12)], spacing: 12) {
                             ForEach(presentation.projects) { project in
@@ -145,7 +155,7 @@ struct OverviewScreen: View {
                                         Image(systemName: "folder").foregroundStyle(.teal).accessibilityHidden(true)
                                         VStack(alignment: .leading, spacing: 5) {
                                             Text(verbatim: model.alias(project.id, fallback: project.name)).font(.callout.weight(.medium)).lineLimit(1)
-                                            Text(verbatim: project.portNumbers.isEmpty ? localized("No listening ports observed") : "TCP " + project.ports)
+                                            Text(verbatim: project.portNumbers.isEmpty ? localized("No open ports") : localizedFormat(project.portNumbers.count == 1 ? "Port %@" : "Ports %@", project.ports))
                                                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
                                         }
                                         Spacer()
@@ -161,6 +171,12 @@ struct OverviewScreen: View {
                 }
                 DisclosureGroup(localized("System details"), isExpanded: $showSystemDetails) {
                     VStack(alignment: .leading, spacing: 18) {
+                        if let gap = presentation.unattributedCPU {
+                            Label {
+                                Text(verbatim: localizedFormat("About %@ of CPU isn't attributed to a process Amid can read: the kernel, %ld processes macOS keeps private, and processes that started and ended between samples (such as build steps).", percent(gap), presentation.inaccessibleCount))
+                                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            } icon: { Image(systemName: "eye.slash").foregroundStyle(.secondary) }
+                        }
                         SectionHeading(title: localized("Memory"), subtitle: localized("macOS page categories. App totals use different accounting and need not add up to these."))
                         Grid(alignment: .leading, horizontalSpacing: 28, verticalSpacing: 10) {
                             GridRow {
@@ -215,24 +231,129 @@ struct OverviewScreen: View {
         }
         .sheet(isPresented: $showGlossary) { GlossarySheet(cores: cores) }
     }
+    // MARK: Agents
     @ViewBuilder
-    private func rankedList(title: String, subtitle: String, rows: [OverviewPresentation.ApplicationRow], cpuFirst: Bool, cores: Int) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private func agents(_ presentation: OverviewPresentation, cores: Int) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
-                SectionHeading(title: title, subtitle: subtitle)
+                SectionHeading(title: presentation.agentCount == 0 ? localized("No agents running") : agentsCount(presentation.agentCount, live: presentation.live), subtitle: presentation.agentUsage)
+                Spacer()
+                Button(presentation.agentCount > presentation.agents.count ? localizedFormat("All %ld agents", presentation.agentCount) : localized("All agents")) { model.destination = .agents }.buttonStyle(.link)
+            }
+            if !presentation.agents.isEmpty {
+                VStack(spacing: 0) {
+                    AgentColumns(name: { Text("Agent") }, running: Text("Running"), quiet: nil, cpu: Text("CPU"), memory: Text("Memory"), ports: Text("Ports it opened"))
+                        .font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.vertical, 7).accessibilityHidden(true)
+                    ForEach(presentation.agents) { agent in
+                        Divider()
+                        Button { model.openAgent(agent.id) } label: { line(agent, cores: cores) }.buttonStyle(.plain)
+                            .accessibilityElement(children: .ignore).accessibilityLabel(Text(verbatim: agent.name + ", " + agent.place))
+                            .accessibilityValue(Text(verbatim: spoken(agent, cores: cores))).accessibilityAddTraits(.isButton).accessibilityHint(localized("Open agent details"))
+                    }
+                }.background(.background, in: RoundedRectangle(cornerRadius: 10)).overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.primary.opacity(0.09)))
+            }
+            if let text = presentation.leftRunning {
+                Button { model.openAgent(presentation.leftRunningID) } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "hourglass").foregroundStyle(.orange).accessibilityHidden(true)
+                        Text(verbatim: text).fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary).accessibilityHidden(true)
+                    }.font(.callout).padding(12).background(.orange.opacity(0.09), in: RoundedRectangle(cornerRadius: 9)).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
+            }
+        }
+    }
+    private func line(_ agent: OverviewPresentation.AgentLine, cores: Int) -> some View {
+        AgentColumns(name: {
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                Text(verbatim: agent.name).fontWeight(.semibold).lineLimit(1).truncationMode(.middle).layoutPriority(1)
+                Text(verbatim: agent.place).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            }
+        }, running: Text(verbatim: agent.running), quiet: agent.quiet.map { Text(verbatim: localizedFormat("quiet %@", $0)) }, cpu: Text(verbatim: shareText(agent.cpuPercent, cores: cores)),
+           memory: Text(verbatim: agent.memory), ports: Text(verbatim: agent.ports ?? "—"))
+            .font(.callout).padding(.vertical, 8).contentShape(Rectangle())
+    }
+    private func spoken(_ agent: OverviewPresentation.AgentLine, cores: Int) -> String {
+        [localizedFormat("Running for %@", agent.running), agent.quiet.map { localizedFormat("quiet %@", $0) }, localizedFormat("CPU %@ of Mac", macShare(agent.cpuPercent, cores: cores)),
+         localizedFormat("Memory %@", agent.memory), agent.ports.map { localizedFormat("Ports %@", $0) } ?? localized("No ports opened")].compactMap { $0 }.joined(separator: ", ")
+    }
+
+    // MARK: Memory and CPU
+    private func memory(_ presentation: OverviewPresentation) -> some View {
+        let physical = presentation.system.memory.physical ?? 0
+        return VStack(alignment: .leading, spacing: 12) {
+            SectionHeading(title: localized("What's using memory"), subtitle: localized("Each process is counted once"))
+            ForEach(presentation.holders) { holder in
+                Button { if let id = holder.applicationID { model.openGroup(id, projects: false) } else { model.openAgent(nil) } } label: {
+                    HStack(spacing: 10) {
+                        icon(holder)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(verbatim: model.holderName(holder)).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.middle)
+                            if holder.isShared { Text("Not tied to one agent").font(.caption).foregroundStyle(.secondary) }
+                            else if case .agents = holder.kind { Text("And everything they started").font(.caption).foregroundStyle(.secondary) }
+                        }.frame(width: 158, alignment: .leading)
+                        GeometryReader { geometry in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(.quaternary)
+                                if physical > 0 { Capsule().fill(tint(holder)).frame(width: max(4, geometry.size.width * min(1, Double(holder.memoryBytes) / Double(physical)))) }
+                            }
+                        }.frame(height: 8).accessibilityHidden(true)
+                        Text(verbatim: bytes(holder.memoryBytes)).font(.callout.monospacedDigit()).frame(width: 66, alignment: .trailing)
+                    }.frame(minHeight: 34).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
+            }
+            if presentation.holders.isEmpty { Text("Waiting for the first sample").font(.callout).foregroundStyle(.secondary) }
+        }.frame(maxWidth: .infinity, alignment: .topLeading)
+    }
+    @ViewBuilder
+    private func icon(_ holder: MemoryHolder) -> some View {
+        switch holder.kind {
+        case .agents: Image(systemName: Destination.agents.symbol).foregroundStyle(.teal).frame(width: 20).accessibilityHidden(true)
+        case .virtualMachine: Image(systemName: "shippingbox").foregroundStyle(.secondary).frame(width: 20).accessibilityHidden(true)
+        case .application(let id): AppIcon(id: id, kind: GroupKind.of(applicationID: id, runtime: nil))
+        }
+    }
+    private func tint(_ holder: MemoryHolder) -> Color {
+        if case .agents = holder.kind { return .teal }
+        return holder.isShared ? .orange : .secondary
+    }
+    private func busiest(_ presentation: OverviewPresentation, cores: Int) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                SectionHeading(title: localized("Busiest apps"), subtitle: presentation.agentCount == 0 ? localized("By share of this Mac's CPU") : localized("By share of this Mac's CPU, without your agents"))
                 Spacer()
                 Button(localized("All applications")) { model.destination = .applications }.buttonStyle(.link)
             }
-            ForEach(rows) { group in
+            ForEach(presentation.busiest) { group in
                 Button { model.openGroup(group.id, projects: false) } label: {
-                    RankedRow(name: model.displayName(group.id, fallback: group.name), kind: group.kind,
-                              caption: localizedFormat("%ld processes", group.processCount) + (group.memoryMethod == .rss || group.memoryMethod == .mixed ? " · " + localized(group.memoryMethod.rawValue) : ""),
-                              primary: cpuFirst ? macShare(group.cpuPercent, cores: cores) : bytes(group.memoryBytes),
-                              secondary: cpuFirst ? coresText(group.cpuPercent) : localizedFormat("%@ CPU", macShare(group.cpuPercent, cores: cores)))
-                }.buttonStyle(.plain).accessibilityHint(localized("Open application details"))
-                Divider()
+                    HStack(spacing: 10) {
+                        AppIcon(id: group.id, kind: group.kind)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(verbatim: model.displayName(group.id, fallback: group.name)).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.middle)
+                            Text(verbatim: localizedFormat("%ld processes", group.processCount)).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 8)
+                        Text(verbatim: macShare(group.cpuPercent, cores: cores)).font(.callout.monospacedDigit())
+                    }.frame(minHeight: 34).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityElement(children: .combine).accessibilityAddTraits(.isButton).accessibilityHint(localized("Open application details"))
             }
-            if rows.isEmpty { EmptyState(title: localized("Waiting for the first sample"), detail: localized("Accessible processes appear after sampling."), symbol: "app.dashed") }
+            if presentation.busiest.isEmpty { Text("Waiting for the first sample").font(.callout).foregroundStyle(.secondary) }
         }.frame(maxWidth: .infinity, alignment: .topLeading)
+    }
+}
+
+/// One set of column widths for the header and every row.
+private struct AgentColumns<Name: View>: View {
+    @ViewBuilder let name: () -> Name
+    let running: Text, quiet: Text?, cpu: Text, memory: Text, ports: Text
+    var body: some View {
+        HStack(spacing: 12) {
+            name().frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 6) { running; if let quiet { quiet.font(.caption).foregroundStyle(.secondary) } }.lineLimit(1).minimumScaleFactor(0.8).frame(width: 172, alignment: .leading)
+            cpu.monospacedDigit().frame(width: 52, alignment: .trailing)
+            memory.monospacedDigit().lineLimit(1).minimumScaleFactor(0.7).frame(width: 72, alignment: .trailing)
+            ports.monospacedDigit().lineLimit(1).truncationMode(.tail).frame(width: 104, alignment: .leading)
+        }.padding(.horizontal, 14)
     }
 }

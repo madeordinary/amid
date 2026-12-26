@@ -30,7 +30,7 @@ final class PolishTests: XCTestCase {
         XCTAssertEqual(bytes(999 << 20), "999 MB"); XCTAssertEqual(bytes(1003 << 20), "0.98 GB"); XCTAssertEqual(bytes(1 << 30), "1 GB")
     }
     func testFindIsOfferedWhereThereIsSomethingToSearch() {
-        XCTAssertEqual(Destination.allCases.filter(\.hasSearch), [.applications, .projects, .ports])
+        XCTAssertEqual(Destination.allCases.filter(\.hasSearch), [.agents, .applications, .projects, .ports])
         let model = AppModel(store: nil, arguments: ["Amid"]); let before = model.searchRequest
         model.requestSearch(); model.requestSearch(); XCTAssertEqual(model.searchRequest, before + 2)
     }

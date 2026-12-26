@@ -41,7 +41,7 @@ final class OverviewPresentationTests: XCTestCase {
         await model.refresh()
         XCTAssertTrue(model.overviewPresentation.timestamp == model.snapshot.timestamp)
         XCTAssertEqual(model.overviewPresentation.availability, model.snapshot.availability)
-        XCTAssertTrue(model.overviewPresentation.applications.map(\.id) == Array(model.applications.prefix(6)).map(\.id))
+        XCTAssertFalse(model.overviewPresentation.holders.isEmpty); XCTAssertEqual(model.overviewPresentation.agentCount, model.agents.sessions.count)
         XCTAssertTrue(model.overviewPresentation.projects.map(\.id) == Array(model.projects.prefix(4)).map(\.id))
     }
     @MainActor
@@ -71,7 +71,7 @@ final class OverviewPresentationTests: XCTestCase {
         model.fullWindowVisible = true
         await model.clearHistory()
         XCTAssertNil(model.overviewPresentation.timestamp)
-        XCTAssertTrue(model.overviewPresentation.applications.isEmpty)
+        XCTAssertTrue(model.overviewPresentation.holders.isEmpty); XCTAssertTrue(model.overviewPresentation.agents.isEmpty)
         model.fullWindowVisible = false
         model.fullWindowVisible = true
         XCTAssertNil(model.overviewPresentation.timestamp)
@@ -108,13 +108,10 @@ final class OverviewPresentationTests: XCTestCase {
         var snapshot = Snapshot(timestamp: Date(), availability: .available)
         snapshot.system.memory.active = nil
         let value = OverviewPresentation(snapshot: snapshot, applications: groups, projects: groups)
-        XCTAssertEqual(value.applications.count, 6)
+        XCTAssertEqual(value.holders.count, 4); XCTAssertEqual(value.busiest.count, 0, "No CPU reading")
         XCTAssertEqual(value.projects.count, 4)
-        XCTAssertEqual(value.applications.first?.id, "id-0")
-        XCTAssertEqual(value.applications.first?.processCount, 1)
-        XCTAssertEqual(value.applications.first?.memoryBytes, 123)
-        XCTAssertEqual(value.applications.first?.memoryMethod, .rss)
-        XCTAssertNil(value.applications.first?.cpuPercent)
+        XCTAssertEqual(value.holders.first?.applicationID, "id-0")
+        XCTAssertEqual(value.holders.first?.memoryBytes, 123)
         XCTAssertEqual(value.projects.first?.ports, "1000, 9000")
         XCTAssertNil(value.system.memory.active)
     }
@@ -147,7 +144,7 @@ final class OverviewPresentationTests: XCTestCase {
         let presentation = OverviewPresentation(snapshot: snapshot, applications: ResourceGroup.applications(snapshot), projects: [])
         XCTAssertEqual(presentation.busiest.first?.id, "busy")
         XCTAssertFalse(presentation.busiest.contains { $0.id == "unknown" }, "No CPU reading is not zero CPU")
-        XCTAssertFalse(presentation.applications.contains { $0.id == "busy" }, "Largest is by memory")
+        XCTAssertFalse(presentation.holders.contains { $0.applicationID == "busy" }, "Largest is by memory")
     }
     /// CPU no readable process accounts for is shown only when material, and never negative.
     func testUnattributedCPUIsAnEstimateShownOnlyWhenMaterial() {

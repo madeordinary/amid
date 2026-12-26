@@ -35,16 +35,16 @@ struct MetricCard: View {
     var badge: StatusBadge? = nil
     var footnote: String? = nil
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 7) {
             Label { Text(verbatim: title) } icon: { Image(systemName: symbol) }.font(.subheadline).foregroundStyle(.secondary)
-            Text(verbatim: value).font(.system(size: 29, weight: .medium, design: .rounded)).monospacedDigit()
+            Text(verbatim: value).font(.system(size: 25, weight: .medium, design: .rounded)).monospacedDigit()
                 .lineLimit(1).minimumScaleFactor(0.6)
             Text(verbatim: detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let badge { badge }
             if let footnote { Text(verbatim: footnote).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
         }
-        .frame(maxWidth: .infinity, minHeight: 114, alignment: .topLeading)
-        .padding(18)
+        .frame(maxWidth: .infinity, minHeight: 78, maxHeight: .infinity, alignment: .topLeading)
+        .padding(14)
         .background(.background, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.primary.opacity(0.09)))
         .accessibilityElement(children: .combine)

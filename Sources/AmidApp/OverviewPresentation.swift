@@ -3,6 +3,10 @@ import AmidCore
 
 /// Lightweight display values only; never retains raw processes or resource groups.
 struct OverviewPresentation {
+    struct AgentLine: Identifiable {
+        var id: String, name: String, place: String, running: String, quiet: String?
+        var cpuPercent: Double?, memory: String, ports: String?
+    }
     struct ApplicationRow: Identifiable {
         var id: String
         var name: String
@@ -24,9 +28,18 @@ struct OverviewPresentation {
     var system = SystemSnapshot()
     var availability: Availability = .unavailable
     var timestamp: Date?
-    /// Largest by memory (the incoming application order).
-    var applications: [ApplicationRow] = []
-    /// Busiest by CPU across every group, so no filter or memory ordering can hide the top consumer.
+    /// The five busiest agents, with what all of them use together.
+    var agents: [AgentLine] = []
+    var agentCount = 0
+    var agentUsage: String?
+    /// False when monitoring had stopped by this reading.
+    var live = true
+    /// What ended agents left running, in one sentence.
+    var leftRunning: String?
+    var leftRunningID: String?
+    /// Who holds the most memory, with every process counted once.
+    var holders: [MemoryHolder] = []
+    /// Busiest by CPU across every group but the agents above, so no memory ordering can hide the top consumer.
     var busiest: [ApplicationRow] = []
     var projects: [ProjectRow] = []
     var groupCount = 0
@@ -45,19 +58,29 @@ struct OverviewPresentation {
     }
 
     init() {}
-    init(snapshot: Snapshot, applications: [ResourceGroup], projects: [ResourceGroup]) {
+    init(snapshot: Snapshot, applications: [ResourceGroup], projects: [ResourceGroup], agents rows: [AgentRow] = [], leftovers: [AgentLeftover] = [], live: Bool = true) {
         system = snapshot.system; availability = snapshot.availability; timestamp = snapshot.timestamp
         func row(_ group: ResourceGroup) -> ApplicationRow {
             ApplicationRow(id: group.id, name: group.name, kind: group.kind, processCount: group.processes.count,
                            memoryMethod: group.memoryMethod, memoryBytes: group.memoryBytes, cpuPercent: group.cpuPercent)
         }
-        self.applications = applications.prefix(6).map(row)
+        agentCount = rows.count
+        agentUsage = agentsUsage(rows, cores: snapshot.system.logicalCPUCount); self.live = live
+        agents = AgentRow.busiest(rows).prefix(5).map {
+            AgentLine(id: $0.id, name: $0.name, place: $0.place, running: durationText($0.age), quiet: $0.quiet, cpuPercent: $0.usage.cpuPercent, memory: $0.memory, ports: $0.ports)
+        }
+        leftRunning = leftRunningText(leftovers, now: snapshot.timestamp); leftRunningID = leftovers.first?.id
+        holders = MemoryHolder.largest(4, applications: applications, sessions: rows.map(\.session))
+        let owned = Set(rows.flatMap { $0.session.processes.map(\.identity) })
         // Compute each total once, then rank; only groups with a CPU reading can be "busiest".
         var measured: [(group: ResourceGroup, cpu: Double)] = []
         measured.reserveCapacity(applications.count)
-        for group in applications { if let cpu = group.cpuPercent { measured.append((group, cpu)) } }
+        for group in applications {
+            let group = owned.isEmpty ? group : ResourceGroup(id: group.id, name: group.name, processes: group.processes.filter { !owned.contains($0.identity) })
+            if let cpu = group.cpuPercent { measured.append((group, cpu)) }
+        }
         measured.sort { (lhs, rhs) -> Bool in lhs.cpu == rhs.cpu ? lhs.group.id < rhs.group.id : lhs.cpu > rhs.cpu }
-        busiest = measured.prefix(6).map { row($0.group) }
+        busiest = measured.prefix(4).map { row($0.group) }
         self.projects = projects.prefix(4).map {
             ProjectRow(id: $0.id, name: $0.name, memoryBytes: $0.memoryBytes, cpuPercent: $0.cpuPercent,
                        portNumbers: Self.distinctPorts($0.processes))

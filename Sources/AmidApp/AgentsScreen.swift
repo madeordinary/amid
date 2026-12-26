@@ -1,166 +1,199 @@
 import SwiftUI
 import AmidCore
 
-struct AgentsScreen: View {
-    @Bindable var model: AppModel
-    var body: some View {
-        // Hidden: no live rows, like the other screens.
-        let sessions = model.fullWindowVisible ? model.agents.sessions : []
-        let leftovers = model.fullWindowVisible ? model.leftovers : []
-        ScrollView {
-            VStack(alignment: .leading, spacing: 26) {
-                KeepAwakeNote(keepAwake: model.keepAwake)
-                if model.keepAwake.session != nil {
-                    Text(verbatim: keepAwakeLimits(hasBattery: model.keepAwake.hasBattery, floor: model.settings.keepAwakeBatteryFloor))
-                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-                running(sessions)
-                if !leftovers.isEmpty { leftRunning(leftovers) }
-                if model.fullWindowVisible { memory(sessions) }
-            }.padding(24).frame(maxWidth: .infinity, alignment: .leading)
-        }
+/// What a list says about one agent: the same words on the Agents screen, on Overview and in the menu bar panel.
+struct AgentRow: Identifiable {
+    let session: AgentSession
+    let name: String
+    let now: Date
+    let usage: ResourceGroup
+    let cpuSort: Double
+    let memorySort: UInt64
+    var id: String { session.id }
+    init(_ session: AgentSession, name: String, now: Date) {
+        self.session = session; self.name = name; self.now = now; usage = session.usage
+        cpuSort = usage.cpuPercent ?? -1; memorySort = usage.memoryBytes ?? 0
     }
-
-    // MARK: Running agents
-    @ViewBuilder
-    private func running(_ sessions: [AgentSession]) -> some View {
-        if sessions.isEmpty, !model.readingsAreLive {
-            EmptyState(title: localized("No current readings"), detail: localized("Amid can't tell which agents are running until monitoring goes on."), symbol: "pause.circle")
-        } else if sessions.isEmpty {
-            EmptyState(title: localized("No agents running"), detail: localized("Amid recognizes Claude Code, Codex, Antigravity, GitHub Copilot and opencode by their program file. An agent that runs inside Node.js, such as Gemini CLI, shows as Node.js in Applications."), symbol: Destination.agents.symbol)
-        } else {
-            let cores = model.snapshot.system.logicalCPUCount
-            let all = ResourceGroup(id: "agents", name: "", processes: sessions.flatMap(\.processes))
-            let selected = sessions.first { $0.id == model.selectedAgentID } ?? sessions[0]
-            VStack(alignment: .leading, spacing: 12) {
-                SectionHeading(title: model.readingsAreLive ? localizedFormat("%ld agents running", sessions.count) : localizedFormat("%ld agents when monitoring stopped", sessions.count),
-                               subtitle: localizedFormat("%@ of this Mac's CPU and %@ of memory, across %@.", macShare(all.cpuPercent, cores: cores), memoryText(all), localizedFormat("%ld processes", all.processes.count)))
-                VStack(spacing: 0) {
-                    AgentColumns(name: { Text("Agent") }, running: Text("Running for"), cpu: Text("CPU (% of Mac)"), memory: Text("Memory"), processes: Text("Processes"), ports: Text("Ports it opened"))
-                        .font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.vertical, 8).accessibilityHidden(true)
-                    ForEach(sessions) { session in
-                        Divider()
-                        row(session, selected: session.id == selected.id, cores: cores)
-                    }
-                }.background(.background, in: RoundedRectangle(cornerRadius: 10)).clipShape(RoundedRectangle(cornerRadius: 10))
-                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.primary.opacity(0.09)))
-                inspector(selected, cores: cores)
-            }
-        }
+    var age: TimeInterval { now.timeIntervalSince(session.startedAt) }
+    /// Its tool, and the folder that tells it apart from another agent in the same project.
+    var place: String { session.folder.map { localizedFormat("%@ in %@", session.tool.title, $0) } ?? session.tool.title }
+    /// Below five minutes it is only a pause.
+    var quiet: String? { session.quietSince.map { now.timeIntervalSince($0) }.flatMap { $0 >= 300 ? durationText($0) : nil } }
+    var ports: String? { portList(session.listeners) }
+    var incomplete: Bool { session.unreadCount > 0 || session.processes.contains { $0.memoryBytes == nil } }
+    var memory: String { memoryText(usage) + (incomplete ? "+" : "") }
+    func cpu(cores: Int) -> String { shareText(usage.cpuPercent, cores: cores) }
+    func matches(_ search: String) -> Bool {
+        let wanted = search.trimmingCharacters(in: .whitespaces)
+        return wanted.isEmpty || ([name, place, ports ?? ""] + session.processes.map(\.name)).contains { $0.localizedCaseInsensitiveContains(wanted) }
     }
-    private func row(_ session: AgentSession, selected: Bool, cores: Int) -> some View {
-        let usage = session.usage, name = model.agentName(session.projectPath)
-        let running = runningTime(since: session.startedAt, now: model.snapshot.timestamp), ports = portList(session.listeners)
-        let cpu = macShare(usage.cpuPercent, cores: cores), memory = memoryText(usage)
-        return Button { model.selectedAgentID = session.id } label: {
-            AgentColumns(name: {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: name).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.middle)
-                    Text(verbatim: session.tool.title).font(.caption).foregroundStyle(.secondary)
-                }
-            }, running: Text(verbatim: running), cpu: Text(verbatim: cpu), memory: Text(verbatim: memory),
-               processes: Text(verbatim: String(session.processes.count)), ports: Text(verbatim: ports ?? localized("None")))
-                .font(.callout).padding(.vertical, 10)
-                .background(selected ? AnyShapeStyle(.teal.opacity(0.14)) : AnyShapeStyle(.clear)).contentShape(Rectangle())
-        }.buttonStyle(.plain)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Text(verbatim: name + ", " + session.tool.title))
-            .accessibilityValue(Text(verbatim: [localizedFormat("Running for %@", running), localizedFormat("CPU %@ of Mac", cpu), localizedFormat("Memory %@", memory),
-                                                localizedFormat("%ld processes", session.processes.count), ports.map { localizedFormat("Ports %@", $0) } ?? localized("No ports opened")].joined(separator: ", ")))
-            .accessibilityHint(localized("Shows its processes below"))
-            .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-    }
-    private func inspector(_ session: AgentSession, cores: Int) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                SectionHeading(title: model.agentName(session.projectPath), subtitle: localizedFormat("%@, started %@", session.tool.title, momentText(session.startedAt)))
-                Spacer()
-                if let project = session.projectPath { Button("Show project") { model.openGroup(project, projects: true) } }
-            }.padding(.bottom, 10)
-            ForEach(session.outline) { row in
-                Divider()
-                ProcessLine(process: row.process, depth: row.depth, cores: cores) { model.selectedProcess = row.process }
-            }
-        }.padding(16).background(.background, in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.primary.opacity(0.09)))
-    }
-
-    // MARK: Left running
-    private func leftRunning(_ leftovers: [AgentLeftover]) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionHeading(title: localized("Left running"), subtitle: localized("Started by an agent that has since ended. Amid can't tell whether you still need them."))
-            ForEach(leftovers) { leftover in
-                HStack(alignment: .center, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(verbatim: leftoverTitle(leftover)).font(.callout.weight(.semibold)).lineLimit(2)
-                        Text(verbatim: memoryText(leftover.usage) + ". " + leftoverOrigin(leftover, project: leftover.projectPath.map { model.agentName($0) }))
-                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }.accessibilityElement(children: .combine)
-                    Spacer(minLength: 0)
-                    if leftover.processes.count == 1 { Button("Show process") { model.selectedProcess = leftover.processes[0] } }
-                    else {
-                        Menu("Show process") {
-                            ForEach(leftover.processes) { process in
-                                Button { model.selectedProcess = process } label: { Text(verbatim: processTitle(process) + " · " + bytes(process.memoryBytes)) }
-                            }
-                        }.fixedSize()
-                    }
-                    Button("Dismiss") { model.dismissLeftover(leftover.id) }.help(localized("Hides it here until you quit Amid. It keeps running."))
-                }.padding(14).background(.background, in: RoundedRectangle(cornerRadius: 10))
-                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.primary.opacity(0.09)))
-            }
-        }
-    }
-
-    // MARK: Memory
-    @ViewBuilder
-    private func memory(_ sessions: [AgentSession]) -> some View {
-        let holders = MemoryHolder.largest(5, applications: model.applications, sessions: sessions)
-        let physical = model.snapshot.system.memory.physical
-        if !holders.isEmpty {
-            VStack(alignment: .leading, spacing: 14) {
-                SectionHeading(title: localized("What's using memory"),
-                               subtitle: physical.map { localizedFormat("The largest right now, out of %@. Each process is counted once.", bytes($0)) } ?? localized("The largest right now. Each process is counted once."))
-                ForEach(holders) { holder in
-                    HStack(spacing: 14) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(verbatim: model.holderName(holder)).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.middle)
-                            if holder.isShared { Text("Not tied to one agent").font(.caption).foregroundStyle(.secondary) }
-                            else if case .agents = holder.kind { Text("And everything they started").font(.caption).foregroundStyle(.secondary) }
-                        }.frame(width: 220, alignment: .leading)
-                        if let physical, physical > 0 {
-                            GeometryReader { geometry in
-                                ZStack(alignment: .leading) {
-                                    Capsule().fill(.quaternary)
-                                    Capsule().fill(tint(holder)).frame(width: max(4, geometry.size.width * min(1, Double(holder.memoryBytes) / Double(physical))))
-                                }
-                            }.frame(height: 9).accessibilityHidden(true)
-                        } else { Spacer() }
-                        Text(verbatim: bytes(holder.memoryBytes)).font(.callout.monospacedDigit()).frame(width: 80, alignment: .trailing)
-                    }.accessibilityElement(children: .combine)
-                }
-            }
-        }
-    }
-    private func tint(_ holder: MemoryHolder) -> Color {
-        if case .agents = holder.kind { return .teal }
-        return holder.isShared ? .orange : .secondary
-    }
+    /// The busiest first; among equals the one that started first, so idle agents keep their places.
+    static func busiest(_ rows: [AgentRow]) -> [AgentRow] { rows.sorted { ($1.cpuSort, $0.session.startedAt, $0.id) < ($0.cpuSort, $1.session.startedAt, $1.id) } }
+}
+func agentsCount(_ count: Int, live: Bool) -> String { localizedFormat(live ? "%ld agents running" : "%ld agents when monitoring stopped", count) }
+/// "25.4% of this Mac's CPU and at least 2.8 GB of memory", or nil without a reading.
+func agentsUsage(_ rows: [AgentRow], cores: Int) -> String? {
+    let all = ResourceGroup(id: "agents", name: "", processes: rows.flatMap(\.session.processes))
+    guard let cpu = all.cpuPercent, all.memoryBytes != nil else { return nil }
+    return localizedFormat("%@ of this Mac's CPU and %@ of memory", macShare(cpu, cores: cores), rows.contains(where: \.incomplete) ? localizedFormat("at least %@", memoryText(all)) : memoryText(all))
 }
 
-/// One set of column widths for the header and every row.
-private struct AgentColumns<Name: View>: View {
-    @ViewBuilder let name: () -> Name
-    let running: Text, cpu: Text, memory: Text, processes: Text, ports: Text
+struct AgentsScreen: View {
+    @Bindable var model: AppModel
+    @State private var search = ""
+    @State private var sortOrder = [KeyPathComparator(\AgentRow.cpuSort, order: .reverse)]
     var body: some View {
-        HStack(spacing: 12) {
-            name().frame(minWidth: 130, maxWidth: .infinity, alignment: .leading)
-            running.lineLimit(1).minimumScaleFactor(0.8).frame(width: 96, alignment: .leading)
-            cpu.monospacedDigit().frame(width: 104, alignment: .trailing)
-            memory.monospacedDigit().lineLimit(1).minimumScaleFactor(0.7).frame(width: 78, alignment: .trailing)
-            processes.monospacedDigit().frame(width: 68, alignment: .trailing)
-            ports.monospacedDigit().lineLimit(2).frame(width: 116, alignment: .leading)
-        }.padding(.horizontal, 14)
+        // Hidden: no live rows, like the other screens.
+        let leftovers = model.fullWindowVisible ? model.leftovers : []
+        let all = model.fullWindowVisible ? model.agentRows.sorted(using: sortOrder) : []
+        let rows = all.filter { $0.matches(search) }
+        VStack(alignment: .leading, spacing: 14) {
+            KeepAwakeNote(keepAwake: model.keepAwake)
+            if all.isEmpty && leftovers.isEmpty { nothing.frame(maxHeight: .infinity) }
+            else {
+                GeometryReader { geometry in
+                    HStack(alignment: .top, spacing: 18) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            SearchField(prompt: localized("Search projects, tools, ports or processes"), text: $search, request: model.searchRequest)
+                            if !leftovers.isEmpty { leftRunning(leftovers) }
+                            if all.isEmpty { nothing } else { running(rows, of: all.count) }
+                        }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        details(all, leftovers).frame(width: min(420, max(280, geometry.size.width * 0.4)))
+                    }
+                }
+            }
+        }.padding(24)
+            .onChange(of: all.map(\.id) + leftovers.map(\.id), initial: true) { _, ids in
+                // Chosen once, so the details don't jump to another agent when the order changes.
+                if let first = ids.first, !ids.contains(model.selectedAgentID ?? "") { model.selectedAgentID = first }
+            }
+    }
+    @ViewBuilder
+    private var nothing: some View {
+        if model.readingsAreLive {
+            EmptyState(title: localized("No agents running"), detail: localized("Amid recognizes Claude Code, Codex, Antigravity, GitHub Copilot and opencode by their program file. An agent that runs inside Node.js, such as Gemini CLI, shows as Node.js in Applications."), symbol: Destination.agents.symbol)
+        } else {
+            EmptyState(title: localized("No current readings"), detail: localized("Amid can't tell which agents are running until monitoring goes on."), symbol: "pause.circle")
+        }
+    }
+
+    // MARK: The list
+    @ViewBuilder
+    private func running(_ rows: [AgentRow], of count: Int) -> some View {
+        let cores = model.snapshot.system.logicalCPUCount
+        Text(verbatim: rows.count < count ? localizedFormat("%ld of %ld agents", rows.count, count) : agentsCount(count, live: model.readingsAreLive))
+            .font(.headline)
+        if rows.isEmpty { EmptyState(title: localized("No matches"), detail: localized("No agent matches this search."), symbol: "magnifyingglass") }
+        else {
+            Table(rows, selection: Binding(get: { model.selectedAgentID }, set: { if let id = $0 { model.selectedAgentID = id } }), sortOrder: $sortOrder) {
+                TableColumn("Agent", value: \.name) { row in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: row.name).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
+                        Text(verbatim: row.place).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    }.padding(.vertical, 3).help(Text(verbatim: row.session.root.workingDirectory ?? ""))
+                }.width(min: 104, ideal: 116)
+                TableColumn("Running", value: \.age) { row in Text(verbatim: durationText(row.age)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.85) }.width(min: 70, ideal: 78)
+                TableColumn("CPU", value: \.cpuSort) { row in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: row.cpu(cores: cores)).monospacedDigit().help(Text(verbatim: coresText(row.usage.cpuPercent)))
+                        if let quiet = row.quiet { Text(verbatim: localizedFormat("quiet %@", quiet)).font(.caption).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8) }
+                    }
+                }.width(min: 62, ideal: 72)
+                TableColumn("Memory", value: \.memorySort) { row in Text(verbatim: row.memory).monospacedDigit().lineLimit(1) }.width(min: 58, ideal: 62)
+            }.frame(minHeight: 120, maxHeight: .infinity)
+        }
+    }
+    private func leftRunning(_ leftovers: [AgentLeftover]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Left running by agents that ended").font(.headline)
+            // Three fit above the agents; more of them scroll.
+            ScrollView {
+                VStack(spacing: 6) {
+                    ForEach(leftovers) { leftover in
+                        let selected = leftover.id == model.selectedAgentID
+                        Button { model.selectedAgentID = leftover.id } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "hourglass").foregroundStyle(.orange).accessibilityHidden(true)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(verbatim: leftoverTitle(leftover)).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
+                                    Text(verbatim: leftoverOrigin(leftover, project: leftover.projectPath.map { model.agentName($0) })).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                }
+                                Spacer(minLength: 0)
+                                Text(verbatim: memoryText(leftover.usage)).monospacedDigit()
+                            }.font(.callout).padding(.horizontal, 12).frame(height: 44)
+                                .background(.orange.opacity(selected ? 0.24 : 0.09), in: RoundedRectangle(cornerRadius: 8)).contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityElement(children: .combine).accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+                    }
+                }
+            }.frame(height: CGFloat(min(3, leftovers.count) * 50 - 6)).scrollDisabled(leftovers.count <= 3)
+        }
+    }
+
+    // MARK: The details
+    private func details(_ rows: [AgentRow], _ leftovers: [AgentLeftover]) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if let leftover = leftovers.first(where: { $0.id == model.selectedAgentID }) { self.leftover(leftover) }
+            else if let row = rows.first(where: { $0.id == model.selectedAgentID }) ?? rows.first { agent(row) }
+        }.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(.background, in: RoundedRectangle(cornerRadius: 10)).overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.primary.opacity(0.09)))
+    }
+    @ViewBuilder
+    private func agent(_ row: AgentRow) -> some View {
+        let session = row.session, cores = model.snapshot.system.logicalCPUCount
+        HStack(alignment: .top) {
+            heading(row.name, localizedFormat("%@, started %@", row.place, momentText(session.startedAt)))
+            Spacer(minLength: 8)
+            if let project = session.projectPath { Button("Show project") { model.openGroup(project, projects: true) } }
+        }
+        facts([(localized("CPU, share of this Mac"), row.cpu(cores: cores)), (localized("Memory"), row.incomplete ? localizedFormat("at least %@", memoryText(row.usage)) : row.memory),
+               (localized("Ports it opened"), row.ports ?? localized("None")), (localized("Processes"), String(session.processes.count + session.unreadCount))])
+        if let quiet = row.quiet { note(localizedFormat("Little CPU use for %@. It may be waiting for you, finished, or waiting for an answer from its service. Amid can only see what your Mac does.", quiet)) }
+        if session.unreadCount > 0 {
+            note(localizedFormat("%ld of its %ld processes can't be read. Its CPU and memory may be higher, and it may have other ports open.", session.unreadCount, session.processes.count + session.unreadCount))
+        }
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                ForEach(session.outline) { line in
+                    ProcessLine(process: line.process, depth: line.depth, cores: cores) { model.selectedProcess = line.process }
+                    Divider()
+                }
+            }
+        }
+    }
+    @ViewBuilder
+    private func leftover(_ leftover: AgentLeftover) -> some View {
+        heading(leftoverTitle(leftover), leftoverOrigin(leftover, project: leftover.projectPath.map { model.agentName($0) }))
+        facts([(localized("CPU, share of this Mac"), shareText(leftover.usage.cpuPercent, cores: model.snapshot.system.logicalCPUCount)), (localized("Memory"), memoryText(leftover.usage)),
+               (localized("Open ports"), portList(leftover.listeners) ?? localized("None")), (localized("Processes"), String(leftover.processes.count))])
+        note(localized("Amid can't tell whether you still need this. Dismiss hides it here, and it keeps running."))
+        HStack {
+            if leftover.processes.count == 1 { Button("Show process") { model.selectedProcess = leftover.processes[0] } }
+            else {
+                Menu("Show process") {
+                    ForEach(leftover.processes) { process in
+                        Button { model.selectedProcess = process } label: { Text(verbatim: processTitle(process) + " · " + bytes(process.memoryBytes)) }
+                    }
+                }.fixedSize()
+            }
+            Button("Dismiss") { model.dismissLeftover(leftover.id) }.help(localized("Hides it here until you quit Amid. It keeps running."))
+        }
+    }
+    private func heading(_ title: String, _ subtitle: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(verbatim: title).font(.title3.weight(.semibold)).lineLimit(2).truncationMode(.middle)
+            Text(verbatim: subtitle).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }.accessibilityElement(children: .combine)
+    }
+    private func note(_ text: String) -> some View { Text(verbatim: text).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+    private func facts(_ values: [(name: String, value: String)]) -> some View {
+        LazyVGrid(columns: [GridItem(.flexible(), alignment: .topLeading), GridItem(.flexible(), alignment: .topLeading)], alignment: .leading, spacing: 10) {
+            ForEach(values, id: \.name) { fact in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: fact.name).font(.caption).foregroundStyle(.secondary)
+                    Text(verbatim: fact.value).font(.body.weight(.medium)).monospacedDigit().textSelection(.enabled)
+                }.accessibilityElement(children: .combine)
+            }
+        }
     }
 }
 
@@ -171,15 +204,14 @@ private struct ProcessLine: View {
     let open: () -> Void
     var body: some View {
         Button(action: open) {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Text(verbatim: process.name).lineLimit(1).truncationMode(.middle)
-                if let ports = portList(process.endpoints) { Text(verbatim: localizedFormat("port %@", ports)).foregroundStyle(.secondary) }
-                Spacer()
-                Text(verbatim: macShare(process.cpuPercent, cores: cores)).monospacedDigit().frame(width: 80, alignment: .trailing)
-                Text(verbatim: bytes(process.memoryBytes)).monospacedDigit().frame(width: 80, alignment: .trailing)
-                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary).accessibilityHidden(true)
-            }.font(.callout).padding(.leading, CGFloat(min(depth, 6)) * 18).padding(.vertical, 6).contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityElement(children: .combine).accessibilityAddTraits(.isButton).accessibilityHint(localized("Open process details"))
+                if let ports = portList(process.endpoints) { Text(verbatim: localizedFormat("port %@", ports)).foregroundStyle(.secondary).lineLimit(1) }
+                Spacer(minLength: 0)
+                Text(verbatim: shareText(process.cpuPercent, cores: cores)).monospacedDigit().frame(width: 50, alignment: .trailing)
+                Text(verbatim: process.memoryBytes == nil ? "—" : bytes(process.memoryBytes)).monospacedDigit().lineLimit(1).frame(width: 68, alignment: .trailing)
+            }.font(.callout).padding(.leading, CGFloat(min(depth, 4)) * 14).padding(.vertical, 6).contentShape(Rectangle())
+        }.buttonStyle(.plain).help(localized("Open process details")).accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
     }
 }
 
@@ -222,20 +254,25 @@ struct KeepAwakeSection: View {
     @Bindable var model: AppModel
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
+            HStack(spacing: 10) {
+                Image(systemName: "cup.and.saucer").foregroundStyle(model.keepAwake.session == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.teal)).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("KEEP AWAKE").font(.system(size: 9, weight: .semibold)).tracking(1).foregroundStyle(.secondary)
+                    Text(verbatim: model.keepAwake.endsAt.map { awakeUntilText($0) } ?? localized("Keep awake")).font(.callout.weight(.semibold))
                     if let end = model.keepAwake.endsAt {
                         TimelineView(.periodic(from: .now, by: 30)) { context in
-                            Text(verbatim: localizedFormat("Until %@, %@ left", end.formatted(date: .omitted, time: .shortened), durationText(end.timeIntervalSince(context.date))))
-                                .font(.callout.weight(.semibold))
+                            Text(verbatim: localizedFormat("%@ left", durationText(end.timeIntervalSince(context.date)))).font(.caption).foregroundStyle(.secondary)
                         }
                     }
                 }.accessibilityElement(children: .combine)
                 Spacer()
-                if model.keepAwake.session != nil { Button("Turn off") { model.keepAwake.stop() }.controlSize(.small) }
+                if model.keepAwake.session != nil {
+                    Menu("Change") { KeepAwakeChoices(model: model) }.fixedSize().disabled(model.settingsLoading)
+                    Button("Turn off") { model.keepAwake.stop() }
+                }
+            }.controlSize(.small)
+            if model.keepAwake.session == nil {
+                HStack(spacing: 6) { KeepAwakeChoices(model: model) }.toggleStyle(.button).controlSize(.small).disabled(model.settingsLoading)
             }
-            HStack(spacing: 6) { KeepAwakeChoices(model: model) }.toggleStyle(.button).controlSize(.small).disabled(model.settingsLoading)
             KeepAwakeNote(keepAwake: model.keepAwake)
             Text(verbatim: keepAwakeLimits(hasBattery: model.keepAwake.hasBattery, floor: model.settings.keepAwakeBatteryFloor))
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

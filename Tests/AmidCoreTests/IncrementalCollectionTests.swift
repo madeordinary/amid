@@ -159,7 +159,8 @@ final class IncrementalCollectionTests: XCTestCase {
         let byIdentity = Dictionary(uniqueKeysWithValues: fresh.processes.map { ($0.identity, $0) })
         let shared = cached.processes.filter { byIdentity[$0.identity] != nil }
         XCTAssertGreaterThan(shared.count, cached.processes.count * 8 / 10)
-        for process in shared {
+        // The app reads a process younger than a minute in full, because it may still turn into another program. This sampler doesn't.
+        for process in shared where cached.timestamp.timeIntervalSince(process.identity.startDate) > 60 {
             let other = try XCTUnwrap(byIdentity[process.identity])
             XCTAssertEqual(process.parentPID, other.parentPID); XCTAssertEqual(process.executable, other.executable)
             XCTAssertEqual(process.name, other.name); XCTAssertEqual(process.applicationID, other.applicationID)

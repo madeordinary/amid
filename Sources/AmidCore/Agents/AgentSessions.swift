@@ -24,9 +24,19 @@ public struct AgentSession: Identifiable, Sendable {
     public let root: ProcessSample
     /// The agent first, then the rest in snapshot order.
     public let processes: [ProcessSample]
+    /// Since when all of it together has used less than 1% of one core. It says nothing about why: an agent that waits for its
+    /// user, has finished or waits for an answer looks the same from outside.
+    public var quietSince: Date? = nil
+    /// Processes it started that macOS didn't let Amid read, so its totals are at least what is shown.
+    public var unreadCount = 0
     public var id: String { root.id }
     public var projectPath: String? { root.projectPath }
     public var startedAt: Date { root.identity.startDate }
+    /// The folder it works in, below its project's own folder. Tells agents in one project apart.
+    public var folder: String? {
+        guard let project = root.projectPath, let folder = root.workingDirectory, folder.hasPrefix(project + "/") else { return nil }
+        return String(folder.dropFirst(project.count + 1))
+    }
     public var usage: ResourceGroup { ResourceGroup(id: id, name: tool.title, processes: processes) }
     /// Ports opened by what the agent started. The agent's own private loopback port says nothing about its work.
     public var listeners: [Endpoint] { processes.dropFirst().filter { AgentTool(runtime: $0.runtime) == nil }.flatMap(\.endpoints) }
@@ -75,11 +85,15 @@ public struct AgentActivity: Sendable {
 /// Follows which agent started which process, from the parent recorded in each sample. Kept in memory only. It cannot see a
 /// process that started and lost its parent between two samples, or before Amid launched; those are never guessed.
 public struct AgentTracker: Sendable {
-    private struct Origin: Sendable { let tool: AgentTool; let projectPath: String?; var lastSeen: Date; var endedBy: Date? }
+    private struct Origin: Sendable { let tool: AgentTool; let projectPath: String?; var lastSeen: Date; var endedBy: Date?; var quietSince: Date? = nil }
     private var origins: [ProcessIdentity: Origin] = [:]
     private var owners: [ProcessIdentity: ProcessIdentity] = [:]
     /// Agents hand work to a successor, and helpers take a moment to exit; neither is left over.
     public static let grace: TimeInterval = 600
+    /// Idle agents measured 0 to 0.4% of one core, and agents waiting for their model 1.2% and more (2026-12-25).
+    static let quietCPU = 1.0
+    /// Longer than this between two samples, and nobody knows what happened in between.
+    static let quietGap: TimeInterval = 45
     public init() {}
     public mutating func reset() { origins.removeAll(); owners.removeAll() }
 
@@ -144,7 +158,17 @@ public struct AgentTracker: Sendable {
             }
             nextOwners[identity] = owner
         }
+        let previous = origins
         owners = nextOwners; origins = nextOrigins
+        // An unread process belongs to the agent its nearest readable ancestor belongs to.
+        var unread: [ProcessIdentity: Int] = [:]
+        if let parents = snapshot.unreadParents {
+            for start in parents.values {
+                var pid = start, steps = 0
+                while let next = parents[pid], steps < parents.count { pid = next; steps += 1 }
+                if let position = index[pid], let owner = owners[processes[position].identity] { unread[owner, default: 0] += 1 }
+            }
+        }
 
         var members: [ProcessIdentity: [ProcessSample]] = [:], roots: [ProcessIdentity: ProcessSample] = [:]
         for process in processes {
@@ -154,7 +178,11 @@ public struct AgentTracker: Sendable {
         var activity = AgentActivity()
         for (owner, origin) in origins {
             if let root = roots[owner] {
-                activity.sessions.append(AgentSession(tool: origin.tool, root: root, processes: [root] + (members[owner] ?? [])))
+                var session = AgentSession(tool: origin.tool, root: root, processes: [root] + (members[owner] ?? []))
+                session.unreadCount = unread[owner] ?? 0
+                session.quietSince = quietSince(session, before: previous[owner], now: now)
+                origins[owner]?.quietSince = session.quietSince
+                activity.sessions.append(session)
             } else if let endedBy = origin.endedBy, now.timeIntervalSince(endedBy) >= Self.grace, let left = members[owner] {
                 activity.leftovers.append(AgentLeftover(sessionID: owner.id, tool: origin.tool, projectPath: origin.projectPath,
                                                         lastSeen: origin.lastSeen, endedBy: endedBy, processes: left))
@@ -164,5 +192,11 @@ public struct AgentTracker: Sendable {
         activity.sessions.sort { ($0.startedAt, $0.id) < ($1.startedAt, $1.id) }
         activity.leftovers.sort { ($0.endedBy, $0.id) < ($1.endedBy, $1.id) }
         return activity
+    }
+    /// One reading at or above the limit ends a quiet stretch, and so does anything that could not be measured.
+    private func quietSince(_ session: AgentSession, before: Origin?, now: Date) -> Date? {
+        guard session.unreadCount == 0, session.processes.allSatisfy({ $0.cpuPercent != nil }), session.usage.cpuPercent ?? 100 < Self.quietCPU else { return nil }
+        guard let before, let since = before.quietSince, (0...Self.quietGap).contains(now.timeIntervalSince(before.lastSeen)) else { return now }
+        return min(since, now)
     }
 }

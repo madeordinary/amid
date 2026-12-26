@@ -29,6 +29,42 @@ final class AgentsScreenTests: XCTestCase {
         XCTAssertEqual(durationText(60), "1 min"); XCTAssertEqual(durationText(119), "1 min", "Never rounded up")
         XCTAssertEqual(durationText(3 * 3600 + 12 * 60), "3 hr, 12 min"); XCTAssertEqual(durationText(26 * 3600 + 59), "1 day, 2 hr")
     }
+    private func session(_ pid: Int32, _ project: String?, folder: String? = nil, cpu: Double? = 10, quiet: TimeInterval? = nil, unread: Int = 0, ports: [UInt16] = []) -> AgentSession {
+        var agent = process(pid, name: "claude", runtime: "Claude Code CLI", project: project, cpu: cpu); agent.workingDirectory = folder.map { "\(project ?? "")/\($0)" }
+        return AgentSession(tool: .claudeCode, root: agent, processes: [agent, process(pid + 1, parent: pid, name: "vitest", ports: ports, cpu: 0)], quietSince: quiet.map { base.addingTimeInterval(-$0) }, unreadCount: unread)
+    }
+    private func row(_ session: AgentSession, _ name: String = "shop") -> AgentRow { AgentRow(session, name: name, now: base) }
+    func testARowSaysWhereQuietAndWhatIsMissing() {
+        XCTAssertEqual(row(session(1, "/work/shop", folder: "apps/web")).place, "Claude Code in apps/web"); XCTAssertEqual(row(session(1, "/work/shop")).place, "Claude Code")
+        XCTAssertNil(row(session(1, nil, quiet: 299)).quiet, "Only a pause"); XCTAssertEqual(row(session(1, nil, quiet: 14 * 60 + 20)).quiet, "14 min")
+        XCTAssertEqual(row(session(1, nil)).memory, "400 MB"); XCTAssertEqual(row(session(1, nil, unread: 2)).memory, "400 MB+"); XCTAssertEqual(row(session(1, nil, cpu: nil)).cpu(cores: 8), "0.0%")
+        XCTAssertEqual(shareText(nil, cores: 8), "—")
+    }
+    func testSearchFindsAgentsByWhatTheRowAndItsProcessesSay() {
+        let row = row(session(1, "/work/shop", folder: "apps/web", ports: [5173]), "Storefront")
+        for found in ["store", "apps/WEB", "claude code", "5173", " vites "] { XCTAssertTrue(row.matches(found), found) }
+        XCTAssertTrue(row.matches("  ")); XCTAssertFalse(row.matches("codex"))
+    }
+    func testTheBusiestAgentLeadsAndIdleOnesKeepTheirPlaces() {
+        let rows = [row(session(30, nil, cpu: 0)), row(session(10, nil, cpu: 0)), row(session(20, nil, cpu: 50)), row(session(40, nil, cpu: nil))]
+        XCTAssertEqual(AgentRow.busiest(rows).map(\.session.root.identity.pid), [20, 10, 30, 40])
+    }
+    func testOneSentenceSumsUpTheAgents() {
+        let rows = [row(session(10, nil, cpu: 80)), row(session(20, nil, cpu: 0))]
+        XCTAssertEqual(agentsUsage(rows, cores: 8), "10.0% of this Mac's CPU and 800 MB of memory")
+        XCTAssertEqual(agentsUsage([row(session(10, nil, cpu: 80, unread: 1))], cores: 8), "10.0% of this Mac's CPU and at least 400 MB of memory"); XCTAssertNil(agentsUsage([], cores: 8))
+        XCTAssertEqual(agentsCount(2, live: true), "2 agents running"); XCTAssertEqual(agentsCount(2, live: false), "2 agents when monitoring stopped")
+    }
+    func testOverviewShowsAgentsFirstAndLeavesThemOutOfTheApps() {
+        let agent = session(100, "/work/shop", cpu: 90), other = process(500, name: "Xcode", cpu: 30)
+        let snapshot = Snapshot(timestamp: base, processes: agent.processes + [other], cadence: 5, expectedCadence: 5, availability: .available)
+        let gone = leftover([process(600, ports: [4000])])
+        let value = OverviewPresentation(snapshot: snapshot, applications: ResourceGroup.applications(snapshot), projects: [], agents: (0..<7).map { _ in row(agent) }, leftovers: [gone])
+        XCTAssertEqual(value.agentCount, 7); XCTAssertEqual(value.agents.count, 5); XCTAssertEqual(value.agents.first?.name, "shop"); XCTAssertEqual(value.busiest.map(\.name), ["Xcode"], "The agent is already above")
+        XCTAssertEqual(value.leftRunning, "node on port 4000 was left running by an agent that ended \(momentText(gone.endedBy, now: base)). It uses 200 MB."); XCTAssertEqual(value.leftRunningID, "s")
+        XCTAssertEqual(leftRunningText([leftover([process(1)], seen: 0, ended: 3600)], now: base), "node was left running by an agent that has ended. It uses 200 MB.")
+        XCTAssertNil(leftRunningText([])); XCTAssertEqual(leftRunningText([gone, gone]), "Left running by 2 agents")
+    }
     func testLeftoversSayWhatWhoAndWhen() {
         XCTAssertEqual(leftoverTitle(leftover([process(1, ports: [4000])])), "node on port 4000")
         XCTAssertEqual(leftoverTitle(leftover([process(1, name: "sh"), process(2, ports: [5173, 4000, 4000]), process(3)])), "node and 2 more on port 4000 · 5173")

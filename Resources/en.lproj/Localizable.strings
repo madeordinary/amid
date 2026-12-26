@@ -27,7 +27,6 @@
 "7 days · recommended" = "7 days · recommended";
 
 /* AmidApp.swift:68 */
-"A clear view of what your Mac is doing." = "A clear view of what your Mac is doing.";
 
 /* SettingsScreen.swift:12 */
 "A little clarity for your Mac." = "A little clarity for your Mac.";
@@ -474,7 +473,6 @@
 "Projects" = "Projects";
 
 /* MainWindow.swift:109 */
-"Projects & ports" = "Projects & ports";
 
 /* SettingsScreen.swift:77 */
 
@@ -858,14 +856,7 @@
 "Power adapter" = "Power adapter";
 "Thermal state: %@" = "Thermal state: %@";
 "About %@ of CPU isn't attributed to a process Amid can read: the kernel, %ld processes macOS keeps private, and processes that started and ended between samples (such as build steps)." = "About %@ of CPU isn't attributed to a process Amid can read: the kernel, %ld processes macOS keeps private, and processes that started and ended between samples (such as build steps).";
-"Busiest now" = "Busiest now";
-"By CPU, as a share of this Mac" = "By CPU, as a share of this Mac";
-"Largest now" = "Largest now";
-"By memory" = "By memory";
-"Development work, found from the folder each process runs in." = "Development work, found from the folder each process runs in.";
 "All %ld projects" = "All %ld projects";
-"%ld listeners" = "%ld listeners";
-"No listening ports observed" = "No listening ports observed";
 "Open project details" = "Open project details";
 "System details" = "System details";
 "macOS page categories. App totals use different accounting and need not add up to these." = "macOS page categories. App totals use different accounting and need not add up to these.";
@@ -876,15 +867,10 @@
 "%ld groups observed" = "%ld groups observed";
 "All applications" = "All applications";
 "%ld processes" = "%ld processes";
-"%@ CPU" = "%@ CPU";
 "Open application details" = "Open application details";
 "Waiting for the first sample" = "Waiting for the first sample";
-"Accessible processes appear after sampling." = "Accessible processes appear after sampling.";
 "of %ld cores" = "of %ld cores";
-"moved to disk" = "moved to disk";
 "free" = "free";
-"BUSIEST NOW" = "BUSIEST NOW";
-"LARGEST NOW" = "LARGEST NOW";
 "%ld alerts" = "%ld alerts";
 "%@ memory increased at least 1 GiB and 25%% over 30 continuously observed minutes, to %@ (%@)." = "%@ memory increased at least 1 GiB and 25%% over 30 continuously observed minutes, to %@ (%@).";
 "%@ has %@ available, below your %@ threshold, for five minutes. %@" = "%@ has %@ available, below your %@ threshold, for five minutes. %@";
@@ -932,9 +918,7 @@
 /* Agents and keep awake, 2026-12-25 */
 "No agents running" = "No agents running";
 "Amid recognizes Claude Code, Codex, Antigravity, GitHub Copilot and opencode by their program file. An agent that runs inside Node.js, such as Gemini CLI, shows as Node.js in Applications." = "Amid recognizes Claude Code, Codex, Antigravity, GitHub Copilot and opencode by their program file. An agent that runs inside Node.js, such as Gemini CLI, shows as Node.js in Applications.";
-"%@ of this Mac's CPU and %@ of memory, across %@." = "%@ of this Mac's CPU and %@ of memory, across %@.";
 "Agent" = "Agent";
-"Running for" = "Running for";
 "CPU (% of Mac)" = "CPU (% of Mac)";
 "Ports it opened" = "Ports it opened";
 "None" = "None";
@@ -943,26 +927,19 @@
 "Memory %@" = "Memory %@";
 "Ports %@" = "Ports %@";
 "No ports opened" = "No ports opened";
-"Shows its processes below" = "Shows its processes below";
 "%@, started %@" = "%@, started %@";
 "at %@" = "at %@";
 "on %@" = "on %@";
 "Show project" = "Show project";
-"Left running" = "Left running";
-"Started by an agent that has since ended. Amid can't tell whether you still need them." = "Started by an agent that has since ended. Amid can't tell whether you still need them.";
 "Show process" = "Show process";
 "Hides it here until you quit Amid. It keeps running." = "Hides it here until you quit Amid. It keeps running.";
 "What's using memory" = "What's using memory";
-"The largest right now, out of %@. Each process is counted once." = "The largest right now, out of %@. Each process is counted once.";
-"The largest right now. Each process is counted once." = "The largest right now. Each process is counted once.";
 "Not tied to one agent" = "Not tied to one agent";
 "And everything they started" = "And everything they started";
 "port %@" = "port %@";
 "Open process details" = "Open process details";
 "Turn off" = "Turn off";
 "Keep awake" = "Keep awake";
-"KEEP AWAKE" = "KEEP AWAKE";
-"Until %@, %@ left" = "Until %@, %@ left";
 "under 1 min" = "under 1 min";
 "%@ on port %@" = "%@ on port %@";
 "%@ and %ld more" = "%@ and %ld more";
@@ -1011,7 +988,6 @@
 "Show application" = "Show application";
 "Show ports" = "Show ports";
 "View system history" = "View system history";
-"No project folders observed. Processes in hidden or protected folders stay unattributed." = "No project folders observed. Processes in hidden or protected folders stay unattributed.";
 "Choose…" = "Choose…";
 "Install…" = "Install…";
 "Waiting for the first sample." = "Waiting for the first sample.";
@@ -1114,3 +1090,35 @@
 "Nothing to show yet" = "Nothing to show yet";
 "Amid finds projects from the folder each process works in, when macOS lets it see that folder. You can add a folder in Settings." = "Amid finds projects from the folder each process works in, when macOS lets it see that folder. You can add a folder in Settings.";
 "Apps appear after the first measurement. Amid can't show processes that macOS keeps private." = "Apps appear after the first measurement. Amid can't show processes that macOS keeps private.";
+"Search projects, tools, ports or processes" = "Search projects, tools, ports or processes";
+"No agent matches this search." = "No agent matches this search.";
+"CPU, share of this Mac" = "CPU, share of this Mac";
+"Amid can't tell whether you still need this. Dismiss hides it here, and it keeps running." = "Amid can't tell whether you still need this. Dismiss hides it here, and it keeps running.";
+"%@ in %@" = "%@ in %@";
+"%@, using %@ of this Mac's CPU and %@ of memory" = "%@, using %@ of this Mac's CPU and %@ of memory";
+"at least %@" = "at least %@";
+"%ld of %ld agents" = "%ld of %ld agents";
+"quiet %@" = "quiet %@";
+"Little CPU use for %@. It may be waiting for you, finished, or waiting for an answer from its service. Amid can only see what your Mac does." = "Little CPU use for %@. It may be waiting for you, finished, or waiting for an answer from its service. Amid can only see what your Mac does.";
+"%ld of its %ld processes can't be read. Its CPU and memory may be higher, and it may have other ports open." = "%ld of its %ld processes can't be read. Its CPU and memory may be higher, and it may have other ports open.";
+"%@ left" = "%@ left";
+"Running" = "Running";
+"Left running by agents that ended" = "Left running by agents that ended";
+"Change" = "Change";
+"%@ was left running by an agent that ended %@. It uses %@." = "%@ was left running by an agent that ended %@. It uses %@.";
+"%@ was left running by an agent that has ended. It uses %@." = "%@ was left running by an agent that has ended. It uses %@.";
+"This Mac" = "This Mac";
+"Projects and ports" = "Projects and ports";
+"All agents" = "All agents";
+"Each process is counted once" = "Each process is counted once";
+"Busiest apps" = "Busiest apps";
+"By share of this Mac's CPU" = "By share of this Mac's CPU";
+"By share of this Mac's CPU, without your agents" = "By share of this Mac's CPU, without your agents";
+"All %ld ports" = "All %ld ports";
+"%ld ports" = "%ld ports";
+"%@ pressure" = "%@ pressure";
+"%@ swap" = "%@ swap";
+"CPU and memory" = "CPU and memory";
+"Largest in memory" = "Largest in memory";
+"%@ of this Mac's CPU and %@ of memory" = "%@ of this Mac's CPU and %@ of memory";
+"%@, using %@" = "%@, using %@";

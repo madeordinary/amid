@@ -45,6 +45,8 @@ final class AppModel {
     }
     /// False while paused or without a reading: what is on screen is then the last known state, not what is happening now.
     var readingsAreLive: Bool { !paused && snapshot.availability == .available }
+    /// Every running agent, the one that started first on top.
+    var agentRows: [AgentRow] { agents.sessions.map { AgentRow($0, name: agentName($0.projectPath), now: snapshot.timestamp) } }
     func openAgent(_ id: String?) { if let id { selectedAgentID = id }; destination = .agents }
     func agentName(_ projectPath: String?) -> String {
         projectPath.map { alias($0, fallback: URL(fileURLWithPath: $0).lastPathComponent) } ?? localized("No project")
@@ -131,7 +133,7 @@ final class AppModel {
         guard !overviewSourceCleared, !locked, !sleeping, !clearingHistory, now.timeIntervalSince(snapshot.timestamp) <= 900 else {
             overviewPresentation = OverviewPresentation(); return
         }
-        overviewPresentation = OverviewPresentation(snapshot: snapshot, applications: applications, projects: projects)
+        overviewPresentation = OverviewPresentation(snapshot: snapshot, applications: applications, projects: projects, agents: agentRows, leftovers: leftovers, live: readingsAreLive)
     }
     func expireOverviewPresentation(now: Date = Date()) {
         if let timestamp = overviewPresentation.timestamp, now.timeIntervalSince(timestamp) > 900 {

@@ -148,3 +148,44 @@ final class AgentSessionsTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(events[0].detail.contains("Largest in memory: p300 "), events[0].detail); XCTAssertFalse(events[0].detail.contains("p301"))
     }
 }
+
+final class AgentQuietTests: XCTestCase, @unchecked Sendable {
+    private let base = Date(timeIntervalSince1970: 1_800_000_000)
+    private func process(_ pid: Int32, parent: Int32 = 1, agent: Bool = false, cpu: Double? = 0.2, folder: String? = nil, project: String? = "/work/site") -> ProcessSample {
+        ProcessSample(identity: .init(bootID: "fixture", pid: pid, uid: 501, startSeconds: UInt64(1000 + pid), startMicroseconds: 0), parentPID: parent, executable: "/fixture/\(pid)", name: "p\(pid)",
+                      runtime: agent ? "Claude Code CLI" : nil, cpuPercent: cpu, memoryBytes: 100, memoryMethod: .footprint, workingDirectory: folder, projectPath: project,
+                      applicationID: "executable:/fixture/\(pid)", applicationName: "p\(pid)", groupingReason: "fixture")
+    }
+    private func observe(_ tracker: inout AgentTracker, _ seconds: Double, _ processes: [ProcessSample], unread: [Int32: Int32]? = nil, _ availability: Availability = .available) -> AgentSession? {
+        var snapshot = Snapshot(timestamp: base.addingTimeInterval(seconds), processes: processes, cadence: 5, expectedCadence: 5, availability: availability)
+        snapshot.unreadParents = unread
+        return tracker.observe(snapshot).sessions.first
+    }
+    func testQuietCountsFromTheFirstLowReadingAndAnyWorkEndsIt() {
+        var tracker = AgentTracker()
+        let idle = [process(100, agent: true), process(101, parent: 100, cpu: 0.3)], working = [process(100, agent: true), process(101, parent: 100, cpu: 0.9)]
+        XCTAssertNil(observe(&tracker, 0, working)?.quietSince, "1.1% together, though each is below 1%")
+        XCTAssertEqual(observe(&tracker, 5, idle)?.quietSince, base.addingTimeInterval(5)); XCTAssertEqual(observe(&tracker, 10, idle)?.quietSince, base.addingTimeInterval(5))
+        XCTAssertNil(observe(&tracker, 15, working)?.quietSince); XCTAssertEqual(observe(&tracker, 20, idle)?.quietSince, base.addingTimeInterval(20))
+    }
+    func testQuietIsNeverClaimedForTimeNobodyMeasured() {
+        let idle = [process(100, agent: true)]
+        var tracker = AgentTracker(); _ = observe(&tracker, 0, idle)
+        XCTAssertEqual(observe(&tracker, 3600, idle)?.quietSince, base.addingTimeInterval(3600), "The Mac slept for an hour")
+        XCTAssertEqual(observe(&tracker, 60, idle)?.quietSince, base.addingTimeInterval(60), "The clock was set back")
+        XCTAssertNil(observe(&tracker, 65, [process(100, agent: true, cpu: nil)])?.quietSince, "No reading")
+        XCTAssertEqual(observe(&tracker, 70, idle)?.quietSince, base.addingTimeInterval(70))
+        XCTAssertNil(observe(&tracker, 75, [], .unavailable)); XCTAssertEqual(observe(&tracker, 80, idle)?.quietSince, base.addingTimeInterval(70), "One failed sample is not work")
+        XCTAssertNil(observe(&tracker, 85, idle, unread: [900: 100])?.quietSince, "What it started may be busy")
+    }
+    func testUnreadProcessesCountForTheAgentThatStartedThem() {
+        var tracker = AgentTracker(); let running = [process(50), process(100, parent: 50, agent: true), process(101, parent: 100)]
+        // 900 is under the agent, 901 under 900, 902 under a helper; 903 is another app's, and 904 and 905 only point at each other.
+        XCTAssertEqual(observe(&tracker, 0, running, unread: [900: 100, 901: 900, 902: 101, 903: 50, 904: 905, 905: 904])?.unreadCount, 3)
+        XCTAssertEqual(observe(&tracker, 5, running)?.unreadCount, 0)
+    }
+    func testAFolderTellsAgentsInOneProjectApart() {
+        func folder(_ path: String?, project: String? = "/work/site") -> String? { AgentSession(tool: .claudeCode, root: process(100, agent: true, folder: path, project: project), processes: []).folder }
+        XCTAssertEqual(folder("/work/site/apps/web"), "apps/web"); XCTAssertNil(folder("/work/site")); XCTAssertNil(folder("/work/site-two/apps")); XCTAssertNil(folder(nil)); XCTAssertNil(folder("/work/site/apps", project: nil))
+    }
+}

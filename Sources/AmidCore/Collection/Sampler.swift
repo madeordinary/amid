@@ -298,6 +298,7 @@ public actor Sampler {
         let system = collectSystem(time: start, profile: profile)
         var snapshot = Snapshot(timestamp: date, system: system, processes: processes, enumeratedCount: count, inaccessibleCount: inaccessible, duration: ProcessInfo.processInfo.systemUptime - start, cadence: cadence, expectedCadence: cadence, availability: .available, notes: ["CPU is percent of one logical core; first samples and reset counters are unknown.", "Project attribution uses explicit containing roots or marker existence within twelve ancestors.", "Application grouping uses outer bundle path or exact executable path; ancestry is not inferred."])
         if !ownUnread.isEmpty { snapshot.unread = ownUnread }
+        if !stillUnreadable.isEmpty { snapshot.unreadParents = stillUnreadable.mapValues(\.parent) }
         return snapshot
     }
     private func creditFinishedChildren(to processes: inout [ProcessSample], ended: [Int32: FinishedChildren.Ended], interval: Double) {
