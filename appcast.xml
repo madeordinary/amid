@@ -5,12 +5,29 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <title>Amid</title>
     <item>
       <title>Amid 0.1.0 (build 8)</title>
-      <pubDate>Sat, 26 Dec 2026 07:01:06 +0000</pubDate>
+      <pubDate>Sat, 26 Dec 2026 15:50:28 +0000</pubDate>
       <sparkle:version>8</sparkle:version>
       <sparkle:shortVersionString>0.1.0</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
       <sparkle:channel>preview</sparkle:channel>
-      <description sparkle:descriptionFormat="plain-text">Development preview. Fixes two bugs that could lose data: Clear History could delete your settings while the login Keychain was locked, and including an excluded project again deleted saved history of other apps. Agents are now a list you can search and sort, with details beside it, and come first in Overview and the menu bar panel. An agent that has barely used the CPU for five minutes is marked quiet. Apps show their own icons, history charts break where nothing was measured, alerts stay dismissed, and Command-F searches. Requires an Apple silicon Mac with macOS 15 or later. From build 5 or earlier: if you excluded a tool that keeps one folder per version, such as Claude Code or Node, this update also deletes saved project totals and Other quiet processes, because one app can't be taken out of them.</description>
+      <description sparkle:format="markdown">## Fixes two bugs that could lose data
+
+- **Clear History** could delete your settings if your login Keychain was locked.
+- **Including an excluded project again** deleted other apps' saved history.
+
+## Updating from build 5 or earlier
+
+If you excluded a tool that keeps one folder per version, such as Claude Code or Node, this update also deletes saved project totals and "Other quiet processes".
+
+## What's new
+
+- **Agents** are a list you can search and sort, with details beside it.
+- **Overview and the menu bar panel** start with your agents.
+- **Quiet agents** are marked after five minutes of barely using the CPU.
+- **Command-F** searches, and apps show their own icons.
+- **Charts** break where nothing was measured, and alerts stay dismissed.
+
+Development preview. Needs an Apple silicon Mac with macOS 15 or later.</description>
       <enclosure url="https://github.com/madeordinary/amid/releases/download/v0.1.0-build8/Amid.dmg" length="2911862" type="application/octet-stream" sparkle:edSignature="96h/B1tg+Wt4Jgi9kMn9BnlRtOEYYLQgu5/vQXMspaO+n5+mHTguLe94Bpo3CmVGtTKxZCDJG8Q+927taFbGDQ=="></enclosure>
     </item>
     <item>
@@ -55,6 +72,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: n8gEfTgwBsl7z0Z/izfN0Cs97NoAk8xcSowdcUrQrMQwuXzGV2aSTjFmrOnKuD9gbHodSgSwpiR0yENa3uTnAg==
-length: 6270
+edSignature: aen0yfMxW+61Z/koAf3ab8eWoRS1w45ZaRaotNVNd+DghzNY56Uw7Rv/+y8AJs9eaAgR078STPLtH966yteiDg==
+length: 6272
 -->
