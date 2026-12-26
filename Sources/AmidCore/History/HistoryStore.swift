@@ -858,12 +858,14 @@ public actor HistoryStore {
         if changed, settings.retention != .off, settings.retention != nil { save() }
     }
     /// `date` as it would be had the clock not been moved ahead.
-    private func trusted(_ date: Date) -> Date {
+    private func trusted(_ date: Date) -> Date { date.addingTimeInterval(-clockLead()) }
+    /// Seconds the Mac's clock is ahead of the time that really passed; 0 while it can be trusted.
+    public func clockLead() -> TimeInterval {
         let reading = clockReading()
         var watch = clock ?? ClockWatch(reading)
         let lead = watch.lead(reading)
         clock = watch
-        return date.addingTimeInterval(-lead)
+        return lead
     }
     /// The record-expiry part of enforce for retained modes.
     private func expireRecords(now: Date) {

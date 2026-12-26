@@ -62,10 +62,10 @@ public actor AlertEngine {
     private var windows: [Key:Window] = [:]
     private var evaluation: UInt64 = 0
     private var retained: [AlertEvent] = []
-    private var lastNotification: [Key:Date] = [:]
+    /// On the engine's own clock, so setting the Mac's neither repeats a notification early nor holds one back.
+    private var lastNotification: [Key:TimeInterval] = [:]
+    private var passed = SampleClock()
     private var lastSample: Date?
-    /// Alerts are kept as long as saved history keeps them, so a wrong date must not end them here either.
-    private var clock: ClockWatch?
     private var normalSince: Date?
     /// Open events nobody is watching any more. Returns those that changed, so the Alerts screen can say so.
     @discardableResult private func suspend(_ category: AlertCategory? = nil, entity: String? = nil) -> [AlertEvent] {
@@ -78,6 +78,7 @@ public actor AlertEngine {
         return changed
     }
     private var listenerSince: [String:Date] = [:]
+    static let notificationGap: TimeInterval = 3600
     public init(settings: AlertSettings = .init()) { self.settings = settings }
     /// Starts again only what the change is about: a server watched for an hour stays watched when the disk limit changes.
     /// Returns the open alerts nobody watches until the next sample, or ever if their rule is now off.
@@ -100,13 +101,17 @@ public actor AlertEngine {
         windows.removeAll(); listenerSince.removeAll(); normalSince = nil; lastSample = nil
         return suspend()
     }
+    var hasSampled: Bool { lastSample != nil }
     /// Tests show an alert that is being observed without the minutes of samples that open one.
     func watchForTesting(_ events: [AlertEvent]) { retained = events }
-    @discardableResult public func restore(events: [AlertEvent]) -> [AlertEvent] {
+    /// `now` is the date as history trusts it.
+    @discardableResult public func restore(events: [AlertEvent], now: Date = Date()) -> [AlertEvent] {
         retained = events
         for event in events {
             let key = Key(category: event.category, entity: event.entityID)
-            if let time = event.lastNotificationAt, time > (lastNotification[key] ?? .distantPast) { lastNotification[key] = time }
+            // One from a time still to come was sent under a wrong date, and says nothing.
+            guard let ago = event.lastNotificationAt.map({ now.timeIntervalSince($0) }), (0..<Self.notificationGap).contains(ago) else { continue }
+            lastNotification[key] = max(passed.time - ago, lastNotification[key] ?? -.infinity)
         }
         return suspendObservation()
     }
@@ -114,23 +119,19 @@ public actor AlertEngine {
     /// instead of reviving one whose identity and start predate the exclusion.
     public func forgetEvents(except kept: Set<UUID>) { retained.removeAll { !kept.contains($0.id) } }
     public func reset() { windows.removeAll(); listenerSince.removeAll(); retained.removeAll(); lastNotification.removeAll(); lastSample = nil; normalSince = nil }
-    /// `applications` may carry `ResourceGroup.applications(snapshot)` already computed for this same snapshot.
-    public func evaluate(_ snapshot: Snapshot, applications: [ResourceGroup]? = nil, sessions: [AgentSession] = []) -> [AlertEvent] {
+    /// `applications` may carry `ResourceGroup.applications(snapshot)` already computed for this same snapshot. `lead` is how far
+    /// history says the Mac's clock is ahead: an alert is forgotten here when history forgets it, not before.
+    public func evaluate(_ snapshot: Snapshot, applications: [ResourceGroup]? = nil, sessions: [AgentSession] = [], lead: TimeInterval = 0) -> [AlertEvent] {
         let now = snapshot.timestamp
         if let lastSample, now == lastSample { return [] }
+        passed.advance(to: snapshot)
         // Too long since the last sample, or the clock was set back: either way the windows start again.
         let clockSetBack = lastSample.map { now < $0 } ?? false
         let discontinuity = clockSetBack || lastSample.map { now.timeIntervalSince($0) > max(30,(snapshot.expectedCadence ?? snapshot.cadence) * 2.5) } ?? false
-        if clockSetBack { for (key,time) in lastNotification where time > now { lastNotification[key] = now } }
         guard snapshot.availability == .available else { let stopped = suspendObservation(); lastSample = now; return stopped }
         var updates = discontinuity ? suspendObservation() : []
         self.lastSample = now
-        var trusted = now
-        if let steady = snapshot.steadyTime {
-            let reading = ClockWatch.Reading(wall: now, steady: steady, boot: "")
-            var watch = clock ?? ClockWatch(reading)
-            trusted = now.addingTimeInterval(-watch.lead(reading)); clock = watch
-        }
+        let trusted = now.addingTimeInterval(-lead)
         retained.removeAll { trusted.timeIntervalSince($0.updatedAt) > settings.lifetime }
         evaluation &+= 1
         let stamp = evaluation
@@ -157,12 +158,12 @@ public actor AlertEngine {
             if satisfied {
                 if openKeys.contains(key), let index = retained.lastIndex(where: { $0.category == category && $0.entityID == entity && $0.recoveredAt == nil }) { retained[index].updatedAt = now; retained[index].detail = detail(); if let name { retained[index].entityName = name }; retained[index].observationSuspended = false; retained[index].notificationEligible = false; if retained[index].dismissedAt == nil { updates.append(retained[index]) } }
                 else {
-                    let eligible = category != .lowActivityServer && (lastNotification[key].map { trusted.timeIntervalSince($0) >= 3600 } ?? true)
-                    if eligible { lastNotification[key] = trusted }
+                    let eligible = category != .lowActivityServer && (lastNotification[key].map { passed.time - $0 >= Self.notificationGap } ?? true)
+                    if eligible { lastNotification[key] = passed.time }
                     // Averaged rules count evidence only from the clipped window start; the others include the opening point.
                     let evidenceStart = category == .appCPU || category == .lowActivityServer ? max(opened, now.addingTimeInterval(-duration)) : opened
                     var event = AlertEvent(id:UUID(),category:category,entityID:entity,title:category.title,detail:detail(),startedAt:evidenceStart,updatedAt:now,recoveredAt:nil,notificationEligible:eligible)
-                    event.lastNotificationAt = eligible ? now : lastNotification[key]
+                    event.lastNotificationAt = lastNotification[key].map { trusted.addingTimeInterval($0 - passed.time) }
                     event.entityName = name
                     retained.append(event); updates.append(event); openKeys.insert(key)
                 }

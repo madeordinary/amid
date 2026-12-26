@@ -120,7 +120,7 @@ func quotedName(_ name: String) -> String {
     let plain = name.unicodeScalars.map { scalar -> Character in
         switch scalar.properties.generalCategory {
         case .control, .format, .lineSeparator, .paragraphSeparator: " "
-        default: scalar == "\"" ? "'" : Character(scalar)
+        default: "\"\\\u{201C}\u{201D}\u{201E}\u{201F}\u{FF02}\u{AB}\u{BB}".unicodeScalars.contains(scalar) ? "'" : Character(scalar)
         }
     }
     return "\"" + String(plain.prefix(80)) + "\""

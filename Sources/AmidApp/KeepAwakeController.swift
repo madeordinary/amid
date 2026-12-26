@@ -75,9 +75,8 @@ final class KeepAwakeController {
         start(until: choice.end(after: clock()), batteryFloor: batteryFloor, display: display)
         if session != nil { self.choice = choice }
     }
-    /// These apply to the running session at once.
-    func setBatteryFloor(_ floor: Int) { policy.batteryFloor = floor; check() }
-    func setDisplay(_ on: Bool) { display = on; check() }
+    /// These apply to the running session at once, and together: half of a change must not end it.
+    func update(batteryFloor: Int, display: Bool) { policy.batteryFloor = batteryFloor; self.display = display; check() }
     /// Starts a session, or replaces the running one's end time. Without an end it runs until turned off.
     func start(until end: Date?, batteryFloor: Int, display: Bool = false) {
         timer?.cancel(); self.display = display

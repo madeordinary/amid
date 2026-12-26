@@ -177,6 +177,7 @@ final class BoundaryModelTests: XCTestCase {
         var chosen = HistorySettings(retention: .week); chosen.numericMenuMetric = "memory"; await seed(chosen); let (model, _) = await open(); model.fullWindowVisible = true
         await model.refresh(); XCTAssertTrue(model.readingsAreLive); XCTAssertNotEqual(model.menuTitle, "—"); XCTAssertTrue(model.overviewPresentation.live)
         model.checkReadingAge(now: Date().addingTimeInterval(29)); XCTAssertTrue(model.readingsAreLive)
+        model.checkReadingAge(now: Date().addingTimeInterval(-3600)); XCTAssertFalse(model.readingsAreLive, "The clock was set back: nobody knows how old it is")
         model.checkReadingAge(now: Date().addingTimeInterval(40)); XCTAssertFalse(model.readingsAreLive); XCTAssertFalse(model.overviewPresentation.live)
         XCTAssertEqual(model.menuTitle, "—"); XCTAssertEqual(model.statusTitle, "Sample stale"); XCTAssertEqual(model.overviewStatusTitle, "Sample stale")
         await model.refresh(); XCTAssertTrue(model.readingsAreLive); XCTAssertNotEqual(model.menuTitle, "—")
@@ -188,23 +189,25 @@ final class BoundaryModelTests: XCTestCase {
         var tight = model.snapshot; tight.system.memory.pressure = .critical; model.snapshot = tight; XCTAssertEqual(model.menuSymbol, "exclamationmark.triangle")
         model.checkReadingAge(now: Date().addingTimeInterval(40)); XCTAssertNotEqual(model.menuSymbol, "exclamationmark.triangle"); XCTAssertEqual(model.menuAccessibilityValue, "Sample stale")
     }
-    func testDeletingEverythingAlsoTakesTheDisplayHoldBack() async {
-        final class Holder: PowerAssertionHolding { var displays: [Bool] = []; func hold(for seconds: TimeInterval, display: Bool) -> PowerHoldResult { displays.append(display); return .held }; func release() {} }
+    func testStartingOverEndsKeepAwake() async {
+        final class Holder: PowerAssertionHolding { var releases = 0; func hold(for seconds: TimeInterval, display: Bool) -> PowerHoldResult { .held }; func release() { releases += 1 } }
         let holder = Holder(), model = AppModel(arguments: ["Amid"], keepAwake: KeepAwakeController(holder: holder, reading: { PowerReading(onBattery: false, batteryPercent: nil, heat: .nominal, hasBattery: false) }))
-        model.settings = .init(retention: .week, paused: true); model.setKeepAwakeDisplay(true); model.startKeepAwake(.indefinitely); XCTAssertEqual(holder.displays.last, true)
-        await model.clearHistory(resettingPreferences: true); XCTAssertFalse(model.settings.keepAwakeDisplay); XCTAssertEqual(holder.displays.last, false); model.keepAwake.stop()
+        model.settings = .init(retention: .week, paused: true); model.setKeepAwakeDisplay(true); model.startKeepAwake(.indefinitely)
+        await model.clearHistory(); XCTAssertNotNil(model.keepAwake.session, "Clear History alone is about history")
+        await model.clearHistory(resettingPreferences: true); XCTAssertNil(model.keepAwake.session, "Its controls are hidden until the first question is answered"); XCTAssertEqual(holder.releases, 1)
     }
     func testAReadingUnderWayDoesNotBringBackWhatWasJustForgotten() async {
         await seed(.init(retention: .off)); let (model, _) = await open(); await model.refresh()
         let reading = Task { await model.refresh() }; await until("reading") { model.busy }
-        await model.expireMemoryHistory(now: Date().addingTimeInterval(901)); await reading.value
+        let observation = model.observationID; await model.expireMemoryHistory(now: Date().addingTimeInterval(901)); await reading.value
+        XCTAssertEqual(model.observationID, observation, "Only that reading is dropped, not a review or a save under way")
         XCTAssertEqual(model.snapshot.availability, .stale); XCTAssertTrue(model.snapshot.processes.isEmpty)
     }
     func testAReadingFromBeforeHistoryWasTurnedOnIsNotSaved() async {
         await seed(.init(retention: .off)); let (model, store) = await open(); await model.refresh()
         let reading = Task { await model.refresh() }; await until("reading") { model.busy }
         model.settings.retention = .week; await model.saveSettings(); await reading.value; await store.flush()
-        let rows = await store.state().aggregates; XCTAssertTrue(rows.isEmpty)
+        let rows = await store.state().aggregates; XCTAssertTrue(rows.isEmpty); let judged = await model.alerts.hasSampled; XCTAssertFalse(judged, "An alert that began then would never be saved")
     }
     func testWakingUpBehindTheLockScreenMeasuresNothing() async {
         await seed(.init(retention: .week)); let (model, _) = await open()

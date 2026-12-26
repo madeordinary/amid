@@ -98,25 +98,24 @@ public struct AgentTracker: Sendable {
     private struct Quiet: Sendable { var since: Date?; var used: [(at: TimeInterval, seconds: Double)] = [] }
     private var origins: [ProcessIdentity: Origin] = [:]
     private var owners: [ProcessIdentity: ProcessIdentity] = [:]
-    /// The closest agent above each process when it was last seen under one; its session can be another, outer agent's.
-    private var starters: [ProcessIdentity: ProcessIdentity] = [:]
-    /// Time passed since tracking began. Setting the Mac's clock doesn't move it when samples say what really passed.
-    private var clock: TimeInterval = 0
-    private var last: (wall: Date, steady: TimeInterval?)?
+    /// Every agent each process was seen under, the closest first. Any of them can be the one that goes on running.
+    private var starters: [ProcessIdentity: [ProcessIdentity]] = [:]
+    private var passed = SampleClock()
+    private var clock: TimeInterval { passed.time }
     /// Agents hand work to a successor, and helpers take a moment to exit; neither is left over.
     public static let grace: TimeInterval = 600
     /// Share of one core, over a minute. Idle agents measured 0 to 0.4% with a blip of 1 to 6% every few minutes, and agents
     /// waiting for their model a steady 1.2% and more (nine agents for 12 minutes, 2026-12-25).
     static let quietShare = 0.01, quietWindow: TimeInterval = 60
     /// Longer than this between two samples, and nobody knows what happened in between.
-    static let quietGap: TimeInterval = 45
+    static let quietGap = SampleClock.tolerance
     public init() {}
-    public mutating func reset() { origins.removeAll(); owners.removeAll(); starters.removeAll(); last = nil }
+    public mutating func reset() { origins.removeAll(); owners.removeAll(); starters.removeAll(); passed.pause() }
 
     public mutating func observe(_ snapshot: Snapshot) -> AgentActivity {
         // A failed reading says nothing about what has ended.
         guard snapshot.availability == .available else { return AgentActivity() }
-        let processes = snapshot.processes, now = snapshot.timestamp, clockWasSet = advance(to: snapshot)
+        let processes = snapshot.processes, now = snapshot.timestamp, clockWasSet = passed.advance(to: snapshot)
         guard !owners.isEmpty || processes.contains(where: { AgentTool(runtime: $0.runtime) != nil }) else { return AgentActivity() }
         var index: [Int32: Int] = Dictionary(minimumCapacity: processes.count)
         for (position, process) in processes.enumerated() { index[process.identity.pid] = position }
@@ -134,32 +133,34 @@ public struct AgentTracker: Sendable {
             renamed[position] = origin.tool
         } }
         func tool(_ position: Int) -> AgentTool? { AgentTool(runtime: processes[position].runtime) ?? (renamed.isEmpty ? nil : renamed[position]) }
-        var living: [Int?] = Array(repeating: nil, count: processes.count), closest = living, visited = [Bool](repeating: false, count: processes.count)
+        var living: [Int?] = Array(repeating: nil, count: processes.count), above: [[ProcessIdentity]] = Array(repeating: [], count: processes.count), visited = [Bool](repeating: false, count: processes.count)
         /// The outermost running agent above this process, or itself.
         func agent(_ start: Int) -> Int? {
             var path: [Int] = [], position: Int? = start
             while let current = position, !visited[current] { visited[current] = true; path.append(current); position = parent(current) }
-            var found = position.flatMap { living[$0] }, near = position.flatMap { closest[$0] }
+            var found = position.flatMap { living[$0] }, agents = position.map { above[$0] } ?? []
             for current in path.reversed() {
-                if tool(current) != nil { near = current; if found == nil { found = current } }
-                living[current] = found; closest[current] = near
+                if tool(current) != nil { agents.insert(processes[current].identity, at: 0); if found == nil { found = current } }
+                living[current] = found; above[current] = agents
             }
             return living[start]
         }
-        var nextOwners: [ProcessIdentity: ProcessIdentity] = [:], nextOrigins: [ProcessIdentity: Origin] = [:], nextStarters: [ProcessIdentity: ProcessIdentity] = [:]
+        var nextOwners: [ProcessIdentity: ProcessIdentity] = [:], nextOrigins: [ProcessIdentity: Origin] = [:], nextStarters: [ProcessIdentity: [ProcessIdentity]] = [:]
         for position in processes.indices {
             let identity = processes[position].identity
             if let root = agent(position) {
                 let session = processes[root]
-                nextOwners[identity] = session.identity; nextStarters[identity] = closest[position].map { processes[$0].identity }
+                nextOwners[identity] = session.identity
+                // An outer agent that ended, or can't be read right now, is above these no longer but did start them.
+                nextStarters[identity] = above[position] + (starters[session.identity] ?? []).filter { !above[position].contains($0) }
                 if nextOrigins[session.identity] == nil, let tool = tool(root) {
                     nextOrigins[session.identity] = Origin(tool: tool, projectPath: session.projectPath, program: session.program ?? origins[session.identity]?.program, lastSeen: now, seenAt: clock)
                 }
             }
         }
-        /// The session it was seen in, or the one the agent that started it is in now: that agent can outlive the outer one.
+        /// Where the closest agent that still runs is now, of those that started it; otherwise the session it was seen in.
         func session(of identity: ProcessIdentity) -> ProcessIdentity? {
-            if let starter = starters[identity], let position = index[starter.pid], processes[position].identity == starter, let root = living[position] { return processes[root].identity }
+            for agent in starters[identity] ?? [] { if let position = index[agent.pid], processes[position].identity == agent, let root = living[position] { return processes[root].identity } }
             return owners[identity]
         }
         /// A detached process keeps its session, and passes it on to what it starts.
@@ -227,15 +228,6 @@ public struct AgentTracker: Sendable {
         activity.sessions.sort { ($0.startedAt, $0.id) < ($1.startedAt, $1.id) }
         activity.leftovers.sort { ($0.endedBy, $0.id) < ($1.endedBy, $1.id) }
         return activity
-    }
-    /// Moves the tracker's clock on. True when the Mac's own clock was set meanwhile, so dates from before say nothing now.
-    private mutating func advance(to snapshot: Snapshot) -> Bool {
-        defer { last = (snapshot.timestamp, snapshot.steadyTime) }
-        guard let last else { return false }
-        let shown = snapshot.timestamp.timeIntervalSince(last.wall)
-        guard let before = last.steady, let steady = snapshot.steadyTime, steady >= before else { clock += max(0, shown); return shown < 0 }
-        clock += steady - before
-        return abs(shown - (steady - before)) > Self.quietGap
     }
     /// Work ends a quiet stretch, and so does anything that could not be measured.
     private func quiet(_ session: AgentSession, before: Origin?, now: Date) -> Quiet {

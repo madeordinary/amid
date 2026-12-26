@@ -77,8 +77,12 @@ final class KeepAwakeControllerTests: XCTestCase {
         (awake, hold) = running(); awake.stop(); XCTAssertEqual(awake.lastEnd, .stopped); XCTAssertEqual(hold.releases, 1)
     }
     func testTheDisplayIsHeldOnlyWhenAskedAndCanChangeDuringASession() {
-        let hold = FakeHold(), awake = controller(hold); awake.start(.twoHours, batteryFloor: 20); awake.setDisplay(true); awake.setDisplay(false); XCTAssertEqual(hold.displays, [false, true, false])
-        awake.stop(); awake.setDisplay(true); XCTAssertEqual(hold.displays.count, 3, "Changing it never starts a session")
+        let hold = FakeHold(), awake = controller(hold); awake.start(.twoHours, batteryFloor: 20); awake.update(batteryFloor: 20, display: true); awake.update(batteryFloor: 20, display: false); XCTAssertEqual(hold.displays, [false, true, false])
+        awake.stop(); awake.update(batteryFloor: 20, display: true); XCTAssertEqual(hold.displays.count, 3, "Changing it never starts a session")
+        // Both at once: 35% is under the old level and over the new one.
+        power = .init(onBattery: true, batteryPercent: 50, heat: .nominal, hasBattery: true); let model = AppModel(arguments: ["Amid"], keepAwake: awake); model.settings.keepAwakeBatteryFloor = 40; model.settings.keepAwakeDisplay = true
+        model.startKeepAwake(.twoHours); let checks = hold.displays.count; power.batteryPercent = 35; var both = model.settings; both.keepAwakeBatteryFloor = 20; both.keepAwakeDisplay = false; model.settings = both
+        XCTAssertNotNil(awake.session); XCTAssertEqual(hold.displays.count, checks + 1); XCTAssertEqual(hold.displays.last, false); awake.stop(); power = .init(onBattery: false, batteryPercent: nil, heat: .nominal, hasBattery: false)
         awake.start(until: base.addingTimeInterval(60), batteryFloor: 20, display: true); XCTAssertEqual(hold.displays.last, true)
     }
     func testAnHourIsAddedToTheEndTimeAndTheDisplayChoiceIsKept() {

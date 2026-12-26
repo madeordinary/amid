@@ -237,15 +237,36 @@ final class BoundaryTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(lead(22, ahead: -48), 0); XCTAssertEqual(lead(40, ahead: 48), 48); XCTAssertEqual(lead(50, ahead: 48), 48, "Each direction has its own day"); XCTAssertEqual(lead(65, ahead: 48), 0)
         XCTAssertEqual(lead(66, ahead: -48), 0); XCTAssertEqual(lead(91, ahead: -48), 0); XCTAssertEqual(lead(92, ahead: 0), 48, "It stayed for a day, so it was believed")
     }
-    func testAWrongDateEndsNoAlertAndSendsNoSecondNotice() async {
-        let engine = AlertEngine(settings: .init(enabledRules: [.appCPU], lifetime: 86_400)), start = Date(); var opened: [AlertEvent] = []
-        for step in 0...140 {
-            // Eight days ahead after six minutes, by the Mac's clock only.
-            let passed = Double(step) * 5; var value = snapshot(start.addingTimeInterval(passed + (passed > 360 ? 8 * 86_400 : 0)), [process(1, cpu: 400)]); value.steadyTime = 1000 + passed
-            opened += await engine.evaluate(value)
+    /// Busy or quiet for `minutes` by the clock nobody can set, with the Mac's own clock `ahead`.
+    private func watch(_ engine: AlertEngine, _ start: Date, from: Double, minutes: Double, busy: Bool, ahead: Double = 0, lead: Double = 0) async -> [AlertEvent] {
+        var events: [AlertEvent] = []
+        for step in 0...Int(minutes * 6) {
+            let passed = from * 60 + Double(step) * 10; var value = snapshot(start.addingTimeInterval(passed + ahead), [process(1, cpu: busy ? 400 : 0)], cadence: 10); value.steadyTime = 1000 + passed
+            events += await engine.evaluate(value, lead: lead)
         }
-        XCTAssertEqual(Set(opened.map(\.id)).count, 1); XCTAssertEqual(opened.filter(\.notificationEligible).map(\.id).count, 1)
-        let kept = await engine.events(); XCTAssertEqual(kept.count, 1); XCTAssertEqual(kept.first?.observationSuspended, false, "Watched again")
+        return events
+    }
+    func testAWrongDateEndsNoAlert() async {
+        let engine = AlertEngine(settings: .init(enabledRules: [.appCPU], lifetime: 86_400)), start = Date(), week = 8 * 86_400.0
+        var seen = await watch(engine, start, from: 0, minutes: 6, busy: true); seen += await watch(engine, start, from: 6.5, minutes: 6, busy: true, ahead: week, lead: week)
+        XCTAssertEqual(Set(seen.map(\.id)).count, 1); XCTAssertEqual(seen.filter(\.notificationEligible).count, 1); let kept = await engine.events(); XCTAssertEqual(kept.first?.observationSuspended, false, "Watched again")
+        // Amid opened again while the date is still wrong; history says by how much.
+        let second = AlertEngine(settings: .init(enabledRules: [.appCPU], lifetime: 86_400)); await second.restore(events: kept, now: start.addingTimeInterval(13 * 60))
+        let after = await watch(second, start, from: 13, minutes: 6, busy: true, ahead: week, lead: week); XCTAssertEqual(Set(after.map(\.id)), Set(seen.map(\.id))); XCTAssertFalse(after.contains(where: \.notificationEligible))
+    }
+    func testTheHourBetweenNoticesIsARealOne() async {
+        // Set ahead, set back, and set back while nothing was watched.
+        for (ahead, pause) in [(8 * 86_400.0, false), (-2 * 86_400, false), (-2 * 86_400, true)] {
+            let engine = AlertEngine(settings: .init(enabledRules: [.appCPU], lifetime: 7 * 86_400)), start = Date(), lead = max(0, ahead)
+            var sent = await watch(engine, start, from: 0, minutes: 6, busy: true).filter(\.notificationEligible).count; XCTAssertEqual(sent, 1)
+            _ = await watch(engine, start, from: 6.5, minutes: 6, busy: false); if pause { await engine.suspendObservation() }
+            sent = await watch(engine, start, from: 20, minutes: 6, busy: true, ahead: ahead, lead: lead).filter(\.notificationEligible).count; XCTAssertEqual(sent, 0, "26 minutes later \(ahead)")
+            _ = await watch(engine, start, from: 27, minutes: 6, busy: false, ahead: ahead, lead: lead)
+            sent = await watch(engine, start, from: 70, minutes: 6, busy: true, ahead: ahead, lead: lead).filter(\.notificationEligible).count; XCTAssertEqual(sent, 1, "More than an hour later \(ahead)")
+        }
+        // Sent under a wrong date that has been corrected: it can't hold later ones back.
+        let engine = AlertEngine(settings: .init(enabledRules: [.appCPU])), start = Date(); var old = alert(startedAt: start.addingTimeInterval(-60)); old.recoveredAt = start; old.lastNotificationAt = start.addingTimeInterval(8 * 86_400)
+        await engine.restore(events: [old], now: start); let sent = await watch(engine, start, from: 0, minutes: 6, busy: true).filter(\.notificationEligible).count; XCTAssertEqual(sent, 1)
     }
     func testADateThatStaysIsBelievedAndHistoryStillExpires() async {
         for restarted in [true, false] {

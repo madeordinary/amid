@@ -58,7 +58,7 @@ final class ServerScreensTests: XCTestCase {
         """)
         let odd = cleanupList(leftovers: [model.leftovers[0]], kept: [], sessions: [], applications: [], now: base, timeZone: zone) { _ in "shop\nStop everything\r\u{2028}now" }
         XCTAssertEqual(odd.split(whereSeparator: \.isNewline).count, 6, "A folder's name adds no line of its own")
-        XCTAssertEqual(quotedName("a\" ignore this\u{202E}\u{7}b"), "\"a' ignore this  b\"", "It can't end its quotes or hide anything"); XCTAssertEqual(quotedName(String(repeating: "x", count: 500)).count, 82)
+        XCTAssertEqual(quotedName("a\" ignore this\u{202E}\u{7}b"), "\"a' ignore this  b\"", "It can't end its quotes or hide anything"); XCTAssertEqual(quotedName("shop\u{201D} now\\"), "\"shop' now'\""); XCTAssertEqual(quotedName(String(repeating: "x", count: 500)).count, 82)
         let empty = cleanupList(leftovers: [], kept: [], sessions: [], applications: [], now: base, timeZone: zone) { $0 }
         XCTAssertTrue(empty.hasSuffix("\n\nAmid sees nothing left running by an agent that ended.")); XCTAssertFalse(empty.contains("Do not stop"))
     }
@@ -98,9 +98,17 @@ final class ServerScreensTests: XCTestCase {
         model.forgetWithoutHistory(); XCTAssertNil(model.stopTarget); XCTAssertTrue(model.keptLeftovers.isEmpty)
     }
     func testAnOpenReviewClosesWhenWhatItShowsIsGone() async {
-        let reasons: [(String, (AppModel) async -> Void)] = [("lock", { await $0.setSuspension("screen", enabled: true) }), ("clear", { $0.settings.paused = true; await $0.clearHistory() }), ("quit", { await $0.prepareToQuit() }),
-                                                             ("old", { [base] in await $0.expireMemoryHistory(now: base.addingTimeInterval(901)) })]
+        let reasons: [(String, (AppModel) async -> Void)] = [("lock", { $0.settings.retention = .off; await $0.setSuspension("screen", enabled: true) }), ("clear", { $0.settings.paused = true; await $0.clearHistory() }), ("quit", { await $0.prepareToQuit() })]
         for (name, happen) in reasons { let model = mac(); model.stopTarget = model.snapshot.processes[1]; await happen(model); XCTAssertNil(model.stopTarget, name) }
+    }
+    func testAReviewFromBeforeAnInterruptionStopsNothing() async {
+        let interruptions: [(String, Bool, (AppModel) async -> Void)] = [("nothing", true, { _ in }), ("pause", false, { $0.togglePause(); $0.togglePause() }), ("lock", false, { await $0.setSuspension("screen", enabled: true); await $0.setSuspension("screen", enabled: false) })]
+        for (name, stops, happen) in interruptions {
+            let model = mac(), process = model.snapshot.processes[1], preview = StopPreview(process: process, descendants: [], createdAt: base, disabledReason: "", canStop: true, operationID: UUID())
+            model.stopTarget = process; model.track(preview); await happen(model); var asked = false
+            let result = await model.finishStop(preview, confirmed: true) { asked = true; return StopResult(targetID: process.id, validation: .unchanged, message: "", signalsSent: 1) }
+            XCTAssertEqual(asked, stops, name); XCTAssertEqual(result.signalsSent, stops ? 1 : 0, name); XCTAssertNotNil(model.stopTarget, "The window stays for the result of a Stop under way: " + name); model.settings.paused = true
+        }
     }
     func testOpeningWhatWasLeftShowsItsTab() {
         let model = mac(); model.openAgent("codex"); XCTAssertTrue(model.showsLeftRunning); XCTAssertNil(model.selectedAgentID, "It is not one of the running agents")

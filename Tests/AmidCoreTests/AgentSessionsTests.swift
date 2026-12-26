@@ -95,6 +95,17 @@ final class AgentSessionsTests: XCTestCase, @unchecked Sendable {
             let activity = tracker.observe(snapshot(second, [claude(100), inner, server])); XCTAssertEqual(activity.sessions.map { pids($0.processes) }, [[100, 110, 111]], "\(second)"); XCTAssertTrue(activity.leftovers.isEmpty)
         }
     }
+    func testAnyRunningAgentAboveKeepsWhatItStarted() {
+        // Claude started Codex, which started Copilot, which started the server. Only the one in the middle goes on.
+        let codex = process(110, parent: 100, runtime: "Codex CLI"), copilot = process(120, parent: 110, runtime: "GitHub Copilot CLI"), server = process(130, port: 3000)
+        XCTAssertNotNil(AgentTool(runtime: "GitHub Copilot CLI"))
+        var tracker = AgentTracker(); XCTAssertEqual(tracker.observe(snapshot(0, [claude(100), codex, copilot, process(130, parent: 120, port: 3000)])).sessions.map { pids($0.processes) }, [[100, 110, 120, 130]])
+        for second in [5.0, 700] { let activity = tracker.observe(snapshot(second, [process(110, runtime: "Codex CLI"), server])); XCTAssertEqual(activity.sessions.map { pids($0.processes) }, [[110, 130]], "\(second)"); XCTAssertTrue(activity.leftovers.isEmpty) }
+        // The outer one can't be read for a moment; then the inner one has ended.
+        tracker = AgentTracker(); _ = tracker.observe(snapshot(0, [claude(100), codex, process(130, parent: 110, port: 3000)]))
+        var missed = snapshot(5, [codex, process(130, parent: 110, port: 3000)]); missed.unread = [claude(100).identity]; _ = tracker.observe(missed)
+        for second in [10.0, 700] { let activity = tracker.observe(snapshot(second, [claude(100), server])); XCTAssertEqual(activity.sessions.map { pids($0.processes) }, [[100, 130]], "\(second)"); XCTAssertTrue(activity.leftovers.isEmpty) }
+    }
     func testAnAgentThatBecameAnotherProgramStaysEnded() {
         var agent = claude(100); agent.program = 7; let work = process(101, parent: 100)
         var tracker = AgentTracker(); _ = tracker.observe(snapshot(0, [agent, work])); agent.runtime = nil; agent.program = 8; _ = tracker.observe(snapshot(5, [agent, work]))

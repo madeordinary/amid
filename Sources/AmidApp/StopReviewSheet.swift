@@ -37,6 +37,8 @@ struct StopReviewSheet: View {
                 HStack { Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction); Spacer() }
             }
         }.padding(26).frame(width: 580).interactiveDismissDisabled(busy)
+            // Paused or locked, there is nothing left to confirm. A Stop that was confirmed still says what came of it.
+            .onChange(of: model.observationID) { if !busy, result == nil { dismiss() } }
             .task {
                 guard preview == nil else { return }
                 let reviewed = await model.previewStop(process)
