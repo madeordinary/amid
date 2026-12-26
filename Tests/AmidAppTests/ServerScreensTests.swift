@@ -74,6 +74,15 @@ final class ServerScreensTests: XCTestCase {
         // The same number, another process.
         var reused = model.snapshot.processes.first { $0.identity.pid == 300 }!; reused.identity.startSeconds += 1; XCTAssertFalse(model.canReviewStop(reused))
     }
+    func testAReviewTrustsOnlyWhatTheTrackerSaw() async {
+        // Nothing runs under this number. Asked about it, Amid reads the Mac again, and no agent left it.
+        let model = mac(retention: .off); var gone = model.snapshot.processes.first { $0.identity.pid == 300 }!; gone.identity.pid = 4_000_000
+        let preview = await model.previewStop(gone); XCTAssertFalse(preview.canStop); XCTAssertTrue(preview.disabledReason.contains("launchd"), preview.disabledReason)
+    }
+    func testForgettingClosesAnOpenReview() {
+        let model = mac(retention: .off); model.stopTarget = model.snapshot.processes[1]; model.dismissLeftover("codex")
+        model.forgetWithoutHistory(); XCTAssertNil(model.stopTarget); XCTAssertTrue(model.keptLeftovers.isEmpty)
+    }
     func testOpeningWhatWasLeftShowsItsTab() {
         let model = mac(); model.openAgent("codex"); XCTAssertTrue(model.showsLeftRunning); XCTAssertNil(model.selectedAgentID, "It is not one of the running agents")
         let id = model.agents.sessions[0].id; model.openAgent(id); XCTAssertFalse(model.showsLeftRunning); XCTAssertEqual(model.selectedAgentID, id)

@@ -126,6 +126,35 @@ final class DeclaredServerFixtureIntegrationTests: XCTestCase {
         print("FIXTURE_EVIDENCE declared node stop: \(stopped.message) executable=\(target.executable)")
     }
 
+    /// The whole way: a stand-in agent starts a server and ends, macOS adopts the server, and only what Amid saw lets it be stopped.
+    func testAServerAnEndedAgentLeftIsStoppedOnceAndOnlyBecauseAmidSawItStart() async throws {
+        let directory = try project(marker: "package.json", files: ["server.js": Self.nodeServer]), agent = directory.appendingPathComponent("claude")
+        try FileManager.default.copyItem(atPath: "/bin/zsh", toPath: agent.path)
+        // macOS ends a copy of its own program unless the copy has a signature of its own.
+        await waitForExit(try Process.run(URL(fileURLWithPath: "/usr/bin/codesign"), arguments: ["--force", "--sign", "-", agent.path]))
+        let launched = try launch(agent.path, ["-f", "-c", "\"$0\" server.js plain 40000 & read line", try node()], in: directory)
+        let sampler = Sampler(), controller = ActionController(sampler: sampler); var tracker = AgentTracker()
+        let running = await sampler.sample(), agentPID = launched.process.processIdentifier
+        let started = try XCTUnwrap(running.processes.first { $0.parentPID == agentPID && !$0.endpoints.isEmpty })
+        // An agent may be running this test, and would then own all of it.
+        func own(_ snapshot: Snapshot) -> Snapshot { var own = snapshot; own.processes = snapshot.processes.filter { [agentPID, started.identity.pid].contains($0.identity.pid) }; return own }
+        XCTAssertTrue(tracker.observe(own(running)).sessions.contains { $0.root.identity.pid == agentPID && $0.processes.contains { $0.identity == started.identity } })
+        try launched.input.fileHandleForWriting.close(); await waitForExit(launched.process)
+        let (server, state) = try await observe(started.identity.pid, sampler: sampler)
+        XCTAssertEqual(server.parentPID, 1); XCTAssertEqual(server.identity, started.identity)
+        XCTAssertTrue(tracker.observe(own(state)).leftovers.isEmpty, "The agent has only just ended")
+        var later = own(state); later.timestamp += AgentTracker.grace + 1; later.steadyTime = state.steadyTime.map { $0 + AgentTracker.grace + 1 }
+        XCTAssertTrue(tracker.observe(later).leftovers.contains { $0.processes.contains { $0.identity == server.identity } })
+        let unknown = await controller.preview(process: server, snapshot: state); XCTAssertFalse(unknown.canStop)
+        let preview = await controller.preview(process: server, snapshot: state, leftByAgent: true); XCTAssertTrue(preview.canStop, preview.disabledReason)
+        let undeclared = await controller.confirm(preview: preview, confirmed: true, developmentConfirmed: false); XCTAssertEqual(undeclared.signalsSent, 0)
+        let (fresh, freshState) = try await observe(started.identity.pid, sampler: sampler)
+        let second = await controller.preview(process: fresh, snapshot: freshState, leftByAgent: true)
+        let stopped = await controller.confirm(preview: second, confirmed: true, developmentConfirmed: true)
+        XCTAssertEqual(stopped.signalsSent, 1); XCTAssertTrue(stopped.message.contains("Server exited"), stopped.message)
+        print("FIXTURE_EVIDENCE server left by an ended agent: \(stopped.message)")
+    }
+
     func testServerIgnoringSigtermIsReportedStillRunningWithoutForce() async throws {
         let launched = try launch(try node(), ["server.js", "ignore"], in: try project(marker: "package.json", files: ["server.js": Self.nodeServer]))
         let sampler = Sampler(); let controller = ActionController(sampler: sampler)
