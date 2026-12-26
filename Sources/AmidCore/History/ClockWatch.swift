@@ -1,7 +1,7 @@
 import CAmid
 import Foundation
 
-/// Notices that the Mac's clock was moved ahead. Saved history is deleted by date, and a wrong date must not delete it for
+/// Notices that the Mac's clock was moved. Saved history is deleted by date, and a wrong date must not delete it for
 /// good. A clock nobody can set says how much time has really passed since the last look.
 struct ClockWatch: Codable, Equatable, Sendable {
     struct Reading: Sendable {
@@ -24,14 +24,17 @@ struct ClockWatch: Codable, Equatable, Sendable {
     private var wall: Date
     private var steady: TimeInterval
     private var aheadSince: TimeInterval?
+    private var behindSince: TimeInterval?
 
     init(_ reading: Reading) { boot = reading.boot; wall = reading.wall; steady = reading.steady }
     /// Seconds the clock is ahead without that time having passed; 0 while it can be trusted. Across a restart nothing
-    /// can be compared, and the date is believed.
+    /// can be compared, and the date is believed. A clock set back also has to stay before it counts: believed at once, the
+    /// right date after it would look ahead, and history would stay longer than chosen.
     mutating func lead(_ now: Reading) -> TimeInterval {
         let ahead = now.wall.timeIntervalSince(wall) - (now.steady - steady)
-        guard now.boot == boot, now.steady >= steady, ahead > Self.tolerance, now.steady - (aheadSince ?? now.steady) < Self.patience else { self = Self(now); return 0 }
-        if aheadSince == nil { aheadSince = now.steady }
-        return ahead
+        let since = (ahead > 0 ? aheadSince : behindSince) ?? now.steady
+        guard now.boot == boot, now.steady >= steady, abs(ahead) > Self.tolerance, now.steady - since < Self.patience else { self = Self(now); return 0 }
+        aheadSince = ahead > 0 ? since : nil; behindSince = ahead > 0 ? nil : since
+        return max(0, ahead)
     }
 }

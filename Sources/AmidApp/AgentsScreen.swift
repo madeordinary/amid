@@ -80,6 +80,7 @@ struct AgentsScreen: View {
                             Text(verbatim: localizedFormat("%ld processes", processes.count) + ", " + memoryText(ResourceGroup(id: "left", name: "", processes: processes))).font(.callout).foregroundStyle(.secondary).monospacedDigit().lineLimit(1).fixedSize()
                         }
                         Button("List for your AI…") { cleanupText = CleanupText(text: model.cleanupListText) }.help("Text you can paste into any agent, so it knows what was left behind and what must stay")
+                            .disabled(!model.readingsAreLive)
                     }
                 }
                 if model.showsLeftRunning { LeftRunningList(model: model, leftovers: leftovers, searching: !allLeftovers.isEmpty) }

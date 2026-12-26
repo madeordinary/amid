@@ -68,6 +68,7 @@ int amid_present(int32_t pid,uint32_t uid,uint64_t seconds,uint64_t micros) { re
 // That file is still mapped, first in the process, and its mapping remembers where it was.
 static void amid_path(int32_t pid,char *out,size_t size) {
  struct proc_regionwithpathinfo r;
+ errno=0;
  if(proc_pidpath(pid,out,(uint32_t)size)>0) return;
  out[0]=0;
  if(errno==ENOENT&&proc_pidinfo(pid,PROC_PIDREGIONPATHINFO,0,&r,sizeof(r))==sizeof(r)&&(r.prp_prinfo.pri_protection&VM_PROT_EXECUTE)) strlcpy(out,r.prp_vip.vip_path,size);

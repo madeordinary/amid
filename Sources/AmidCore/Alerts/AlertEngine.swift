@@ -64,6 +64,8 @@ public actor AlertEngine {
     private var retained: [AlertEvent] = []
     private var lastNotification: [Key:Date] = [:]
     private var lastSample: Date?
+    /// Alerts are kept as long as saved history keeps them, so a wrong date must not end them here either.
+    private var clock: ClockWatch?
     private var normalSince: Date?
     /// Open events nobody is watching any more. Returns those that changed, so the Alerts screen can say so.
     @discardableResult private func suspend(_ category: AlertCategory? = nil, entity: String? = nil) -> [AlertEvent] {
@@ -123,7 +125,13 @@ public actor AlertEngine {
         guard snapshot.availability == .available else { let stopped = suspendObservation(); lastSample = now; return stopped }
         var updates = discontinuity ? suspendObservation() : []
         self.lastSample = now
-        retained.removeAll { now.timeIntervalSince($0.updatedAt) > settings.lifetime }
+        var trusted = now
+        if let steady = snapshot.steadyTime {
+            let reading = ClockWatch.Reading(wall: now, steady: steady, boot: "")
+            var watch = clock ?? ClockWatch(reading)
+            trusted = now.addingTimeInterval(-watch.lead(reading)); clock = watch
+        }
+        retained.removeAll { trusted.timeIntervalSince($0.updatedAt) > settings.lifetime }
         evaluation &+= 1
         let stamp = evaluation
         // Keys with an open event. Almost every entity has none, so most observations skip scanning `retained`.
@@ -149,8 +157,8 @@ public actor AlertEngine {
             if satisfied {
                 if openKeys.contains(key), let index = retained.lastIndex(where: { $0.category == category && $0.entityID == entity && $0.recoveredAt == nil }) { retained[index].updatedAt = now; retained[index].detail = detail(); if let name { retained[index].entityName = name }; retained[index].observationSuspended = false; retained[index].notificationEligible = false; if retained[index].dismissedAt == nil { updates.append(retained[index]) } }
                 else {
-                    let eligible = category != .lowActivityServer && (lastNotification[key].map { now.timeIntervalSince($0) >= 3600 } ?? true)
-                    if eligible { lastNotification[key] = now }
+                    let eligible = category != .lowActivityServer && (lastNotification[key].map { trusted.timeIntervalSince($0) >= 3600 } ?? true)
+                    if eligible { lastNotification[key] = trusted }
                     // Averaged rules count evidence only from the clipped window start; the others include the opening point.
                     let evidenceStart = category == .appCPU || category == .lowActivityServer ? max(opened, now.addingTimeInterval(-duration)) : opened
                     var event = AlertEvent(id:UUID(),category:category,entityID:entity,title:category.title,detail:detail(),startedAt:evidenceStart,updatedAt:now,recoveredAt:nil,notificationEligible:eligible)

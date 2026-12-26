@@ -80,6 +80,31 @@ final class AgentSessionsTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(activity.sessions.map { pids($0.processes) }, [[110, 111]]); XCTAssertEqual(activity.sessions[0].tool, .codex)
         XCTAssertEqual(activity.leftovers.map { pids($0.processes) }, [[120]], "Only what no running agent owns is left over")
     }
+    func testAServerStaysWithTheNestedAgentThatStartedIt() {
+        let inner = process(110, parent: 100, runtime: "Codex CLI"), orphan = process(110, parent: 1, runtime: "Codex CLI"), server = process(111, port: 3000), helper = process(112, parent: 111)
+        // The outer agent ends and the inner one goes on.
+        var tracker = AgentTracker(); _ = tracker.observe(snapshot(0, [claude(100), inner, process(111, parent: 110, port: 3000)])); _ = tracker.observe(snapshot(5, [claude(100), inner, server, helper]))
+        for second in [10.0, 700] {
+            let activity = tracker.observe(snapshot(second, [orphan, server, helper])); XCTAssertEqual(activity.sessions.map { pids($0.processes) }, [[110, 111, 112]], "\(second)"); XCTAssertTrue(activity.leftovers.isEmpty)
+        }
+        _ = tracker.observe(snapshot(705, [server, helper])); XCTAssertEqual(tracker.observe(snapshot(1400, [server, helper])).leftovers.first?.tool, .codex)
+        // The outer agent can't be read for a moment, so the inner one looks like its own session.
+        tracker = AgentTracker(); _ = tracker.observe(snapshot(0, [claude(100), inner, process(111, parent: 110, port: 3000)]))
+        var missed = snapshot(5, [inner, process(111, parent: 110, port: 3000)]); missed.unread = [claude(100).identity]; _ = tracker.observe(missed)
+        for second in [10.0, 700] {
+            let activity = tracker.observe(snapshot(second, [claude(100), inner, server])); XCTAssertEqual(activity.sessions.map { pids($0.processes) }, [[100, 110, 111]], "\(second)"); XCTAssertTrue(activity.leftovers.isEmpty)
+        }
+    }
+    func testAnAgentThatBecameAnotherProgramStaysEnded() {
+        var agent = claude(100); agent.program = 7; let work = process(101, parent: 100)
+        var tracker = AgentTracker(); _ = tracker.observe(snapshot(0, [agent, work])); agent.runtime = nil; agent.program = 8; _ = tracker.observe(snapshot(5, [agent, work]))
+        agent.program = nil; XCTAssertTrue(tracker.observe(snapshot(10, [agent, work])).sessions.isEmpty, "One incomplete reading"); agent.program = 8
+        var missed = snapshot(590, [work]); missed.unread = [agent.identity]; _ = tracker.observe(missed)
+        let left = tracker.observe(snapshot(606, [agent, work])).leftovers.first; XCTAssertEqual(left?.endedBy, base.addingTimeInterval(5)); XCTAssertEqual(left?.lastSeen, base)
+        // Its program was not known for one reading before it changed.
+        agent = claude(100); agent.program = 7; tracker = AgentTracker(); _ = tracker.observe(snapshot(0, [agent])); agent.program = nil; _ = tracker.observe(snapshot(5, [agent]))
+        agent.runtime = nil; agent.program = 8; XCTAssertTrue(tracker.observe(snapshot(10, [agent])).sessions.isEmpty)
+    }
     func testAnAgentWhoseFileWasRenamedByAnUpdateIsStillRunning() {
         var tracker = AgentTracker()
         _ = tracker.observe(snapshot(0, [claude(100), process(101, parent: 100)]))

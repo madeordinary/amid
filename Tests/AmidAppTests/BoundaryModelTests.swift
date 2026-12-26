@@ -181,6 +181,30 @@ final class BoundaryModelTests: XCTestCase {
         XCTAssertEqual(model.menuTitle, "—"); XCTAssertEqual(model.statusTitle, "Sample stale"); XCTAssertEqual(model.overviewStatusTitle, "Sample stale")
         await model.refresh(); XCTAssertTrue(model.readingsAreLive); XCTAssertNotEqual(model.menuTitle, "—")
         model.checkReadingAge(now: Date().addingTimeInterval(40)); model.togglePause(); XCTAssertFalse(model.readingsAreLate, "Nothing is expected while paused")
+        model.togglePause(); XCTAssertEqual(model.menuTitle, "—", "The numbers from before the pause"); XCTAssertEqual(model.menuAccessibilityValue, "Resuming"); model.togglePause()
+    }
+    func testPressureFromAnOldReadingIsNotShownAsHappeningNow() async {
+        await seed(.init(retention: .week)); let (model, _) = await open(); await model.refresh()
+        var tight = model.snapshot; tight.system.memory.pressure = .critical; model.snapshot = tight; XCTAssertEqual(model.menuSymbol, "exclamationmark.triangle")
+        model.checkReadingAge(now: Date().addingTimeInterval(40)); XCTAssertNotEqual(model.menuSymbol, "exclamationmark.triangle"); XCTAssertEqual(model.menuAccessibilityValue, "Sample stale")
+    }
+    func testDeletingEverythingAlsoTakesTheDisplayHoldBack() async {
+        final class Holder: PowerAssertionHolding { var displays: [Bool] = []; func hold(for seconds: TimeInterval, display: Bool) -> PowerHoldResult { displays.append(display); return .held }; func release() {} }
+        let holder = Holder(), model = AppModel(arguments: ["Amid"], keepAwake: KeepAwakeController(holder: holder, reading: { PowerReading(onBattery: false, batteryPercent: nil, heat: .nominal, hasBattery: false) }))
+        model.settings = .init(retention: .week, paused: true); model.setKeepAwakeDisplay(true); model.startKeepAwake(.indefinitely); XCTAssertEqual(holder.displays.last, true)
+        await model.clearHistory(resettingPreferences: true); XCTAssertFalse(model.settings.keepAwakeDisplay); XCTAssertEqual(holder.displays.last, false); model.keepAwake.stop()
+    }
+    func testAReadingUnderWayDoesNotBringBackWhatWasJustForgotten() async {
+        await seed(.init(retention: .off)); let (model, _) = await open(); await model.refresh()
+        let reading = Task { await model.refresh() }; await until("reading") { model.busy }
+        await model.expireMemoryHistory(now: Date().addingTimeInterval(901)); await reading.value
+        XCTAssertEqual(model.snapshot.availability, .stale); XCTAssertTrue(model.snapshot.processes.isEmpty)
+    }
+    func testAReadingFromBeforeHistoryWasTurnedOnIsNotSaved() async {
+        await seed(.init(retention: .off)); let (model, store) = await open(); await model.refresh()
+        let reading = Task { await model.refresh() }; await until("reading") { model.busy }
+        model.settings.retention = .week; await model.saveSettings(); await reading.value; await store.flush()
+        let rows = await store.state().aggregates; XCTAssertTrue(rows.isEmpty)
     }
     func testWakingUpBehindTheLockScreenMeasuresNothing() async {
         await seed(.init(retention: .week)); let (model, _) = await open()

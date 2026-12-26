@@ -167,7 +167,7 @@ struct HistoryScreen: View {
     /// Gaps, cadence changes and RSS fallback stay visible without opening the details table.
     @ViewBuilder
     private func badges(_ points: [HistoryAggregate]) -> some View {
-        let gaps = points.gaps(since: Date().addingTimeInterval(-model.historyHours * 3600))
+        let gaps = points.gaps(since: span.lowerBound)
         let gapSeconds = gaps.reduce(0, +)
         let cadences = points.reduce(into: Set<Double>()) { $0.formUnion($1.cadences) }
         let rss = points.filter { $0.memoryMethods.contains(.rss) }.count
@@ -183,10 +183,10 @@ struct HistoryScreen: View {
 
 extension [HistoryAggregate] {
     /// Seconds nobody measured, one value per interruption. A row carries the whole time since the one before it, which may
-    /// have begun before the range that is shown.
+    /// have begun before the range that is shown. What the row itself measured is not missing.
     func gaps(since: Date) -> [Double] {
         compactMap { row in
-            let shown = Swift.min(row.gapSeconds, row.start.addingTimeInterval(row.resolution).timeIntervalSince(since))
+            let shown = Swift.min(row.gapSeconds, row.start.addingTimeInterval(row.resolution).timeIntervalSince(since) - row.observedSeconds)
             return shown > 0 ? shown : nil
         }
     }

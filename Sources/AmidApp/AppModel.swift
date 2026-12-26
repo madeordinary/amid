@@ -28,14 +28,14 @@ final class AppModel {
     var keptLeftovers: [AgentLeftover] { agents.leftovers.filter(isDismissed) }
     func showKeptLeftovers() { dismissedLeftovers = [:] }
     var cleanupListText: String {
-        cleanupList(leftovers: leftovers, kept: keptLeftovers, sessions: agents.sessions, applications: applications, now: snapshot.timestamp) { agentName($0) }
+        cleanupList(leftovers: leftovers, kept: keptLeftovers, sessions: agents.sessions, applications: applications, now: snapshot.timestamp) { settings.excludedProjects.contains($0) ? nil : agentName($0) }
     }
     /// What stayed can go on to open another port or start something that stays too, and nobody has seen that yet.
     private func isDismissed(_ leftover: AgentLeftover) -> Bool {
         guard let seen = dismissedLeftovers[leftover.id] else { return false }
         return leftover.processes.allSatisfy { process in
             process.endpoints.allSatisfy { seen.ports.contains($0.port) }
-                && (seen.processes.contains(process.identity) || snapshot.timestamp.timeIntervalSince(process.identity.startDate) < AgentTracker.grace)
+                && (seen.processes.contains(process.identity) || (-60..<AgentTracker.grace).contains(snapshot.timestamp.timeIntervalSince(process.identity.startDate)))
         }
     }
     /// What an ended agent left running that this exact process is part of, hidden or not.
@@ -86,7 +86,8 @@ final class AppModel {
                 guard let self else { return }
                 self.checkReadingAge()
                 let left = self.lastRefresh.map { self.lateAfter - Date().timeIntervalSince($0) } ?? self.lateAfter
-                try? await Task.sleep(for: .seconds(max(5, left + 1)), tolerance: .seconds(2))
+                // Never longer, also when the clock was set back and the last reading seems to be still to come.
+                try? await Task.sleep(for: .seconds(max(5, min(self.lateAfter, left) + 1)), tolerance: .seconds(2))
             }
         }
     }
@@ -130,17 +131,20 @@ final class AppModel {
     }
     func setKeepAwakeDisplay(_ on: Bool) {
         guard !settingsLocked else { return }
-        settings.keepAwakeDisplay = on; keepAwake.setDisplay(on)
+        settings.keepAwakeDisplay = on
         Task { await saveSettings() }
     }
     func setKeepAwakeBatteryFloor(_ floor: Int) {
         guard !settingsLocked else { return }
-        settings.keepAwakeBatteryFloor = floor; keepAwake.setBatteryFloor(floor)
+        settings.keepAwakeBatteryFloor = floor
         Task { await saveSettings() }
     }
     var settings = HistorySettings() {
         didSet {
             settingsRevision += 1
+            // A running session follows them however they change, also when everything is deleted.
+            if settings.keepAwakeDisplay != oldValue.keepAwakeDisplay { keepAwake.setDisplay(settings.keepAwakeDisplay) }
+            if settings.keepAwakeBatteryFloor != oldValue.keepAwakeBatteryFloor { keepAwake.setBatteryFloor(settings.keepAwakeBatteryFloor) }
             // At once: a notification already on its way may name what was just excluded.
             if settings.excludedApplications != oldValue.excludedApplications || settings.excludedProjects != oldValue.excludedProjects { notificationEpoch += 1 }
             if settings.retention != oldValue.retention || settings.excludedApplications != oldValue.excludedApplications || settings.excludedProjects != oldValue.excludedProjects { invalidateHistoryPresentation(); markHistoryPresentationPending() }
@@ -372,13 +376,15 @@ final class AppModel {
     var cadence: Double {
         SamplingPolicy.cadence(detailVisible: detailVisible, onBattery: snapshot.system.battery?.onBattery == true, thermal: snapshot.system.thermalState)
     }
+    /// What was last measured is not what is happening now.
+    private var numbersAreOld: Bool { resuming || readingsAreLate }
     /// Menu bar text: whole numbers that don't jitter, never a status word. Pressure is carried by the icon.
     var menuTitle: String {
         // Check the preference first: icon-only mode must not observe the per-sample snapshot.
         let metric = settings.numericMenuMetric
         guard ["cpu", "memory", "both"].contains(metric) else { return "" }
         // The last numbers are not current while paused, or when no new ones come.
-        guard !paused, !readingsAreLate else { return "—" }
+        guard !paused, !numbersAreOld else { return "—" }
         // A cleared snapshot (sleep, lock, pause expiry) has no readings, so both fall back to a dash.
         let memory = { self.snapshot.system.memory.used.map(bytes) ?? "—" }
         let cpu = { compactPercent(self.snapshot.system.cpuPercent) }
@@ -390,12 +396,13 @@ final class AppModel {
     }
     /// Paused, macOS reporting warning or critical memory pressure (the panel names the level), or kept awake.
     var menuSymbol: String {
-        paused ? "pause.circle" : pressureAttention ? "exclamationmark.triangle" : keepAwake.session != nil ? "cup.and.saucer.fill" : "circle.hexagongrid"
+        paused ? "pause.circle" : pressureAttention && !numbersAreOld ? "exclamationmark.triangle" : keepAwake.session != nil ? "cup.and.saucer.fill" : "circle.hexagongrid"
     }
     /// Spoken menu bar value: the shown numbers plus the pressure level, so VoiceOver never depends on the icon.
     var menuAccessibilityValue: String {
         let awake = keepAwake.session == nil ? "" : ". " + awakeText(keepAwake)
         guard !paused else { return localized("Monitoring paused") + awake }
+        guard !numbersAreOld else { return (resuming ? localized("Resuming") : localized("Sample stale")) + awake }
         let pressure = localizedFormat("Memory pressure %@", menuPressureText)
         let title = menuTitle
         return (title.isEmpty ? pressure : title + ". " + pressure) + awake
@@ -488,7 +495,7 @@ final class AppModel {
         pipelineProfile?.end(expiryToken)
         // Quit may have begun during the expiry awaits; from here to the generation capture nothing suspends.
         guard settings.retention != nil, !quitting, !paused, !sleeping, !locked, !busy, !clearingHistory else { return }
-        let activeGeneration = generation
+        let activeGeneration = generation, savedNothing = settings.retention == .off
         busy = true
         defer { busy = false }
         let requestedCadence = cadence
@@ -530,7 +537,9 @@ final class AppModel {
         updateOverviewPresentation()
         pipelineProfile?.end(publicationToken)
         let ingestToken = pipelineProfile?.begin(.historyIngest)
-        if pipelineProfile?.isMeasuring == true {
+        if savedNothing, settings.retention != .off {
+            // Measured before saving was turned on, so it is not saved.
+        } else if pipelineProfile?.isMeasuring == true {
             if let threadReport = await store?.profiledIngest(collected, applications: groups.0, projects: groups.1) { pipelineProfile?.recordIngestionThread(threadReport) }
         } else { await store?.ingest(collected, applications: groups.0, projects: groups.1) }
         pipelineProfile?.end(ingestToken)
@@ -797,11 +806,12 @@ final class AppModel {
         if stale {
             // It keeps its time, so turning history Off later still knows how old everything is.
             snapshot = Snapshot(timestamp: snapshot.timestamp, availability: .stale)
-            applications = []; projects = []; agents = AgentActivity(); selectedProcess = nil
+            applications = []; projects = []; agents = AgentActivity(); selectedProcess = nil; stopTarget = nil
         }
         // With history Off nothing outlives 15 minutes without a sample, however the last one ended.
         if settings.retention == .off, now.timeIntervalSince(snapshot.timestamp) > 900, forgottenSample != snapshot.timestamp {
-            forgottenSample = snapshot.timestamp; forgetWithoutHistory(); await alerts.reset()
+            // A reading under way still holds what is forgotten here.
+            generation += 1; forgottenSample = snapshot.timestamp; forgetWithoutHistory(); await alerts.reset()
         }
         // The store may just have saved what it could not before, so its notice is refreshed.
         guard expired || stale else { if storeError != nil { await syncStore() }; return }
@@ -829,8 +839,9 @@ final class AppModel {
         resuming = !paused; lastRefresh = nil
         if paused { updateOverviewPresentation() }
         Task {
-            await sampler.resetBaselines()
+            // First: a reading under way can hold up the sampler, and a review from before must not work meanwhile.
             await actions.resetObservation()
+            await sampler.resetBaselines()
             await store?.suspendObservation()
             await stopWatchingAlerts()
             await saveSettings()
@@ -882,10 +893,10 @@ final class AppModel {
         snapshot = .empty
         applications = []; projects = []; agents = AgentActivity(); forgetAgents(); AppIcons.shared.forget()
         recentHistoryPoints = []; recentHistoryNames = ["system": "System"]
-        selectedProcess = nil; selectedGroupID = nil
+        selectedProcess = nil; stopTarget = nil; selectedGroupID = nil
         historyEntity = "system"
-        await sampler.resetBaselines(); lastRefresh = nil
         await actions.resetObservation()
+        await sampler.resetBaselines(); lastRefresh = nil
         let result = await store?.clear(resettingPreferences: resettingPreferences)
         if result?.refused == true { clearRefused = true }
         // Clear restored saved preferences it could not read before (Keychain locked at launch); the window adopts them.
@@ -1042,7 +1053,7 @@ final class AppModel {
             snapshot = .empty; snapshot.availability = sleeping ? .sleeping : .unavailable
             applications = []; projects = []; agents = AgentActivity()
             recentHistoryPoints = []; recentHistoryNames = ["system": "System"]
-            selectedProcess = nil; selectedGroupID = nil
+            selectedProcess = nil; stopTarget = nil; selectedGroupID = nil
             historyEntity = "system"
         }
         // One after another, so a lock never clears what the unlock after it has just measured.
@@ -1052,8 +1063,8 @@ final class AppModel {
         await work.value
     }
     private func finishSuspension(clears: Bool, generation current: Int) async {
-        await sampler.resetBaselines()
         await actions.resetObservation()
+        await sampler.resetBaselines()
         if clears {
             let off = settings.retention == .off
             await store?.clearMemory(records: off); AppIcons.shared.forget()
@@ -1166,7 +1177,7 @@ final class AppModel {
         keepAwake.stop()
         quitFromGeneration = generation
         generation += 1; loop?.cancel(); lateWatch?.cancel(); benchmarkTask?.cancel()
-        selectedProcess = nil; selectedGroupID = nil
+        selectedProcess = nil; stopTarget = nil; selectedGroupID = nil
         historyEntity = "system"
         // A confirmed Clear or Stop already under way finishes first: the Clear must reach the store before the final
         // flush, and a Stop records its audit entry. At most 15 seconds; a Stop's own verification ends after 10.

@@ -229,6 +229,24 @@ final class BoundaryTests: XCTestCase, @unchecked Sendable {
         clock.setAhead(0); await second.expireRecent(now: clock.now); await second.flush()
         let kept = await reload(); XCTAssertGreaterThanOrEqual(kept.aggregates.count, before); XCTAssertEqual(kept.alerts.count, 2)
     }
+    func testADateSetBackAndCorrectedKeepsNothingTooLong() async {
+        let clock = Clock(), store = await seeded(clock); clock.setAhead(-2 * 86_400); await store.expireRecent(now: clock.now); clock.pass(600); clock.setAhead(0)
+        let impact = await store.deletionImpact(of: .init(retention: .day), now: clock.now.addingTimeInterval(86_400)); XCTAssertNotNil(impact.olderThan)
+        var watch = ClockWatch(.init(wall: Date(timeIntervalSince1970: 1e9), steady: 0, boot: "a")); func lead(_ hours: Double, ahead: Double) -> Double { watch.lead(.init(wall: Date(timeIntervalSince1970: 1e9 + (hours + ahead) * 3600), steady: hours * 3600, boot: "a")) / 3600 }
+        XCTAssertEqual(lead(1, ahead: -48), 0); XCTAssertEqual(lead(20, ahead: -48), 0); XCTAssertEqual(lead(21, ahead: 0), 0, "Corrected, not ahead")
+        XCTAssertEqual(lead(22, ahead: -48), 0); XCTAssertEqual(lead(40, ahead: 48), 48); XCTAssertEqual(lead(50, ahead: 48), 48, "Each direction has its own day"); XCTAssertEqual(lead(65, ahead: 48), 0)
+        XCTAssertEqual(lead(66, ahead: -48), 0); XCTAssertEqual(lead(91, ahead: -48), 0); XCTAssertEqual(lead(92, ahead: 0), 48, "It stayed for a day, so it was believed")
+    }
+    func testAWrongDateEndsNoAlertAndSendsNoSecondNotice() async {
+        let engine = AlertEngine(settings: .init(enabledRules: [.appCPU], lifetime: 86_400)), start = Date(); var opened: [AlertEvent] = []
+        for step in 0...140 {
+            // Eight days ahead after six minutes, by the Mac's clock only.
+            let passed = Double(step) * 5; var value = snapshot(start.addingTimeInterval(passed + (passed > 360 ? 8 * 86_400 : 0)), [process(1, cpu: 400)]); value.steadyTime = 1000 + passed
+            opened += await engine.evaluate(value)
+        }
+        XCTAssertEqual(Set(opened.map(\.id)).count, 1); XCTAssertEqual(opened.filter(\.notificationEligible).map(\.id).count, 1)
+        let kept = await engine.events(); XCTAssertEqual(kept.count, 1); XCTAssertEqual(kept.first?.observationSuspended, false, "Watched again")
+    }
     func testADateThatStaysIsBelievedAndHistoryStillExpires() async {
         for restarted in [true, false] {
             let clock = Clock(), store = await seeded(clock)

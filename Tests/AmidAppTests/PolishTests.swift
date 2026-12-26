@@ -32,6 +32,7 @@ final class PolishTests: XCTestCase {
         var night = point(480), late = point(500); night.gapSeconds = 8 * 3600; late.gapSeconds = 30
         XCTAssertEqual([night, point(481), late].gaps(since: point(451).start), [1800, 30], "Asleep for eight hours, 30 minutes of them in this range")
         XCTAssertEqual([night].gaps(since: point(-100).start), [8 * 3600]); XCTAssertTrue([point(1)].gaps(since: point(0).start).isEmpty)
+        var measured = night; measured.observedSeconds = 45; XCTAssertEqual([measured].gaps(since: point(451).start), [1755], "What the row measured is not missing")
     }
     func testOnlyRunningAppsHaveTheirOwnIcon() throws {
         let icons = AppIcons()

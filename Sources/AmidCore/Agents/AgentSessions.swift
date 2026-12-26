@@ -90,12 +90,16 @@ public struct AgentTracker: Sendable {
         let tool: AgentTool, projectPath: String?, program: UInt64?
         var lastSeen: Date, seenAt: TimeInterval
         var ended: (by: Date, at: TimeInterval)?
+        /// It runs another program now, which ended it for good.
+        var replaced = false
         var quiet = Quiet()
     }
     /// A stretch of little CPU use, with the CPU seconds used in its last minute.
     private struct Quiet: Sendable { var since: Date?; var used: [(at: TimeInterval, seconds: Double)] = [] }
     private var origins: [ProcessIdentity: Origin] = [:]
     private var owners: [ProcessIdentity: ProcessIdentity] = [:]
+    /// The closest agent above each process when it was last seen under one; its session can be another, outer agent's.
+    private var starters: [ProcessIdentity: ProcessIdentity] = [:]
     /// Time passed since tracking began. Setting the Mac's clock doesn't move it when samples say what really passed.
     private var clock: TimeInterval = 0
     private var last: (wall: Date, steady: TimeInterval?)?
@@ -107,7 +111,7 @@ public struct AgentTracker: Sendable {
     /// Longer than this between two samples, and nobody knows what happened in between.
     static let quietGap: TimeInterval = 45
     public init() {}
-    public mutating func reset() { origins.removeAll(); owners.removeAll(); last = nil }
+    public mutating func reset() { origins.removeAll(); owners.removeAll(); starters.removeAll(); last = nil }
 
     public mutating func observe(_ snapshot: Snapshot) -> AgentActivity {
         // A failed reading says nothing about what has ended.
@@ -125,60 +129,67 @@ public struct AgentTracker: Sendable {
         // An update can rename a running agent's file, which loses its label but does not end it. Running another program does.
         var renamed: [Int: AgentTool] = [:]
         for (owner, origin) in origins { if let position = index[owner.pid], AgentTool(runtime: processes[position].runtime) == nil, processes[position].identity == owner {
-            if let before = origin.program, let program = processes[position].program, program != before { continue }
+            if let before = origin.program, let program = processes[position].program, program != before { origins[owner]?.replaced = true; continue }
+            if origin.replaced { continue }
             renamed[position] = origin.tool
         } }
         func tool(_ position: Int) -> AgentTool? { AgentTool(runtime: processes[position].runtime) ?? (renamed.isEmpty ? nil : renamed[position]) }
-        var living: [Int?] = Array(repeating: nil, count: processes.count), visited = [Bool](repeating: false, count: processes.count)
+        var living: [Int?] = Array(repeating: nil, count: processes.count), closest = living, visited = [Bool](repeating: false, count: processes.count)
         /// The outermost running agent above this process, or itself.
         func agent(_ start: Int) -> Int? {
             var path: [Int] = [], position: Int? = start
             while let current = position, !visited[current] { visited[current] = true; path.append(current); position = parent(current) }
-            var found = position.flatMap { living[$0] }
+            var found = position.flatMap { living[$0] }, near = position.flatMap { closest[$0] }
             for current in path.reversed() {
-                if found == nil, tool(current) != nil { found = current }
-                living[current] = found
+                if tool(current) != nil { near = current; if found == nil { found = current } }
+                living[current] = found; closest[current] = near
             }
             return living[start]
         }
-        var nextOwners: [ProcessIdentity: ProcessIdentity] = [:], nextOrigins: [ProcessIdentity: Origin] = [:]
+        var nextOwners: [ProcessIdentity: ProcessIdentity] = [:], nextOrigins: [ProcessIdentity: Origin] = [:], nextStarters: [ProcessIdentity: ProcessIdentity] = [:]
         for position in processes.indices {
             let identity = processes[position].identity
             if let root = agent(position) {
                 let session = processes[root]
-                nextOwners[identity] = session.identity
+                nextOwners[identity] = session.identity; nextStarters[identity] = closest[position].map { processes[$0].identity }
                 if nextOrigins[session.identity] == nil, let tool = tool(root) {
-                    nextOrigins[session.identity] = Origin(tool: tool, projectPath: session.projectPath, program: session.program, lastSeen: now, seenAt: clock)
+                    nextOrigins[session.identity] = Origin(tool: tool, projectPath: session.projectPath, program: session.program ?? origins[session.identity]?.program, lastSeen: now, seenAt: clock)
                 }
             }
         }
-        /// A detached process keeps the session it was seen in, and passes it on to what it starts.
-        func inherited(_ start: Int) -> ProcessIdentity? {
+        /// The session it was seen in, or the one the agent that started it is in now: that agent can outlive the outer one.
+        func session(of identity: ProcessIdentity) -> ProcessIdentity? {
+            if let starter = starters[identity], let position = index[starter.pid], processes[position].identity == starter, let root = living[position] { return processes[root].identity }
+            return owners[identity]
+        }
+        /// A detached process keeps its session, and passes it on to what it starts.
+        func inherited(_ start: Int) -> (owner: ProcessIdentity, from: ProcessIdentity)? {
             var position: Int? = start, steps = 0
             while let current = position, steps <= processes.count {
-                if let owner = owners[processes[current].identity] { return owner }
+                let identity = processes[current].identity
+                if let owner = session(of: identity) { return (owner, identity) }
                 position = parent(current); steps += 1
             }
             return nil
         }
-        func keep(_ identity: ProcessIdentity, with owner: ProcessIdentity) {
+        func keep(_ identity: ProcessIdentity, with owner: ProcessIdentity, from source: ProcessIdentity) {
             if nextOrigins[owner] == nil {
                 guard var origin = origins[owner] else { return }
                 origin.quiet = Quiet() // The agent itself was not measured.
                 // Running but unreadable is not ended. A time still to come is left from before the clock was set back.
-                if snapshot.unread?.contains(owner) == true { origin.lastSeen = now; origin.seenAt = clock; origin.ended = nil }
+                if !origin.replaced, snapshot.unread?.contains(owner) == true { origin.lastSeen = now; origin.seenAt = clock; origin.ended = nil }
                 else if origin.ended.map({ $0.by > now }) ?? true { origin.ended = (now, origin.ended?.at ?? clock) }
                 nextOrigins[owner] = origin
             }
-            nextOwners[identity] = owner
+            nextOwners[identity] = owner; nextStarters[identity] = starters[source]
         }
         for position in processes.indices where living[position] == nil {
-            if let owner = inherited(position) { keep(processes[position].identity, with: owner) }
+            if let (owner, source) = inherited(position) { keep(processes[position].identity, with: owner, from: source) }
         }
         // One that is running but could not be read this time still belongs to its agent, and counts again once it can be.
-        for identity in snapshot.unread ?? [] { if let owner = owners[identity] { keep(identity, with: owner) } }
+        for identity in snapshot.unread ?? [] { if let owner = session(of: identity) { keep(identity, with: owner, from: identity) } }
         let previous = origins
-        owners = nextOwners; origins = nextOrigins
+        owners = nextOwners; origins = nextOrigins; starters = nextStarters
         // An unread process belongs to the agent its nearest readable ancestor belongs to.
         var unread: [ProcessIdentity: Int] = [:]
         if let parents = snapshot.unreadParents {
