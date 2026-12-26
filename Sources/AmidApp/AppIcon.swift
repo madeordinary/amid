@@ -23,6 +23,7 @@ import AmidCore
         }
         return images[key]
     }
+    var isEmpty: Bool { images.isEmpty }
     func forget() { images.removeAll(); lastLook = nil }
     /// Safari and other apps in a Cryptex have one path for the kernel and another for the rest of macOS.
     static func key(_ id: String) -> String { id.range(of: "/Cryptexes/").map { String(id[$0.upperBound...]) } ?? id }

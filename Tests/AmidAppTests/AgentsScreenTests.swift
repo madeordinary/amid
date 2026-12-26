@@ -39,6 +39,9 @@ final class AgentsScreenTests: XCTestCase {
         XCTAssertNil(row(session(1, nil, quiet: 299)).quiet, "Only a pause"); XCTAssertEqual(row(session(1, nil, quiet: 14 * 60 + 20)).quiet, "14 min")
         XCTAssertEqual(row(session(1, nil)).memory, "400 MB"); XCTAssertEqual(row(session(1, nil, unread: 2)).memory, "400 MB+"); XCTAssertEqual(row(session(1, nil, cpu: nil)).cpu(cores: 8), "0.0%")
         XCTAssertEqual(shareText(nil, cores: 8), "—")
+        var hidden = session(1, nil).processes; for i in hidden.indices { hidden[i].memoryBytes = nil }
+        let unknown = row(AgentSession(tool: .claudeCode, root: hidden[0], processes: hidden)); XCTAssertEqual(unknown.memory, "Unavailable"); XCTAssertEqual(unknown.memoryDetail, "Unavailable")
+        XCTAssertEqual(row(session(1, nil, unread: 2)).memoryDetail, "at least 400 MB"); XCTAssertEqual(row(session(1, nil)).memoryDetail, "400 MB")
     }
     func testSearchFindsAgentsByWhatTheRowAndItsProcessesSay() {
         let row = row(session(1, "/work/shop", folder: "apps/web", ports: [5173]), "Storefront")
@@ -54,6 +57,7 @@ final class AgentsScreenTests: XCTestCase {
         XCTAssertEqual(agentsUsage(rows, cores: 8), "10.0% of this Mac's CPU and 800 MB of memory")
         XCTAssertEqual(agentsUsage([row(session(10, nil, cpu: 80, unread: 1))], cores: 8), "10.0% of this Mac's CPU and at least 400 MB of memory"); XCTAssertNil(agentsUsage([], cores: 8))
         XCTAssertEqual(agentsCount(2, live: true), "2 agents running"); XCTAssertEqual(agentsCount(2, live: false), "2 agents when monitoring stopped")
+        XCTAssertEqual(agentsCount(0, live: true), "No agents running"); XCTAssertEqual(agentsCount(0, live: false), "No agents when monitoring stopped")
     }
     func testOverviewShowsAgentsFirstAndLeavesThemOutOfTheApps() {
         let agent = session(100, "/work/shop", cpu: 90), other = process(500, name: "Xcode", cpu: 30)
@@ -129,6 +133,20 @@ final class AgentsScreenTests: XCTestCase {
     }
     func testAgentsAreSecondAndEveryScreenKeepsAShortcut() {
         XCTAssertEqual(Destination.allCases[1], .agents); XCTAssertEqual(Destination.agents.shortcut, "2"); XCTAssertEqual(Destination.settings.shortcut, "8")
+    }
+    func testAHiddenWindowDoesNotFollowSamples() {
+        for visible in [true, false] {
+            let model = model(); model.settings.retention = .week; model.fullWindowVisible = visible; let redrawn = Flag()
+            withObservationTracking { _ = AgentsScreen(model: model).body } onChange: { redrawn.set() }
+            model.snapshot = Snapshot(timestamp: base, processes: [process(1)], cadence: 5, expectedCadence: 5, availability: .available)
+            XCTAssertEqual(redrawn.value, visible)
+        }
+    }
+    func testOverviewSaysAtOnceThatMonitoringStopped() {
+        let model = model(); model.settings.retention = .week; model.fullWindowVisible = true
+        model.snapshot = Snapshot(timestamp: Date(), processes: [process(1)], cadence: 5, expectedCadence: 5, availability: .available)
+        model.updateOverviewPresentation(); XCTAssertTrue(model.overviewPresentation.live)
+        model.togglePause(); XCTAssertFalse(model.overviewPresentation.live)
     }
     func testAClosedMenuPanelDoesNotFollowSamples() {
         for visible in [true, false] {

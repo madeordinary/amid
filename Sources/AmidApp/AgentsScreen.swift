@@ -21,7 +21,9 @@ struct AgentRow: Identifiable {
     var quiet: String? { session.quietSince.map { now.timeIntervalSince($0) }.flatMap { $0 >= 300 ? durationText($0) : nil } }
     var ports: String? { portList(session.listeners) }
     var incomplete: Bool { session.unreadCount > 0 || session.processes.contains { $0.memoryBytes == nil } }
-    var memory: String { memoryText(usage) + (incomplete ? "+" : "") }
+    var memory: String { memoryText(usage) + (atLeast ? "+" : "") }
+    private var atLeast: Bool { incomplete && usage.memoryBytes != nil }
+    var memoryDetail: String { atLeast ? localizedFormat("at least %@", memoryText(usage)) : memory }
     func cpu(cores: Int) -> String { shareText(usage.cpuPercent, cores: cores) }
     func matches(_ search: String) -> Bool {
         let wanted = search.trimmingCharacters(in: .whitespaces)
@@ -30,7 +32,10 @@ struct AgentRow: Identifiable {
     /// The busiest first; among equals the one that started first, so idle agents keep their places.
     static func busiest(_ rows: [AgentRow]) -> [AgentRow] { rows.sorted { ($1.cpuSort, $0.session.startedAt, $0.id) < ($0.cpuSort, $1.session.startedAt, $1.id) } }
 }
-func agentsCount(_ count: Int, live: Bool) -> String { localizedFormat(live ? "%ld agents running" : "%ld agents when monitoring stopped", count) }
+func agentsCount(_ count: Int, live: Bool) -> String {
+    if count == 0 { return live ? localized("No agents running") : localized("No agents when monitoring stopped") }
+    return localizedFormat(live ? "%ld agents running" : "%ld agents when monitoring stopped", count)
+}
 /// "25.4% of this Mac's CPU and at least 2.8 GB of memory", or nil without a reading.
 func agentsUsage(_ rows: [AgentRow], cores: Int) -> String? {
     let all = ResourceGroup(id: "agents", name: "", processes: rows.flatMap(\.session.processes))
@@ -49,7 +54,8 @@ struct AgentsScreen: View {
         let rows = all.filter { $0.matches(search) }
         VStack(alignment: .leading, spacing: 14) {
             KeepAwakeNote(keepAwake: model.keepAwake)
-            if all.isEmpty && leftovers.isEmpty { nothing.frame(maxHeight: .infinity) }
+            if !model.fullWindowVisible { Spacer(minLength: 0) }
+            else if all.isEmpty && leftovers.isEmpty { nothing.frame(maxHeight: .infinity) }
             else {
                 GeometryReader { geometry in
                     HStack(alignment: .top, spacing: 18) {
@@ -145,7 +151,7 @@ struct AgentsScreen: View {
             Spacer(minLength: 8)
             if let project = session.projectPath { Button("Show project") { model.openGroup(project, projects: true) } }
         }
-        facts([(localized("CPU, share of this Mac"), row.cpu(cores: cores)), (localized("Memory"), row.incomplete ? localizedFormat("at least %@", memoryText(row.usage)) : row.memory),
+        facts([(localized("CPU, share of this Mac"), row.cpu(cores: cores)), (localized("Memory"), row.memoryDetail),
                (localized("Ports it opened"), row.ports ?? localized("None")), (localized("Processes"), String(session.processes.count + session.unreadCount))])
         if let quiet = row.quiet { note(localizedFormat("Little CPU use for %@. It may be waiting for you, finished, or waiting for an answer from its service. Amid can only see what your Mac does.", quiet)) }
         if session.unreadCount > 0 {
@@ -237,7 +243,7 @@ struct KeepAwakeMenu: View {
             if model.keepAwake.session != nil { Divider(); Button("Turn off") { model.keepAwake.stop() } }
         } label: {
             Label { Text(verbatim: model.keepAwake.endsAt.map { awakeUntilText($0) } ?? localized("Keep awake")) } icon: { Image(systemName: "cup.and.saucer") }.labelStyle(.titleAndIcon)
-        }.fixedSize().disabled(model.settingsLoading)
+        }.fixedSize().disabled(model.settingsLocked)
             .help(limits).accessibilityHint(Text(verbatim: limits))
     }
 }
@@ -266,12 +272,12 @@ struct KeepAwakeSection: View {
                 }.accessibilityElement(children: .combine)
                 Spacer()
                 if model.keepAwake.session != nil {
-                    Menu("Change") { KeepAwakeChoices(model: model) }.fixedSize().disabled(model.settingsLoading)
+                    Menu("Change") { KeepAwakeChoices(model: model) }.fixedSize().disabled(model.settingsLocked)
                     Button("Turn off") { model.keepAwake.stop() }
                 }
             }.controlSize(.small)
             if model.keepAwake.session == nil {
-                HStack(spacing: 6) { KeepAwakeChoices(model: model) }.toggleStyle(.button).controlSize(.small).disabled(model.settingsLoading)
+                HStack(spacing: 6) { KeepAwakeChoices(model: model) }.toggleStyle(.button).controlSize(.small).disabled(model.settingsLocked)
             }
             KeepAwakeNote(keepAwake: model.keepAwake)
             Text(verbatim: keepAwakeLimits(hasBattery: model.keepAwake.hasBattery, floor: model.settings.keepAwakeBatteryFloor))

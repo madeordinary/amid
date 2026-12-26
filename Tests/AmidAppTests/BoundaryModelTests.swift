@@ -7,10 +7,11 @@ import CryptoKit
 @MainActor
 final class BoundaryModelTests: XCTestCase {
     private final class Keys: HistoryKeyProvider, @unchecked Sendable {
-        private let inner = EphemeralHistoryKeyProvider(), lock = NSLock(); private var locked = false
-        func setLocked(_ value: Bool) { lock.withLock { locked = value } }
+        private let inner = EphemeralHistoryKeyProvider(), lock = NSLock(); private var locked = false, readsLeft: Int?
+        func setLocked(_ value: Bool) { lock.withLock { locked = value; readsLeft = nil } }
+        func lock(afterReads count: Int) { lock.withLock { readsLeft = count } }
         func key() throws -> SymmetricKey { try existingKey() }
-        func existingKey() throws -> SymmetricKey { if lock.withLock({ locked }) { throw HistoryStorageError.keychain(errSecInteractionNotAllowed) }; return try inner.key() }
+        func existingKey() throws -> SymmetricKey { if lock.withLock({ if let left = readsLeft { if left == 0 { locked = true } else { readsLeft = left - 1 } }; return locked }) { throw HistoryStorageError.keychain(errSecInteractionNotAllowed) }; return try inner.key() }
     }
     private let keys = Keys()
     private var directory = URL(fileURLWithPath: "/")
@@ -33,8 +34,9 @@ final class BoundaryModelTests: XCTestCase {
         await seed(saved); keys.setLocked(true)
         let (model, _) = await open()
         XCTAssertTrue(model.settingsUnknown); XCTAssertFalse(model.showOnboarding, "The first-run question would cover the way back")
-        await model.acceptHistory(.day); model.change { $0.retention = .day }; model.setAlias("b", value: "New"); model.togglePause(); model.setKeepAwakeBatteryFloor(50); await model.notifications(true)
+        await model.acceptHistory(.day); model.change { $0.retention = .day }; model.setAlias("b", value: "New"); model.togglePause(); model.setKeepAwakeBatteryFloor(50); await model.notifications(true); model.startKeepAwake(.oneHour)
         let asked = await model.changeOrAsk { $0.retention = .off }; XCTAssertNil(asked)
+        XCTAssertNil(model.keepAwake.session, "The saved battery level isn't known"); model.keepAwake.stop()
         XCTAssertEqual(model.settings, HistorySettings()); XCTAssertEqual(model.statusTitle, "Saved history is unavailable")
         keys.setLocked(false); await model.retryStore()
         XCTAssertEqual(model.settings, saved); XCTAssertFalse(model.settingsUnknown); XCTAssertFalse(model.showOnboarding)
@@ -74,6 +76,32 @@ final class BoundaryModelTests: XCTestCase {
         await until("interrupted") { model.openAlertCount == 0 }
         XCTAssertEqual(model.alertEvents.count, 2, "Both stay listed")
     }
+    func testAChangedAlertSettingLeavesNoAlertCalledActive() async {
+        await seed(.init(retention: .week)); let (model, store) = await open()
+        let watched = alert(.memoryPressure); await store.recordAlerts([watched]); await model.alerts.watchForTesting([watched])
+        await model.refreshHistoryPresentation(); XCTAssertEqual(model.openAlertCount, 1)
+        model.change { $0.alertEnabledRules.removeAll { $0 == AlertCategory.memoryPressure.rawValue } }
+        await until("interrupted") { model.openAlertCount == 0 }; XCTAssertEqual(model.alertEvents.count, 1, "It stays listed")
+    }
+    func testAClearRefusedAtTheLastMomentKeepsWhatTheAlertsKnow() async {
+        let event = alert(); await seed(.init(retention: .week), alerts: [event])
+        let (model, _) = await open(); keys.lock(afterReads: 1); await model.clearHistory()
+        XCTAssertTrue(model.clearRefused); XCTAssertEqual(model.alertEvents.count, 1)
+        let known = await model.alerts.events(); XCTAssertEqual(known.map(\.id), [event.id], "Or the same condition would notify again")
+    }
+    func testLoadingSavedProjectFoldersMeasuresNothingYet() async {
+        var saved = HistorySettings(retention: .week); saved.projectBoundaries = ["/work/shop"]; await seed(saved)
+        let (model, _) = await open(); XCTAssertEqual(model.settings.projectBoundaries, ["/work/shop"])
+        try? await Task.sleep(for: .milliseconds(500)); XCTAssertTrue(model.snapshot.processes.isEmpty, "The alert rules and exclusions come first")
+    }
+    func testClearForgetsTheIconsToo() async throws {
+        let (model, _) = await open(), finder = try XCTUnwrap(NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first?.bundleURL?.path)
+        for clear in [true, false] {
+            _ = AppIcons.shared.image(for: ApplicationIdentity.canonical("bundle:" + finder)); XCTAssertFalse(AppIcons.shared.isEmpty)
+            if clear { await model.clearHistory() } else { model.forgetWithoutHistory() }
+            XCTAssertTrue(AppIcons.shared.isEmpty)
+        }
+    }
     func testTurningHistoryOnForgetsWhatTheEngineSawWhileItWasOff() async {
         let (model, _) = await open(); model.settings.retention = .off; await model.saveSettings()
         _ = await model.alerts.restore(events: [alert()])
@@ -93,13 +121,16 @@ final class BoundaryModelTests: XCTestCase {
     }
     func testQuitAsksOnlyWhileTheLatestSettingsCannotBeSaved() async {
         await seed(.init(retention: .week))
-        let (model, _) = await open()
+        let (model, store) = await open()
         var unsaved = await model.settingsUnsaved(); XCTAssertFalse(unsaved)
         keys.setLocked(true); model.change { $0.excludedApplications = ["owned.x"] }
         unsaved = await model.settingsUnsaved(); XCTAssertTrue(unsaved)
         keys.setLocked(false); unsaved = await model.settingsUnsaved(); XCTAssertFalse(unsaved, "Trying again worked")
         let reloaded = HistoryStore(directory: directory, keyProvider: keys); await reloaded.load()
         let saved = await reloaded.metadata().settings; XCTAssertEqual(saved.excludedApplications, ["owned.x"])
+        // The save failed, and the window has not heard of it yet.
+        keys.setLocked(true); model.settings.excludedApplications = ["owned.x", "owned.y"]; await store.updateSettings(model.settings)
+        XCTAssertNil(model.storeError); unsaved = await model.settingsUnsaved(); XCTAssertTrue(unsaved)
     }
     func testASecondCopyDoesNothingWithTheHistory() async {
         await seed(.init(retention: .week))

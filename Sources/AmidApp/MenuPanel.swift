@@ -155,7 +155,7 @@ struct MenuPanel: View {
                 }.font(.callout).padding(.vertical, 2).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityElement(children: .combine).accessibilityAddTraits(.isButton).accessibilityHint(localized("Open application details"))
         }
-        if groups.isEmpty { Text("Waiting for the first sample.").font(.caption).foregroundStyle(.secondary) }
+        if groups.isEmpty, !model.paused { Text("Waiting for the first sample.").font(.caption).foregroundStyle(.secondary) }
     }
     private func chip(_ text: String, symbol: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {

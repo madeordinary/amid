@@ -194,6 +194,15 @@ final class AgentQuietTests: XCTestCase, @unchecked Sendable {
         XCTAssertNil(observe(&tracker, 75, [], .unavailable)); XCTAssertEqual(observe(&tracker, 80, idle)?.quietSince, base.addingTimeInterval(70), "One failed sample is not work")
         XCTAssertNil(observe(&tracker, 85, idle, unread: [900: 100])?.quietSince, "What it started may be busy")
     }
+    func testQuietStartsAgainAfterTheAgentItselfCouldNotBeRead() {
+        var tracker = AgentTracker(); let agent = process(100, agent: true), child = process(101, parent: 100)
+        _ = observe(&tracker, 0, [agent, child])
+        for step in 1...120 {
+            var hidden = Snapshot(timestamp: base.addingTimeInterval(Double(step) * 5), processes: [child], cadence: 5, expectedCadence: 5, availability: .available); hidden.unread = [agent.identity]
+            XCTAssertTrue(tracker.observe(hidden).sessions.isEmpty)
+        }
+        XCTAssertEqual(observe(&tracker, 605, [agent, child])?.quietSince, base.addingTimeInterval(605))
+    }
     func testUnreadProcessesCountForTheAgentThatStartedThem() {
         var tracker = AgentTracker(); let running = [process(50), process(100, parent: 50, agent: true), process(101, parent: 100)]
         // 900 is under the agent, 901 under 900, 902 under a helper; 903 is another app's, and 904 and 905 only point at each other.

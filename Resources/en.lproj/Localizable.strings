@@ -1044,7 +1044,6 @@
 "%@ not measured, in %ld places" = "%@ not measured, in %ld places";
 "Measured every %@" = "Measured every %@";
 "Resident memory (RSS) in %ld rows" = "Resident memory (RSS) in %ld rows";
-"Some processes unread in %ld rows" = "Some processes unread in %ld rows";
 "Began %@, last seen %@" = "Began %@, last seen %@";
 "Last 15 minutes, not saved" = "Last 15 minutes, not saved";
 "An alert reports what was measured. It doesn't tell you what is wrong. You get at most one notification an hour for the same thing. If heavy work is normal for an app, exclude it in Applications." = "An alert reports what was measured. It doesn't tell you what is wrong. You get at most one notification an hour for the same thing. If heavy work is normal for an app, exclude it in Applications.";
@@ -1126,3 +1125,6 @@
 "Hot, so macOS may slow it down" = "Hot, so macOS may slow it down";
 "Too hot, and macOS is slowing it down" = "Too hot, and macOS is slowing it down";
 "Temperature not reported" = "Temperature not reported";
+"No agents when monitoring stopped" = "No agents when monitoring stopped";
+"Some readings missing in %ld rows" = "Some readings missing in %ld rows";
+"These are the last readings, not what is happening now." = "These are the last readings, not what is happening now.";

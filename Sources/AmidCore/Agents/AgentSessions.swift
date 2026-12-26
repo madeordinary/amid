@@ -154,6 +154,7 @@ public struct AgentTracker: Sendable {
             guard let owner = inherited(position) else { continue }
             if nextOrigins[owner] == nil {
                 guard var origin = origins[owner] else { continue }
+                origin.quiet = Quiet() // The agent itself was not measured.
                 // Running but unreadable is not ended. A time still to come is left from before the clock was set back.
                 if snapshot.unread?.contains(owner) == true { origin.lastSeen = now; origin.endedBy = nil }
                 else if origin.endedBy.map({ $0 > now }) ?? true { origin.endedBy = now }

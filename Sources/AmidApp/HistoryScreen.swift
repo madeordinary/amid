@@ -176,7 +176,7 @@ struct HistoryScreen: View {
             StatusBadge(text: gaps.isEmpty ? localized("Nothing missing between measurements") : localizedFormat("%@ not measured, in %ld places", duration(gapSeconds), gaps.count), symbol: gaps.isEmpty ? "checkmark.circle" : "clock.badge.exclamationmark")
             StatusBadge(text: localizedFormat("Measured every %@", historyCadence(cadences)), symbol: "metronome")
             if rss > 0 { StatusBadge(text: localizedFormat("Resident memory (RSS) in %ld rows", rss), symbol: "exclamationmark.circle") }
-            if partial > 0 { StatusBadge(text: localizedFormat("Some processes unread in %ld rows", partial), symbol: "circle.lefthalf.filled") }
+            if partial > 0 { StatusBadge(text: localizedFormat("Some readings missing in %ld rows", partial), symbol: "circle.lefthalf.filled") }
         }
     }
 }
@@ -189,10 +189,13 @@ struct HistoryRun: Identifiable {
     var alone = false
     var id: String { point.id }
     static func points(_ points: [HistoryAggregate], metric: KeyPath<HistoryAggregate, MetricAggregate>) -> [HistoryRun] {
-        var result: [HistoryRun] = [], run = 0
+        var result: [HistoryRun] = [], run = 0, missing = false
         for point in points {
-            guard let average = point[keyPath: metric].average else { continue }
-            if let last = result.last?.point, point.start.timeIntervalSince(last.start) > max(45, last.resolution * 1.5) { run += 1 }
+            guard let average = point[keyPath: metric].average else { missing = true; continue }
+            // An hourly row may be followed by minute rows, and the last 15 minutes by samples further apart.
+            if let last = result.last?.point, missing || point.gapSeconds >= point.resolution / 2
+                || point.start.timeIntervalSince(last.start) > max(45, last.resolution + min(last.resolution, point.resolution) / 2) { run += 1 }
+            missing = false
             result.append(HistoryRun(point: point, average: average, run: run))
         }
         let sizes = Dictionary(result.map { ($0.run, 1) }, uniquingKeysWith: +)

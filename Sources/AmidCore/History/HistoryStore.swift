@@ -627,6 +627,9 @@ public actor HistoryStore {
             recent.removeAll(); recentIntervals.removeAll(); promoted.removeAll(); previous = nil; observationInterrupted = true
             exclusionAddedAt = nil; projectExclusionAddedAt = nil; appExclusionAddedAt = nil; recordingSince = nil
         }
+        // Nothing began later than now; a time still to come is left from before the clock was set back.
+        func past(_ date: Date?) -> Date? { date.map { min($0, snapshot.timestamp) } }
+        recordingSince = past(recordingSince); exclusionAddedAt = past(exclusionAddedAt); projectExclusionAddedAt = past(projectExclusionAddedAt); appExclusionAddedAt = past(appExclusionAddedAt); lastAlertWrite = past(lastAlertWrite)
         excludedAlertIDs = excludedProcesses(in:snapshot)
         var interval = previous.map { snapshot.timestamp.timeIntervalSince($0) } ?? (snapshot.expectedCadence ?? snapshot.cadence)
         var continuous = !observationInterrupted && !settings.paused && interval <= max(30,(snapshot.expectedCadence ?? snapshot.cadence) * 2.5) && snapshot.availability == .available
@@ -804,13 +807,19 @@ public actor HistoryStore {
         if [.appCPU,.appMemoryGrowth].contains(value.category), precedes(projectExclusionAddedAt) { return false }
         return !excludedAlertIDs.contains(value.entityID) && !excludedAlertIDs.contains { value.entityID.hasPrefix($0 + ":") }
     }
+    /// A reading that was already under way when an alert was dismissed doesn't bring it back.
+    private func keepingDismissal(_ value: AlertEvent, at index: Int) -> AlertEvent {
+        guard value.dismissedAt == nil, let dismissed = alerts[index].dismissedAt else { return value }
+        var value = value; value.dismissedAt = dismissed; value.notificationEligible = false
+        return value
+    }
     /// Returns the alerts it kept. The others must not be sent as notifications either.
     @discardableResult public func recordAlerts(_ values: [AlertEvent]) -> [AlertEvent] {
         guard !settings.paused, !values.isEmpty else { return [] }
         let isImportant = values.contains { $0.notificationEligible || $0.recoveredAt != nil }
         var kept: [AlertEvent] = []
-        for value in values where accepts(value) {
-            if let i = alerts.firstIndex(where: { $0.id == value.id }) { alerts[i] = value }
+        for var value in values where accepts(value) {
+            if let i = alerts.firstIndex(where: { $0.id == value.id }) { value = keepingDismissal(value, at: i); alerts[i] = value }
             else if value.observationSuspended { continue }
             else if value.category != .lowActivityServer || appExclusionAddedAt.map({ value.startedAt > $0 }) ?? true || provablyPermitted(value.entityID, since:value.startedAt, exclusions) { alerts.append(value) }
             else { continue }
@@ -831,7 +840,11 @@ public actor HistoryStore {
     /// Changes alerts already recorded: dismissed, or no longer observed. Monitoring may be paused or the screen locked.
     public func amendAlerts(_ values: [AlertEvent]) {
         var changed = false
-        for value in values { if let i = alerts.firstIndex(where: { $0.id == value.id }), alerts[i] != value { alerts[i] = value; changed = true } }
+        for value in values {
+            guard let i = alerts.firstIndex(where: { $0.id == value.id }) else { continue }
+            let value = keepingDismissal(value, at: i)
+            if alerts[i] != value { alerts[i] = value; changed = true }
+        }
         if changed, settings.retention != .off, settings.retention != nil { save() }
     }
     /// The record-expiry part of enforce for retained modes.

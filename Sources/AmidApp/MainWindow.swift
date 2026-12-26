@@ -112,6 +112,8 @@ struct OverviewScreen: View {
             VStack(alignment: .leading, spacing: 24) {
                 if presentation.availability != .available {
                     Notice(title: model.overviewStatusTitle, detail: localized("Measurements resume when monitoring is available. Missing readings are never shown as zero."))
+                } else if !presentation.live {
+                    Notice(title: model.overviewStatusTitle, detail: localized("These are the last readings, not what is happening now."))
                 }
                 KeepAwakeNote(keepAwake: model.keepAwake)
                 if presentation.availability == .available { agents(presentation, cores: cores) }
@@ -236,7 +238,7 @@ struct OverviewScreen: View {
     private func agents(_ presentation: OverviewPresentation, cores: Int) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
-                SectionHeading(title: presentation.agentCount == 0 ? localized("No agents running") : agentsCount(presentation.agentCount, live: presentation.live), subtitle: presentation.agentUsage)
+                SectionHeading(title: agentsCount(presentation.agentCount, live: presentation.live), subtitle: presentation.agentUsage)
                 Spacer()
                 Button(presentation.agentCount > presentation.agents.count ? localizedFormat("All %ld agents", presentation.agentCount) : localized("All agents")) { model.destination = .agents }.buttonStyle(.link)
             }

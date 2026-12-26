@@ -204,6 +204,34 @@ final class BoundaryTests: XCTestCase, @unchecked Sendable {
         event.dismissedAt = Date(); await store.amendAlerts([event, alert("Unknown")])
         let saved = await reload(); XCTAssertEqual(saved.alerts.count, 1, "Changing never adds"); XCTAssertNotNil(saved.alerts.first?.dismissedAt)
     }
+    func testAReadingAlreadyUnderWayDoesNotUndoADismissal() async {
+        let store = HistoryStore(directory: directory, keyProvider: keys); await store.updateSettings(.init(retention: .week))
+        var event = alert(); await store.recordAlerts([event])
+        var dismissed = event; dismissed.dismissedAt = Date(); dismissed.notificationEligible = false; await store.amendAlerts([dismissed])
+        event.updatedAt += 5
+        let kept = await store.recordAlerts([event]); XCTAssertEqual(kept.map(\.notificationEligible), [false], "Nor is it sent")
+        await store.amendAlerts([event]); await store.flush()
+        let saved = await reload(); XCTAssertNotNil(saved.alerts.first?.dismissedAt)
+    }
+    func testAnInterruptedMemoryAlertThatRecoversIsObservedAgain() async {
+        let engine = AlertEngine(settings: .init(enabledRules: [.memoryPressure])), start = Date(); var last: AlertEvent?
+        func evaluate(_ seconds: Double, _ pressure: Pressure) async {
+            var value = snapshot(start.addingTimeInterval(seconds), []); value.system.memory.pressure = pressure
+            if let event = await engine.evaluate(value).last { last = event }
+        }
+        for step in 0...13 { await evaluate(Double(step) * 5, .warning) }
+        XCTAssertNotNil(last); XCTAssertNil(last?.recoveredAt); await engine.suspendObservation()
+        for step in 14...80 { await evaluate(Double(step) * 5, .normal) }
+        XCTAssertNotNil(last?.recoveredAt); XCTAssertEqual(last?.observationSuspended, false)
+    }
+    func testAClockSetBackWhileNothingIsInMemoryDoesNotHoldAlertsBack() async {
+        let store = HistoryStore(directory: directory, keyProvider: keys), start = minute(0), back = start.addingTimeInterval(-3600)
+        await store.updateSettings(.init(retention: .off), now: start.addingTimeInterval(-60)); await store.updateSettings(.init(retention: .week), now: start)
+        await store.ingest(snapshot(back, [process(1)]))
+        let early = await store.recordAlerts([alert(startedAt: back.addingTimeInterval(-300), updatedAt: back)]); XCTAssertTrue(early.isEmpty, "Still from before saving was on")
+        await store.ingest(snapshot(back.addingTimeInterval(5), [process(1)]))
+        let kept = await store.recordAlerts([alert(startedAt: back.addingTimeInterval(5))]); XCTAssertEqual(kept.count, 1)
+    }
     func testAnInterruptedAlertThatWasNeverRecordedStaysOut() async {
         let store = HistoryStore(directory: directory, keyProvider: keys); await store.updateSettings(.init(retention: .week))
         var event = alert(); event.observationSuspended = true

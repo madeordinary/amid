@@ -26,8 +26,8 @@ final class AppModel {
     var leftovers: [AgentLeftover] { agents.leftovers.filter { !dismissedLeftovers.contains($0.id) } }
     private func forgetAgents() { agentTracker.reset(); dismissedLeftovers = []; selectedAgentID = nil }
     /// With history Off nothing may outlive a lock. Notifications name apps, so they go too; one still on its way is dropped when it arrives.
-    private func forgetWithoutHistory() {
-        forgetAgents(); selectedProcess = nil; selectedGroupID = nil; historyEntity = "system"
+    func forgetWithoutHistory() {
+        forgetAgents(); AppIcons.shared.forget(); selectedProcess = nil; selectedGroupID = nil; historyEntity = "system"
         notificationEpoch += 1; notifier?.withdrawAll(); dismissedAlertIDs.removeAll(); alertEvents = []
     }
     @ObservationIgnored private var suspensionWork: Task<Void, Never>?
@@ -56,7 +56,7 @@ final class AppModel {
         return holder.title
     }
     func startKeepAwake(_ choice: KeepAwakeChoice) {
-        guard !settingsLoading, !quitting else { return }
+        guard !settingsLocked, !quitting else { return }
         keepAwake.start(choice, batteryFloor: settings.keepAwakeBatteryFloor)
     }
     func setKeepAwakeBatteryFloor(_ floor: Int) {
@@ -71,7 +71,8 @@ final class AppModel {
             if settings.excludedApplications != oldValue.excludedApplications || settings.excludedProjects != oldValue.excludedProjects { notificationEpoch += 1 }
             if settings.retention != oldValue.retention || settings.excludedApplications != oldValue.excludedApplications || settings.excludedProjects != oldValue.excludedProjects { invalidateHistoryPresentation(); markHistoryPresentationPending() }
             // A Stop preview names its project from the roots it was made with; new roots need a new preview, saved or not.
-            if settings.projectBoundaries != oldValue.projectBoundaries { Task { await actions.resetObservation(); await refreshNow() } }
+            // While saved settings load, measuring waits for the alert rules and exclusions that come with them.
+            if settings.projectBoundaries != oldValue.projectBoundaries { let loading = settingsLoading; Task { await actions.resetObservation(); if !loading { await refreshNow() } } }
         }
     }
     // Only the selected retained entity/range; never a full archive copy.
@@ -569,7 +570,8 @@ final class AppModel {
     /// Nothing is watching the open alerts until sampling goes on, and the Alerts screen says so.
     private func stopWatchingAlerts() async { await store?.amendAlerts(await alerts.suspendObservation()) }
     private func configureAlerts() async {
-        await alerts.updateSettings(AlertSettings(enabledRules: Set(settings.alertEnabledRules.compactMap(AlertCategory.init(rawValue:))), excludedApplications: settings.excludedApplications, excludedProjects: settings.excludedProjects, diskThresholdBytes: settings.diskThresholdBytes))
+        let interrupted = await alerts.updateSettings(AlertSettings(enabledRules: Set(settings.alertEnabledRules.compactMap(AlertCategory.init(rawValue:))), excludedApplications: settings.excludedApplications, excludedProjects: settings.excludedProjects, diskThresholdBytes: settings.diskThresholdBytes))
+        await store?.amendAlerts(interrupted)
     }
     /// `selectionOnly` keeps the store's decoded rows, which stay valid for a new screen, group or range while the window shows
     /// history. Hiding, locking, sleeping, exclusions, retention and Clear drop them.
@@ -742,6 +744,7 @@ final class AppModel {
         benchmarkSession?.invalidate("Monitoring pause changed during the run.")
         generation += 1
         settings.paused.toggle()
+        if paused { updateOverviewPresentation() }
         Task {
             await sampler.resetBaselines(); lastRefresh = nil
             await actions.resetObservation()
@@ -794,7 +797,7 @@ final class AppModel {
         overviewSourceCleared = true
         overviewPresentation = OverviewPresentation()
         snapshot = .empty
-        applications = []; projects = []; agents = AgentActivity(); forgetAgents()
+        applications = []; projects = []; agents = AgentActivity(); forgetAgents(); AppIcons.shared.forget()
         recentHistoryPoints = []; recentHistoryNames = ["system": "System"]
         selectedProcess = nil; selectedGroupID = nil
         historyEntity = "system"
@@ -805,7 +808,7 @@ final class AppModel {
         // Clear restored saved preferences it could not read before (Keychain locked at launch); the window adopts them.
         let adopted = resettingPreferences ? HistorySettings() : result?.recovered
         if let adopted, adopted != settings { settings = adopted }
-        await alerts.reset(); dismissedAlertIDs.removeAll()
+        if result?.refused != true { await alerts.reset(); dismissedAlertIDs.removeAll() }
         if adopted != nil { await configureAlerts() }
         clearingHistory = false
         resumeHeldRelaunch()
@@ -1038,7 +1041,8 @@ final class AppModel {
             if await store.metadata().settings == settings, !savingSettings { break }
             await saveSettings()
         }
-        guard storeError != nil else { return false }
+        // Asked of the store itself: a save may still be running, or have failed a moment ago.
+        guard await store.metadata().error != nil || savingSettings else { return false }
         let saved = await store.flush()
         await syncStore()
         return !saved

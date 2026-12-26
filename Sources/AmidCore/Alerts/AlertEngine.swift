@@ -75,7 +75,8 @@ public actor AlertEngine {
     }
     private var listenerSince: [String:Date] = [:]
     public init(settings: AlertSettings = .init()) { self.settings = settings }
-    public func updateSettings(_ value: AlertSettings) { guard settings != value else { return }; settings = value; suspendObservation() }
+    /// Returns the open alerts nobody watches until the next sample, or ever if their rule is now off.
+    @discardableResult public func updateSettings(_ value: AlertSettings) -> [AlertEvent] { guard settings != value else { return [] }; settings = value; return suspendObservation() }
     public func events() -> [AlertEvent] { retained }
     public func dismiss(_ id: UUID, at date: Date = Date()) -> AlertEvent? {
         guard let i = retained.firstIndex(where: { $0.id == id }) else { return nil }
@@ -157,7 +158,7 @@ public actor AlertEngine {
         }
         let pressure = snapshot.system.memory.pressure
         observe(.memoryPressure,"system", pressure == .unknown ? nil : (pressure == .normal ? 0 : 1),60,condition: { $0.allSatisfy { $0.value == 1 } },detail:localized("Warning or critical memory pressure sustained for 60 seconds.") + holders())
-        if pressure == .normal { if normalSince == nil { normalSince = now }; if now.timeIntervalSince(normalSince!) >= 300, let i = retained.lastIndex(where: { $0.category == .memoryPressure && $0.recoveredAt == nil }) { retained[i].recoveredAt = now; retained[i].updatedAt = now; retained[i].notificationEligible = false; updates.append(retained[i]) } } else { normalSince = nil }
+        if pressure == .normal { if normalSince == nil { normalSince = now }; if now.timeIntervalSince(normalSince!) >= 300, let i = retained.lastIndex(where: { $0.category == .memoryPressure && $0.recoveredAt == nil }) { retained[i].observationSuspended = false; retained[i].recoveredAt = now; retained[i].updatedAt = now; retained[i].notificationEligible = false; updates.append(retained[i]) } } else { normalSince = nil }
         observe(.swapGrowth,"system", pressure == .warning || pressure == .critical ? snapshot.system.memory.swapUsed.map { Double($0) } : nil,900,condition: { ($0.last!.value - $0.first!.value) >= 1073741824 },detail:localized("Swap increased at least 1 GiB over 15 minutes with warning or critical pressure.") + holders())
         if pressure == .normal, snapshot.system.memory.swapUsed != nil, let i = retained.lastIndex(where: { $0.category == .swapGrowth && $0.recoveredAt == nil }) {
             retained[i].observationSuspended = false; retained[i].recoveredAt = now; retained[i].updatedAt = now; retained[i].notificationEligible = false; updates.append(retained[i])

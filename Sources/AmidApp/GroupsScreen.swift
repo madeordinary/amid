@@ -39,7 +39,7 @@ struct GroupsScreen: View {
                 if !matches { continue }
             }
             result.append(GroupRow(group: group, name: name, kind: kind, cpu: group.cpuPercent, memory: group.memoryBytes,
-                                   memoryMethod: group.memoryMethod, partial: group.partial, processCount: group.processes.count))
+                                   memoryMethod: group.memoryMethod, partial: group.unread, processCount: group.processes.count))
         }
         // Ties break on the stable ID, so equal rows don't swap places every sample.
         return result.sorted { lhs, rhs in
@@ -396,11 +396,13 @@ struct ProcessDetail: View {
                         }
                         if !stopPreview.canStop { Notice(title: localized("Stop unavailable"), detail: stopPreview.disabledReason) }
                         HStack {
-                            Button("Cancel") { Task { _ = await model.confirmStop(stopPreview, confirmed: false); showStopConfirmation = false } }.keyboardShortcut(.cancelAction).disabled(actionBusy)
+                            // Closed at once: Confirm must not work any more while the cancellation waits its turn.
+                            Button("Cancel") { showStopConfirmation = false; Task { _ = await model.confirmStop(stopPreview, confirmed: false) } }.keyboardShortcut(.cancelAction).disabled(actionBusy)
                             Spacer()
                             // Once confirmed it can't be taken back, so nothing here may look as if it could.
                             if actionBusy { ProgressView().controlSize(.small); Text("Stopping…").foregroundStyle(.secondary) }
                             Button("Confirm graceful stop", role: .destructive) {
+                                guard showStopConfirmation else { return }
                                 actionBusy = true
                                 let declaration = developmentConfirmed
                                 Task {

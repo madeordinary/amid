@@ -242,6 +242,8 @@ public struct ResourceGroup: Identifiable, Sendable {
         }
         return first ?? .unavailable
     }
+    /// Read without memory: macOS refused, unlike a CPU reading, which every new process lacks once.
+    public var unread: Bool { processes.contains { $0.memoryBytes == nil } }
     public var partial: Bool { processes.contains { $0.cpuPercent == nil || $0.memoryBytes == nil } }
     public static func applications(_ snapshot: Snapshot, sortedByMemory: Bool = true) -> [ResourceGroup] {
         let groups = Dictionary(grouping: unique(snapshot.processes), by: \.applicationID).map {

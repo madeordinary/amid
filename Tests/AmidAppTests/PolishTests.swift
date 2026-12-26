@@ -18,6 +18,16 @@ final class PolishTests: XCTestCase {
         XCTAssertEqual(HistoryRun.points([point(0, resolution: 3600), point(180, resolution: 3600)], metric: \.cpu).map(\.run), [0, 1])
         XCTAssertTrue(HistoryRun.points([], metric: \.cpu).isEmpty)
     }
+    func testALineBreaksWhereMostOfARowWasNotMeasured() {
+        func gap(_ minute: Double, _ seconds: Double, resolution: Double) -> HistoryAggregate { var value = point(minute, resolution: resolution); value.gapSeconds = seconds; return value }
+        func runs(_ points: [HistoryAggregate]) -> [Int] { HistoryRun.points(points, metric: \.cpu).map(\.run) }
+        XCTAssertEqual(runs([point(0), gap(1, 80, resolution: 60), point(2)]), [0, 1, 1], "Asleep from 0:05 to 1:25")
+        XCTAssertEqual(runs([point(0, resolution: 3600), gap(60, 6600, resolution: 3600)]), [0, 1])
+        XCTAssertEqual(runs([point(0, resolution: 3600), gap(60, 40, resolution: 3600)]), [0, 0], "One late sample in an hour is no break")
+        XCTAssertEqual(runs([point(0, resolution: 3600), point(89)]), [0, 1], "29 minutes nobody measured")
+        XCTAssertEqual(runs([point(0, resolution: 5), point(20.0 / 60, resolution: 5, cpu: nil), point(40.0 / 60, resolution: 5)]), [0, 1], "Too short a time to count as a gap, but nothing was read")
+        XCTAssertEqual(runs([point(0, resolution: 2), point(0.5, resolution: 10)]), [0, 0], "Measured less often is still measured")
+    }
     func testOnlyRunningAppsHaveTheirOwnIcon() throws {
         let icons = AppIcons()
         XCTAssertNil(icons.image(for: "executable:/opt/homebrew/bin/node")); XCTAssertNil(icons.image(for: "bundle:/Applications/Not Running.app"))
