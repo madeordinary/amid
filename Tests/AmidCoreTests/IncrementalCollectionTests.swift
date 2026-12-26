@@ -4,9 +4,10 @@ import Foundation
 
 /// Owned short-lived Python children only; no signals are sent and each child exits on its own.
 final class IncrementalCollectionTests: XCTestCase {
+    /// `launch` ends each helper with its test. The limits only matter when a test run is killed, and leave room for a very busy Mac.
     private static let child = """
     import json, os, socket, sys, threading, time
-    threading.Timer(30, lambda: os._exit(0)).start()
+    threading.Timer(600, lambda: os._exit(0)).start()
     server = None
     def report(**values):
         values["port"] = server.getsockname()[1] if server else 0
@@ -25,7 +26,7 @@ final class IncrementalCollectionTests: XCTestCase {
         elif command[0] == "listen":
             server = socket.socket(); server.bind(("127.0.0.1", 0)); server.listen()
         elif command[0] == "exec":
-            os.execv("/bin/sleep", ["sleep", "3"])
+            os.execv("/bin/sleep", ["sleep", "600"])
         report(done=command[0])
     os._exit(0)
     """
@@ -61,6 +62,7 @@ final class IncrementalCollectionTests: XCTestCase {
         child.process.currentDirectoryURL = directory
         child.process.standardInput = child.input; child.process.standardOutput = child.output
         try child.process.run()
+        let process = child.process; addTeardownBlock { process.terminate(); process.waitUntilExit() }
         XCTAssertEqual(try child.line()["ready"] as? Int, 1)
         return child
     }

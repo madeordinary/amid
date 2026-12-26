@@ -105,6 +105,16 @@ func batteryPowerDescription(_ battery: BatterySnapshot) -> String {
     guard let onBattery = battery.onBattery else { return localized("Power source unavailable") }
     return localized(onBattery ? "On battery" : "External power")
 }
+/// macOS gives a level, not degrees.
+func heatText(_ state: String) -> String {
+    switch state {
+    case "Nominal": localized("Temperature is normal")
+    case "Fair": localized("Slightly warm")
+    case "Serious": localized("Hot, so macOS may slow it down")
+    case "Critical": localized("Too hot, and macOS is slowing it down")
+    default: localized("Temperature not reported")
+    }
+}
 func historyCadence(_ values: Set<Double>) -> String {
     let measured = values.filter { $0.isFinite && $0 > 0 }
     guard let minimum = measured.min(), let maximum = measured.max() else { return localized("Unavailable") }

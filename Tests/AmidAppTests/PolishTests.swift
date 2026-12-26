@@ -34,6 +34,9 @@ final class PolishTests: XCTestCase {
         let model = AppModel(store: nil, arguments: ["Amid"]); let before = model.searchRequest
         model.requestSearch(); model.requestSearch(); XCTAssertEqual(model.searchRequest, before + 2)
     }
+    func testHeatIsSaidInWords() {
+        XCTAssertEqual(["Nominal", "Critical", "Unknown"].map(heatText), ["Temperature is normal", "Too hot, and macOS is slowing it down", "Temperature not reported"])
+    }
     func testAPortSaysWhoCanReachIt() {
         XCTAssertEqual(["Loopback", "All interfaces", "Interface"].map(portReach), ["this Mac only", "your network too", "one network address"])
     }

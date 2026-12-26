@@ -24,7 +24,7 @@ public struct AgentSession: Identifiable, Sendable {
     public let root: ProcessSample
     /// The agent first, then the rest in snapshot order.
     public let processes: [ProcessSample]
-    /// Since when all of it together has used less than 1% of one core. It says nothing about why: an agent that waits for its
+    /// Since when all of it together has averaged less than 1% of one core in every minute. It says nothing about why: an agent that waits for its
     /// user, has finished or waits for an answer looks the same from outside.
     public var quietSince: Date? = nil
     /// Processes it started that macOS didn't let Amid read, so its totals are at least what is shown.
@@ -85,13 +85,16 @@ public struct AgentActivity: Sendable {
 /// Follows which agent started which process, from the parent recorded in each sample. Kept in memory only. It cannot see a
 /// process that started and lost its parent between two samples, or before Amid launched; those are never guessed.
 public struct AgentTracker: Sendable {
-    private struct Origin: Sendable { let tool: AgentTool; let projectPath: String?; var lastSeen: Date; var endedBy: Date?; var quietSince: Date? = nil }
+    private struct Origin: Sendable { let tool: AgentTool; let projectPath: String?; var lastSeen: Date; var endedBy: Date?; var quiet = Quiet() }
+    /// A stretch of little CPU use, with the CPU seconds used in its last minute.
+    private struct Quiet: Sendable { var since: Date?; var used: [(at: Date, seconds: Double)] = [] }
     private var origins: [ProcessIdentity: Origin] = [:]
     private var owners: [ProcessIdentity: ProcessIdentity] = [:]
     /// Agents hand work to a successor, and helpers take a moment to exit; neither is left over.
     public static let grace: TimeInterval = 600
-    /// Idle agents measured 0 to 0.4% of one core, and agents waiting for their model 1.2% and more (2026-12-25).
-    static let quietCPU = 1.0
+    /// Share of one core, over a minute. Idle agents measured 0 to 0.4% with a blip of 1 to 6% every few minutes, and agents
+    /// waiting for their model a steady 1.2% and more (nine agents for 12 minutes, 2026-12-25).
+    static let quietShare = 0.01, quietWindow: TimeInterval = 60
     /// Longer than this between two samples, and nobody knows what happened in between.
     static let quietGap: TimeInterval = 45
     public init() {}
@@ -180,8 +183,8 @@ public struct AgentTracker: Sendable {
             if let root = roots[owner] {
                 var session = AgentSession(tool: origin.tool, root: root, processes: [root] + (members[owner] ?? []))
                 session.unreadCount = unread[owner] ?? 0
-                session.quietSince = quietSince(session, before: previous[owner], now: now)
-                origins[owner]?.quietSince = session.quietSince
+                let quiet = quiet(session, before: previous[owner], now: now)
+                session.quietSince = quiet.since; origins[owner]?.quiet = quiet
                 activity.sessions.append(session)
             } else if let endedBy = origin.endedBy, now.timeIntervalSince(endedBy) >= Self.grace, let left = members[owner] {
                 activity.leftovers.append(AgentLeftover(sessionID: owner.id, tool: origin.tool, projectPath: origin.projectPath,
@@ -193,10 +196,16 @@ public struct AgentTracker: Sendable {
         activity.leftovers.sort { ($0.endedBy, $0.id) < ($1.endedBy, $1.id) }
         return activity
     }
-    /// One reading at or above the limit ends a quiet stretch, and so does anything that could not be measured.
-    private func quietSince(_ session: AgentSession, before: Origin?, now: Date) -> Date? {
-        guard session.unreadCount == 0, session.processes.allSatisfy({ $0.cpuPercent != nil }), session.usage.cpuPercent ?? 100 < Self.quietCPU else { return nil }
-        guard let before, let since = before.quietSince, (0...Self.quietGap).contains(now.timeIntervalSince(before.lastSeen)) else { return now }
-        return min(since, now)
+    /// Work ends a quiet stretch, and so does anything that could not be measured.
+    private func quiet(_ session: AgentSession, before: Origin?, now: Date) -> Quiet {
+        guard session.unreadCount == 0, session.processes.allSatisfy({ $0.cpuPercent != nil }), let cpu = session.usage.cpuPercent else { return Quiet() }
+        let low = Quiet(since: cpu / 100 < Self.quietShare ? now : nil)
+        guard let before, before.quiet.since != nil else { return low }
+        let interval = now.timeIntervalSince(before.lastSeen)
+        guard (0...Self.quietGap).contains(interval) else { return low }
+        var quiet = before.quiet
+        quiet.used.removeAll { now.timeIntervalSince($0.at) >= Self.quietWindow }
+        quiet.used.append((now, cpu / 100 * interval))
+        return quiet.used.reduce(0) { $0 + $1.seconds } < Self.quietShare * Self.quietWindow ? quiet : low
     }
 }

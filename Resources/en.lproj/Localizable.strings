@@ -854,7 +854,6 @@
 "of %@" = "of %@";
 "Power & heat" = "Power & heat";
 "Power adapter" = "Power adapter";
-"Thermal state: %@" = "Thermal state: %@";
 "About %@ of CPU isn't attributed to a process Amid can read: the kernel, %ld processes macOS keeps private, and processes that started and ended between samples (such as build steps)." = "About %@ of CPU isn't attributed to a process Amid can read: the kernel, %ld processes macOS keeps private, and processes that started and ended between samples (such as build steps).";
 "All %ld projects" = "All %ld projects";
 "Open project details" = "Open project details";
@@ -1122,3 +1121,8 @@
 "Largest in memory" = "Largest in memory";
 "%@ of this Mac's CPU and %@ of memory" = "%@ of this Mac's CPU and %@ of memory";
 "%@, using %@" = "%@, using %@";
+"Temperature is normal" = "Temperature is normal";
+"Slightly warm" = "Slightly warm";
+"Hot, so macOS may slow it down" = "Hot, so macOS may slow it down";
+"Too hot, and macOS is slowing it down" = "Too hot, and macOS is slowing it down";
+"Temperature not reported" = "Temperature not reported";

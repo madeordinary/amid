@@ -129,7 +129,7 @@ struct OverviewScreen: View {
                         MetricCard(title: localized("Startup disk"), value: localizedFormat("%@ free", bytes(startup?.available)),
                                    detail: localizedFormat("of %@", bytes(startup?.capacity)), symbol: "internaldrive")
                         MetricCard(title: localized("Power & heat"), value: system.battery.map { percent($0.percent) } ?? localized("Power adapter"),
-                                   detail: localizedFormat("Thermal state: %@", localized(system.thermalState)),
+                                   detail: heatText(system.thermalState),
                                    symbol: system.battery == nil ? "powerplug" : "battery.75percent",
                                    footnote: system.battery.map(batteryPowerDescription))
                     }.fixedSize(horizontal: false, vertical: true)

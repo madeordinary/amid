@@ -15,7 +15,7 @@
 ## What it does
 
 - **Menu bar panel.** CPU, memory used, swap, free space on the startup disk and the memory pressure macOS reports, with your busiest coding agents (or apps, when no agent is running) and what holds the most memory. One click opens the full window.
-- **Coding agents.** One row for each running Claude Code, Codex, Antigravity, GitHub Copilot or opencode, with its project, running time, CPU, memory, ports and everything it started. **Left running** lists what is still there ten minutes after an agent ended, such as a server on port 3000. Amid recognizes an agent by its program file and never reads prompts or commands, so an agent that runs inside Node.js, such as Gemini CLI, shows as Node.js. It can't tell whether an agent is waiting for you.
+- **Coding agents.** One row for each running Claude Code, Codex, Antigravity, GitHub Copilot or opencode, with its project, running time, CPU, memory, ports and everything it started. An agent that has barely used the CPU for five minutes or more is marked **quiet**; Amid can't tell whether it is waiting for you, finished or thinking. **Left running** lists what is still there ten minutes after an agent ended, such as a server on port 3000. Amid recognizes an agent by its program file and never reads prompts or commands, so an agent that runs inside Node.js, such as Gemini CLI, shows as Node.js. It can't tell whether an agent is waiting for you.
 - **Keep awake.** Stops the Mac from sleeping while idle for 1, 4 or 8 hours, or until 7 AM. It always ends by itself, and stops early at a battery level you choose (20% to start) or if the Mac gets too hot. The display can still turn off. Choosing Sleep, or closing a MacBook's lid so that it sleeps, ends it.
 - **Applications.** Processes grouped into the apps they belong to, with CPU and memory. CPU is shown as a share of your whole Mac (all cores together are 100%) and as cores in use (one fully busy core is 1.00).
 - **Projects.** Node.js, Python and other development processes grouped by the project folder they run in, found from their working directory and project files such as `package.json`. Amid checks whether those files exist; it never opens them.
@@ -53,8 +53,9 @@ Preview builds receive preview releases.
 ## Using Amid
 
 - **Command-1** to **Command-8** switch between Overview, Agents, Applications, Projects, Ports, History, Alerts and Settings.
+- **Command-F** searches Agents, Applications, Projects and Ports.
 - **Command-R** refreshes now; **Command-Shift-P** pauses or resumes monitoring.
-- Rename or exclude an app or project from its inspector. Add a project root in Settings when Amid groups a nested workspace too broadly.
+- Rename or exclude an app or project from its inspector. Add a project folder in Settings when Amid groups a project inside another one too broadly.
 - Closing the window keeps Amid in the menu bar, and its Dock icon goes away until you open a window again. **Quit** in the menu panel exits.
 
 ## Build from source

@@ -230,7 +230,7 @@ final class BoundaryTests: XCTestCase, @unchecked Sendable {
     }
     func testANewProjectFolderCountsAtTheNextSampleAndKeepsCPU() async throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let child = Process(); child.executableURL = URL(fileURLWithPath: "/bin/sleep"); child.arguments = ["30"]; child.currentDirectoryURL = directory
+        let child = Process(); child.executableURL = URL(fileURLWithPath: "/bin/sleep"); child.arguments = ["600"]; child.currentDirectoryURL = directory
         try child.run(); defer { child.terminate(); child.waitUntilExit() }
         let sampler = Sampler(mode: .incremental()), pid = child.processIdentifier
         func own(_ roots: [String]) async throws -> ProcessSample { let sample = await sampler.sample(projectBoundaries: roots); return try XCTUnwrap(sample.processes.first { $0.identity.pid == pid }) }

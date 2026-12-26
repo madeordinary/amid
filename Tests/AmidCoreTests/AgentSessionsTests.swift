@@ -161,12 +161,28 @@ final class AgentQuietTests: XCTestCase, @unchecked Sendable {
         snapshot.unreadParents = unread
         return tracker.observe(snapshot).sessions.first
     }
-    func testQuietCountsFromTheFirstLowReadingAndAnyWorkEndsIt() {
+    func testQuietCountsFromTheFirstLowReadingAndWorkEndsIt() {
         var tracker = AgentTracker()
-        let idle = [process(100, agent: true), process(101, parent: 100, cpu: 0.3)], working = [process(100, agent: true), process(101, parent: 100, cpu: 0.9)]
-        XCTAssertNil(observe(&tracker, 0, working)?.quietSince, "1.1% together, though each is below 1%")
-        XCTAssertEqual(observe(&tracker, 5, idle)?.quietSince, base.addingTimeInterval(5)); XCTAssertEqual(observe(&tracker, 10, idle)?.quietSince, base.addingTimeInterval(5))
-        XCTAssertNil(observe(&tracker, 15, working)?.quietSince); XCTAssertEqual(observe(&tracker, 20, idle)?.quietSince, base.addingTimeInterval(20))
+        func agent(_ cpu: Double) -> [ProcessSample] { [process(100, agent: true, cpu: cpu / 2), process(101, parent: 100, cpu: cpu / 2)] }
+        XCTAssertNil(observe(&tracker, 0, agent(1.2))?.quietSince, "1.2% together, though each is below 1%")
+        XCTAssertEqual(observe(&tracker, 5, agent(0.4))?.quietSince, base.addingTimeInterval(5))
+        XCTAssertEqual(observe(&tracker, 10, agent(6))?.quietSince, base.addingTimeInterval(5), "An idle agent's own blip is not work")
+        XCTAssertNil(observe(&tracker, 15, agent(30))?.quietSince); XCTAssertEqual(observe(&tracker, 20, agent(0.4))?.quietSince, base.addingTimeInterval(20))
+    }
+    func testAnAgentWaitingForItsModelIsNeverQuietForLong() {
+        for (cpu, stays) in [(0.4, true), (0.95, true), (1.2, false), (2.0, false)] {
+            var tracker = AgentTracker(); _ = observe(&tracker, 0, [process(100, agent: true, cpu: 0)])
+            var longest = 0.0
+            for step in 1...120 {
+                let now = Double(step) * 5
+                if let since = observe(&tracker, now, [process(100, agent: true, cpu: cpu)])?.quietSince { longest = max(longest, base.addingTimeInterval(now).timeIntervalSince(since)) }
+            }
+            XCTAssertEqual(longest == 600, stays, "\(cpu)%: \(longest) s"); if !stays { XCTAssertLessThanOrEqual(longest, 60, "\(cpu)%") }
+        }
+    }
+    func testBlipsAMinuteApartDoNotAddUp() {
+        var tracker = AgentTracker(); _ = observe(&tracker, 0, [process(100, agent: true)])
+        for step in 1...240 { XCTAssertEqual(observe(&tracker, Double(step) * 5, [process(100, agent: true, cpu: step % 13 == 0 ? 8 : 0.2)])?.quietSince, base, "\(step)") }
     }
     func testQuietIsNeverClaimedForTimeNobodyMeasured() {
         let idle = [process(100, agent: true)]
