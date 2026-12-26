@@ -47,7 +47,7 @@ final class AppModel {
     var readingsAreLive: Bool { !paused && !resuming && snapshot.availability == .available }
     /// After a pause, until the first new reading: what is on screen is still from before.
     private var resuming = false
-    var awaitingFirstSample: Bool { !paused && !sleeping && !locked && lastRefresh == nil }
+    var awaitingFirstSample: Bool { !paused && !sleeping && !locked && !clearingHistory && lastRefresh == nil }
     /// Every running agent, the one that started first on top.
     var agentRows: [AgentRow] { agents.sessions.map { AgentRow($0, name: agentName($0.projectPath), now: snapshot.timestamp) } }
     func openAgent(_ id: String?) { if let id { selectedAgentID = id }; destination = .agents }
@@ -752,10 +752,10 @@ final class AppModel {
         benchmarkSession?.invalidate("Monitoring pause changed during the run.")
         generation += 1
         settings.paused.toggle()
-        resuming = !paused
+        resuming = !paused; lastRefresh = nil
         if paused { updateOverviewPresentation() }
         Task {
-            await sampler.resetBaselines(); lastRefresh = nil
+            await sampler.resetBaselines()
             await actions.resetObservation()
             await store?.suspendObservation()
             await stopWatchingAlerts()
@@ -799,7 +799,7 @@ final class AppModel {
         if !resettingPreferences, await store?.refusesClear() == true { clearRefused = true; return }
         benchmarkSession?.invalidate("History was cleared during the run.")
         generation += 1
-        clearingHistory = true
+        clearingHistory = true; resuming = false
         notificationEpoch += 1
         notifier?.withdrawAll()
         invalidateHistoryPresentation()
@@ -936,7 +936,7 @@ final class AppModel {
     func setSuspension(_ reason: String, enabled: Bool) async {
         if enabled { benchmarkSession?.invalidate("Monitoring suspended: " + reason) }
         if enabled, reason == "sleep" { keepAwake.macWillSleep() }
-        generation += 1
+        generation += 1; lastRefresh = nil
         switch reason {
         case "sleep": sleeping = enabled
         case "screen": screenLocked = enabled
@@ -945,7 +945,7 @@ final class AppModel {
         // At once: a quick unlock while the rest waits must not skip any of it.
         if enabled, settings.retention == .off { forgetWithoutHistory() }
         if sleeping || locked {
-            invalidateHistoryPresentation(); overviewSourceCleared = true; overviewPresentation = OverviewPresentation()
+            invalidateHistoryPresentation(); overviewSourceCleared = true; overviewPresentation = OverviewPresentation(); resuming = false
             snapshot = .empty; snapshot.availability = sleeping ? .sleeping : .unavailable
             applications = []; projects = []; agents = AgentActivity()
             recentHistoryPoints = []; recentHistoryNames = ["system": "System"]
@@ -959,7 +959,7 @@ final class AppModel {
         await work.value
     }
     private func finishSuspension(clears: Bool, generation current: Int) async {
-        await sampler.resetBaselines(); lastRefresh = nil
+        await sampler.resetBaselines()
         await actions.resetObservation()
         if clears {
             let off = settings.retention == .off
@@ -1047,15 +1047,15 @@ final class AppModel {
         // Another save may be under way, or start while this one looks; at most five seconds.
         for _ in 0..<attempts {
             if savingSettings { try? await Task.sleep(for: .milliseconds(100)); continue }
-            if await store.metadata().settings == settings, !savingSettings { break }
+            let state = await store.metadata()
+            if state.settings == settings, !savingSettings { if state.settingsSaved { return false }; break }
             await saveSettings()
         }
-        // Asked of the store itself: a save may still be running, or have failed a moment ago.
-        let state = await store.metadata()
-        guard state.error != nil || savingSettings || state.settings != settings else { return false }
-        let saved = await store.flush(), latest = await store.metadata().settings == settings
+        await store.flush()
+        // One answer for both: a save may still be running, or have failed since the line above.
+        let state = await store.metadata(), unsaved = !state.settingsSaved || state.settings != settings
         await syncStore()
-        return !saved || !latest
+        return unsaved
     }
     func prepareToQuit() async {
         quitting = true

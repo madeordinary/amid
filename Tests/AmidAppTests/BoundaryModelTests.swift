@@ -158,6 +158,29 @@ final class BoundaryModelTests: XCTestCase {
         keys.setLocked(false); unsaved = await model.settingsUnsaved(); XCTAssertFalse(unsaved)
         model.settings.excludedApplications = ["owned.z"]; unsaved = await model.settingsUnsaved(attempts: 0); XCTAssertTrue(unsaved)
     }
+    func testQuitDoesNotAskAboutAChangeMadeWhileItLooks() async {
+        await seed(.init(retention: .week)); let (model, _) = await open()
+        for n in 0..<60 {
+            let asks = Task { await model.settingsUnsaved() }
+            for _ in 0..<(n % 12) { await Task.yield() }
+            model.setAlias("a", value: "Name \(n)")
+            let unsaved = await asks.value; XCTAssertFalse(unsaved, "\(n)")
+        }
+    }
+    func testResumingForgetsWhenTheLastReadingWasAtOnce() async {
+        await seed(.init(retention: .week)); let (model, _) = await open()
+        await model.refresh(); XCTAssertFalse(model.awaitingFirstSample)
+        model.togglePause(); model.togglePause(); XCTAssertTrue(model.awaitingFirstSample, "Forgotten later, it could be the new reading's time")
+        model.togglePause()
+    }
+    func testClearDuringAResumeLeavesNothingResuming() async {
+        await seed(.init(retention: .week, paused: true)); let (model, _) = await open()
+        model.togglePause(); XCTAssertEqual(model.statusTitle, "Resuming")
+        let clear = Task { await model.clearHistory() }
+        while !model.clearingHistory { await Task.yield() }
+        XCTAssertNotEqual(model.statusTitle, "Resuming"); XCTAssertFalse(model.awaitingFirstSample, "Nothing is measured until the Clear is done")
+        await clear.value; model.togglePause()
+    }
     func testASecondCopyDoesNothingWithTheHistory() async {
         await seed(.init(retention: .week))
         let store = HistoryStore(directory: directory, keyProvider: keys), model = AppModel(store: store, arguments: ["Amid"])

@@ -213,6 +213,17 @@ final class BoundaryTests: XCTestCase, @unchecked Sendable {
         await store.amendAlerts([event]); await store.flush()
         let saved = await reload(); XCTAssertNotNil(saved.alerts.first?.dismissedAt)
     }
+    func testAnInterruptionThatArrivesLateDoesNotUndoARecovery() async {
+        let store = HistoryStore(directory: directory, keyProvider: keys); await store.updateSettings(.init(retention: .week))
+        let event = alert(), other = alert("Unwatched"); await store.recordAlerts([event, other])
+        var recovered = event, interrupted = [event, other]; recovered.updatedAt += 5; recovered.recoveredAt = recovered.updatedAt
+        for i in 0..<2 { interrupted[i].observationSuspended = true; interrupted[i].notificationEligible = false }
+        await store.recordAlerts([recovered]); await store.amendAlerts(interrupted); await store.flush()
+        let saved = await reload().alerts; XCTAssertEqual(saved.count, 2)
+        XCTAssertNotNil(saved.first { $0.id == event.id }?.recoveredAt); XCTAssertEqual(saved.first { $0.id == other.id }?.observationSuspended, true)
+        recovered.dismissedAt = Date(); await store.amendAlerts([recovered])
+        let dismissed = await reload().alerts.first { $0.id == event.id }; XCTAssertNotNil(dismissed?.dismissedAt)
+    }
     func testAnInterruptedMemoryAlertThatRecoversIsObservedAgain() async {
         let engine = AlertEngine(settings: .init(enabledRules: [.memoryPressure])), start = Date(); var last: AlertEvent?
         func evaluate(_ seconds: Double, _ pressure: Pressure) async {

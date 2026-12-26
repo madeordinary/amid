@@ -333,7 +333,7 @@ public actor HistoryStore {
         return loadKey
     }
     public func metadata() -> HistoryMetadata {
-        HistoryMetadata(settings:settings,alerts:alerts,actions:actions,aggregateCount:failure == nil ? aggregateCount : 0,storageBytes:bytes,shortenedByCap:shortened,error:failure ?? saveError,readable:failure == nil,revision:revision)
+        HistoryMetadata(settings:settings,alerts:alerts,actions:actions,aggregateCount:failure == nil ? aggregateCount : 0,storageBytes:bytes,shortenedByCap:shortened,error:failure ?? saveError,readable:failure == nil,settingsSaved:settingsSaved,revision:revision)
     }
     /// What saving `value` would delete from saved history, asked before a person confirms the change.
     public func deletionImpact(of value: HistorySettings, now: Date = Date()) -> HistoryDeletionImpact {
@@ -842,6 +842,8 @@ public actor HistoryStore {
         var changed = false
         for value in values {
             guard let i = alerts.firstIndex(where: { $0.id == value.id }) else { continue }
+            // A reading recorded meanwhile knows more than an alert that was only interrupted.
+            if value.dismissedAt == nil, alerts[i].recoveredAt != nil || alerts[i].updatedAt > value.updatedAt { continue }
             let value = keepingDismissal(value, at: i)
             if alerts[i] != value { alerts[i] = value; changed = true }
         }

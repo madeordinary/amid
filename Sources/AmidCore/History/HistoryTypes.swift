@@ -189,6 +189,8 @@ public struct HistoryMetadata: Sendable {
     public var error: String?
     /// False when saved history cannot be read or trusted; `error` alone may only mean that saving fails for now.
     public var readable: Bool
+    /// False while `settings`, or what they delete, are not on disk.
+    public var settingsSaved: Bool
     public var revision: UInt64
 }
 /// Saved history a settings change would delete. Exclusions also remove history of others, because saved totals cannot be

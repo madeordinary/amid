@@ -157,6 +157,16 @@ final class AgentsScreenTests: XCTestCase {
         let model = model(); model.settings.retention = .week; XCTAssertTrue(model.awaitingFirstSample)
         await model.setSuspension("sleep", enabled: true); XCTAssertFalse(model.awaitingFirstSample)
     }
+    func testSleepDuringAResumeLeavesNothingResuming() async {
+        let model = model(); model.settings.retention = .week; model.settings.paused = true
+        model.togglePause(); XCTAssertEqual(model.statusTitle, "Resuming")
+        await model.setSuspension("sleep", enabled: true); XCTAssertEqual(model.statusTitle, "Sleeping")
+        // Awake again, before the first new reading.
+        let wake = Task { await model.setSuspension("sleep", enabled: false) }
+        while model.statusTitle == "Sleeping" { await Task.yield() }
+        XCTAssertEqual(model.statusTitle, "Measurements unavailable"); XCTAssertEqual(model.overviewStatusTitle, "Measurements unavailable")
+        await wake.value; model.togglePause()
+    }
     func testAClosedMenuPanelDoesNotFollowSamples() {
         for visible in [true, false] {
             let model = model(); model.settings.retention = .week; model.menuPanelVisible = visible
