@@ -10,7 +10,8 @@ public actor HistoryStore {
     /// committed every minute and lists exactly the committed generations.
     private struct Archive: Codable { var version: Int = 4; var settings: HistorySettings; var aggregates: [HistoryAggregate]; var alerts: [AlertEvent]; var actions: [ActionRecord]; var shortenedByCap: Bool; var segmentFiles: [String]? = nil
         /// Time of the last sample in the committed generations, so the next launch can record how long nothing was observed.
-        var lastSample: Date? = nil }
+        var lastSample: Date? = nil
+        var clock: ClockWatch? = nil }
     /// Launch cache in `catalog.aesgcm` (same envelope), written at most hourly and on flush, clear, exclusion, retention
     /// and cap changes. Each summary is bound to its generation by size and ciphertext SHA-256, so a stale catalog only
     /// costs decoding: a listed generation without a matching summary is decoded and described.
@@ -25,6 +26,9 @@ public actor HistoryStore {
     private let commitObserver: @Sendable (HistoryCommitStage) throws -> Void
     private let memoryObserver: (@Sendable (HistoryMemoryStage, Int, Int) -> Void)?
     private let loadReferenceDate: Date?
+    private let clockReading: @Sendable () -> ClockWatch.Reading
+    /// Kept in the manifest too, so quitting while the date is wrong changes nothing.
+    private var clock: ClockWatch?
     private var settings = HistorySettings() {
         didSet { if settings.excludedApplications != oldValue.excludedApplications || settings.excludedProjects != oldValue.excludedProjects { exclusions = Exclusions(settings) } }
     }
@@ -153,8 +157,8 @@ public actor HistoryStore {
     private var directoryScanDue = true
     /// Rows of the hourly generation that rollup last wrote, so the next minute's rollup need not decode it again.
     private var rolledHour: (path: String, rows: [HistoryAggregate])?
-    public init(directory: URL, keyProvider: any HistoryKeyProvider = KeychainHistoryKeyProvider(), maxBytes: Int = 250 * 1024 * 1024) { self.directory = directory; self.keyProvider = keyProvider; self.maxBytes = max(1024,maxBytes); self.commitObserver = { _ in }; self.memoryObserver = nil; self.loadReferenceDate = nil }
-    init(directory: URL, keyProvider: any HistoryKeyProvider, maxBytes: Int = 250 * 1024 * 1024, commitObserver: @escaping @Sendable (HistoryCommitStage) throws -> Void, memoryObserver: (@Sendable (HistoryMemoryStage, Int, Int) -> Void)? = nil, loadReferenceDate: Date? = nil) { self.directory = directory; self.keyProvider = keyProvider; self.maxBytes = max(1024,maxBytes); self.commitObserver = commitObserver; self.memoryObserver = memoryObserver; self.loadReferenceDate = loadReferenceDate }
+    public init(directory: URL, keyProvider: any HistoryKeyProvider = KeychainHistoryKeyProvider(), maxBytes: Int = 250 * 1024 * 1024) { self.directory = directory; self.keyProvider = keyProvider; self.maxBytes = max(1024,maxBytes); self.commitObserver = { _ in }; self.memoryObserver = nil; self.loadReferenceDate = nil; self.clockReading = { .now() } }
+    init(directory: URL, keyProvider: any HistoryKeyProvider, maxBytes: Int = 250 * 1024 * 1024, commitObserver: @escaping @Sendable (HistoryCommitStage) throws -> Void, memoryObserver: (@Sendable (HistoryMemoryStage, Int, Int) -> Void)? = nil, loadReferenceDate: Date? = nil, clockReading: @escaping @Sendable () -> ClockWatch.Reading = { .now() }) { self.directory = directory; self.keyProvider = keyProvider; self.maxBytes = max(1024,maxBytes); self.commitObserver = commitObserver; self.memoryObserver = memoryObserver; self.loadReferenceDate = loadReferenceDate; self.clockReading = clockReading }
     private var file: URL { directory.appendingPathComponent("history.aesgcm") }
     private var catalogFile: URL { directory.appendingPathComponent("catalog.aesgcm") }
     public func load() {
@@ -172,7 +176,7 @@ public actor HistoryStore {
         let loadKey: SymmetricKey
         do { loadKey = try autoreleasepool { try decodeAndAssignArchive() } } catch { unavailable(); return }
         memoryObserver?(.decodeReturned, aggregateCount, 0)
-        autoreleasepool { enforce(now:loadReferenceDate ?? Date(), using:loadKey) }
+        autoreleasepool { enforce(now:loadReferenceDate ?? clockReading().wall, using:loadKey) }
         guard failure == nil else { return }
         memoryObserver?(.enforced, aggregateCount, 0)
         memoryObserver?(.enforceReturned, aggregateCount, 0)
@@ -242,7 +246,7 @@ public actor HistoryStore {
         guard (1...4).contains(archive.version) else { throw HistoryStorageError.unsupportedVersion(archive.version) }
         // Preferences come from the authenticated manifest even if a generation then fails to load, so the app shows them and
         // Clear (the recovery path) re-commits them instead of deleting aliases, exclusions and retention.
-        settings = archive.settings; settingsLoaded = true; settingsSaved = true
+        settings = archive.settings; settingsLoaded = true; settingsSaved = true; clock = archive.clock
         // No key or decoded row array is retained by the actor after this synchronous operation.
         resetDirectory(); nextToken = 0
         aggregates.removeAll(); aggregateIndex.removeAll(); workingName = nil; workingCommittedIDs.removeAll(); dirtySegments.removeAll(); stagedWrites = 0
@@ -343,7 +347,7 @@ public actor HistoryStore {
             impact.everything = !memberRefs.isEmpty || !alerts.isEmpty || !actions.isEmpty
             return impact
         }
-        let cutoff = now.addingTimeInterval(-retention.seconds)
+        let cutoff = trusted(now).addingTimeInterval(-retention.seconds)
         if retention.seconds < current.seconds, catalog.values.contains(where: { $0.first < cutoff }) || alerts.contains(where: { $0.updatedAt < cutoff }) || actions.contains(where: { $0.timestamp < cutoff }) { impact.olderThan = retention }
         let change = ExclusionChange(from:settings,to:value)
         guard change.adds else { return impact }
@@ -358,12 +362,14 @@ public actor HistoryStore {
     /// Rebuilt only after a membership or name change; it never decrypts a bucket.
     public func entities() -> [HistoryEntity] {
         guard failure == nil else { return [] }
-        if let entityListCache { return entityListCache }
+        if pendingPurges.isEmpty, let entityListCache { return entityListCache }
+        // Until a deletion is written, only what was recorded since the change counts.
+        func deleted(_ token: Int, _ id: String) -> Bool { !workingMembers.contains(token) && awaitingDeletion(id) }
         func rank(_ id: String) -> Int { id == HistoryEntityID.system ? 0 : id == HistoryEntityID.other ? 1 : 2 }
-        let result = memberRefs.keys.compactMap { entityRecords[$0] }.map { HistoryEntity(id:$0.id,name:$0.name) }
+        let result = memberRefs.keys.compactMap { token in entityRecords[token].flatMap { deleted(token,$0.id) ? nil : HistoryEntity(id:$0.id,name:$0.name) } }
             .sorted { rank($0.id) == rank($1.id) ? $0.id < $1.id : rank($0.id) < rank($1.id) }
         entityDirectoryBuilds += 1
-        entityListCache = result; return result
+        entityListCache = pendingPurges.isEmpty ? result : nil; return result
     }
     func entityDirectoryDiagnostics() -> (builds: Int, memberTokens: Int) { (entityDirectoryBuilds, memberRefs.count) }
     private func token(for entityID: String) -> Int {
@@ -446,7 +452,7 @@ public actor HistoryStore {
         guard since.timeIntervalSince1970.isFinite, until.timeIntervalSince1970.isFinite, since <= until, until.timeIntervalSince(since).isFinite, until.timeIntervalSince(since) <= 30 * 86400 else { return reply([],"Invalid history range.") }
         guard failure == nil else { return reply([],failure) }
         guard let token = tokens[entityID] else { return reply([],nil) }
-        let matching = catalog.filter { $0.value.last >= since && $0.value.first <= until && $0.key != workingName && isMember(token,of:$0.value) }
+        let matching = awaitingDeletion(entityID) ? [:] : catalog.filter { $0.value.last >= since && $0.value.first <= until && $0.key != workingName && isMember(token,of:$0.value) }
         var cache = queryCaches.first { $0.entity == entityID } ?? QueryCache(entity:entityID,buckets:[:])
         cache.buckets = cache.buckets.filter { matching[$0.key] != nil }
         var key: SymmetricKey?
@@ -475,7 +481,7 @@ public actor HistoryStore {
                 var key: SymmetricKey?
                 for (logical,entry) in catalog where logical != workingName {
                     if key == nil { key = try keyProvider.existingKey() }
-                    values += try autoreleasepool { try readBucket(entry,using:key!) }
+                    values += try autoreleasepool { try readBucket(entry,using:key!) }.filter { !awaitingDeletion($0.entityID) }
                 }
                 let pending = workingName.map { dirtySegments.contains($0) } ?? false
                 if pending {
@@ -515,6 +521,8 @@ public actor HistoryStore {
         // Nothing from while saving was off may be saved, and what turning it off deleted may not come back.
         if settings.retention == .off, value.retention != .off {
             purgedAlertIDs.formUnion(alerts.map(\.id)); alerts.removeAll(); actions.removeAll(); recordingSince = now
+            // Only the time since then counts, not the reading that was already under way.
+            if previous != nil { previous = now }
         }
         let removedAlerts = Set(alerts.filter { removes($0,change) }.map(\.id)), removedActions = Set(actions.filter { removes($0,change) }.map(\.id))
         settings = value; recentHistoryCache = nil; recentEntitiesCache = nil; clearQueryCache()
@@ -540,18 +548,18 @@ public actor HistoryStore {
     /// minute is written either, so what was recorded after the change is never mistaken for what it deletes.
     private func purge() throws {
         guard !pendingPurges.isEmpty else { return }
-        func purges(_ id: String) -> Bool { pendingPurges.contains { $0.purges(id) } }
-        let affected = Set(tokens.filter { purges($0.key) }.map(\.value))
+        let affected = Set(tokens.filter { awaitingDeletion($0.key) }.map(\.value))
         var key: SymmetricKey?
         // Only generations holding an affected entity change; each is read and rewritten inside its own pool. The working
         // minute is last: it also holds what was recorded after the changes, which a retry must not find written and delete.
         let affectedNames = catalog.keys.filter { catalog[$0]!.members.contains { affected.contains($0) } }.sorted()
         for logical in affectedNames.filter({ $0 != workingName }) + affectedNames.filter({ $0 == workingName }) {
             if key == nil { key = try currentKey() }
-            try autoreleasepool { _ = try stage(logical == workingName ? aggregates : readRows(logical,using:key!).filter { !purges($0.entityID) },logical:logical,using:key!) }
+            try autoreleasepool { _ = try stage(logical == workingName ? aggregates : readRows(logical,using:key!).filter { !awaitingDeletion($0.entityID) },logical:logical,using:key!) }
         }
-        pendingPurges.removeAll()
+        pendingPurges.removeAll(); entityListCache = nil
     }
+    private func awaitingDeletion(_ id: String) -> Bool { pendingPurges.contains { $0.purges(id) } }
     /// Whether the RAM ring covers `since` onward and shows process-keyed `id` in a permitted application and project only.
     private func provablyPermitted(_ id: String, since: Date, _ exclusions: Exclusions) -> Bool {
         guard let oldest = recent.first?.timestamp, oldest <= since else { return false }
@@ -654,7 +662,7 @@ public actor HistoryStore {
             workingName = nil; aggregates.removeAll(); workingCommittedIDs.removeAll(); rebuildAggregateIndex()
             do {
                 aggregates = try autoreleasepool { try catalog[logical].map { try readBucket($0,using:currentKey()) } ?? [] }
-                for change in pendingPurges { aggregates.removeAll { change.purges($0.entityID) } }
+                aggregates.removeAll { awaitingDeletion($0.entityID) }
                 workingName = logical; workingCommittedIDs = Set(aggregates.map(\.id)); rebuildAggregateIndex()
             } catch is Unsaved {
                 // This minute's saved rows can't be read right now, and recording over them would lose them.
@@ -849,10 +857,18 @@ public actor HistoryStore {
         }
         if changed, settings.retention != .off, settings.retention != nil { save() }
     }
+    /// `date` as it would be had the clock not been moved ahead.
+    private func trusted(_ date: Date) -> Date {
+        let reading = clockReading()
+        var watch = clock ?? ClockWatch(reading)
+        let lead = watch.lead(reading)
+        clock = watch
+        return date.addingTimeInterval(-lead)
+    }
     /// The record-expiry part of enforce for retained modes.
     private func expireRecords(now: Date) {
         guard failure == nil, let retention = settings.retention, retention != .off else { return }
-        let cutoff = now.addingTimeInterval(-retention.seconds)
+        let cutoff = trusted(now).addingTimeInterval(-retention.seconds)
         alerts.removeAll { $0.updatedAt < cutoff }; actions.removeAll { $0.timestamp < cutoff }
     }
     /// Expires the RAM window, and tries a failed save again, even while collection is paused.
@@ -875,7 +891,7 @@ public actor HistoryStore {
     }
     /// Recording applies retention every minute by itself. Paused or locked nothing else would, so this does it hourly.
     private func expireSaved(now: Date) -> Bool {
-        guard failure == nil, let retention = settings.retention, retention != .off, lastEnforced.map({ now.timeIntervalSince($0) >= 3600 }) ?? true else { return false }
+        guard failure == nil, let retention = settings.retention, retention != .off, lastEnforced.map({ abs(trusted(now).timeIntervalSince($0)) >= 3600 }) ?? true else { return false }
         let before = (revision,alerts.count,actions.count)
         enforce(now:now)
         guard before != (revision,alerts.count,actions.count) else { return false }
@@ -885,29 +901,33 @@ public actor HistoryStore {
     public func suspendObservation() { observationInterrupted = true; clearQueryCache() }
     /// `records` says history is Off even if that choice has not been saved here yet, so alerts and actions go too.
     public func clearMemory(records: Bool = false) { clearQueryCache(); rolledHour = nil; recent.removeAll(); recentIntervals.removeAll(); recentHistoryCache = nil; recentEntitiesCache = nil; excludedAlertIDs.removeAll(); actionOwners.removeAll(); promoted.removeAll(); observationInterrupted = true; if records || settings.retention == .off || settings.retention == nil { alerts.removeAll(); actions.removeAll() } }
-    /// The committed manifest's preferences when it authenticates with the current key, else nil. Such a store is re-committed
-    /// empty before anything is deleted, whatever an earlier failed save or interrupted Clear left in `failure`.
-    private func manifestSettings() -> HistorySettings? {
-        guard let data = try? Data(contentsOf:file), HistoryEnvelope.hasKnownMagic(data), let key = try? keyProvider.existingKey(),
-              let plain = try? decrypt(data,using:key) else { return nil }
-        struct Saved: Decodable { var settings: HistorySettings }
-        return (try? JSONDecoder().decode(Saved.self,from:plain))?.settings
-    }
-    /// Whether there is a store whose key macOS refuses for now, as with a locked Keychain. Without the key the preferences
-    /// could not be saved again. A key that no longer exists never comes back, so it does not count.
-    public func refusesClear() -> Bool {
+    private enum Saved { case settings(HistorySettings, SymmetricKey), nothing, refused }
+    /// The committed manifest's preferences and the key it opened with, whatever an earlier failed save or interrupted Clear
+    /// left in `failure`. `refused` means that macOS won't give the key or the file for now, as with a locked Keychain. A
+    /// manifest that doesn't authenticate, or whose key no longer exists, never comes back, so it counts as nothing.
+    private func savedPreferences() -> Saved {
         var info = stat()
-        guard lstat(file.path,&info) == 0 || errno != ENOENT else { return false }
-        do { _ = try keyProvider.existingKey(); return false }
-        catch HistoryStorageError.keychain(errSecItemNotFound), HistoryStorageError.invalidKey { return false }
-        catch { return true }
+        guard lstat(file.path,&info) == 0 else { return errno == ENOENT ? .nothing : .refused }
+        let key: SymmetricKey
+        do { key = try keyProvider.existingKey() }
+        catch HistoryStorageError.keychain(errSecItemNotFound), HistoryStorageError.invalidKey { return .nothing }
+        catch { return .refused }
+        guard info.st_mode & S_IFMT == S_IFREG else { return .nothing }
+        guard let data = try? Data(contentsOf:file) else { return .refused }
+        struct Manifest: Decodable { var settings: HistorySettings }
+        guard HistoryEnvelope.hasKnownMagic(data), let plain = try? decrypt(data,using:key), let saved = try? JSONDecoder().decode(Manifest.self,from:plain) else { return .nothing }
+        return .settings(saved.settings,key)
     }
+    public func refusesClear() -> Bool { if case .refused = savedPreferences() { true } else { false } }
     /// Deletes saved history and keeps the preferences, or refuses. `resettingPreferences` deletes them too, for a person whose
     /// Keychain never opens again.
     @discardableResult
     public func clear(resettingPreferences: Bool = false) -> HistoryClearResult {
-        if !resettingPreferences, refusesClear() { return HistoryClearResult(refused:true) }
-        let saved = (try? validateDirectory()) != nil ? manifestSettings() : nil
+        // Read once: a second look could fail after the first said yes, and then the files would go before the preferences are safe.
+        let preferences = savedPreferences()
+        if !resettingPreferences, case .refused = preferences { return HistoryClearResult(refused:true) }
+        var saved: HistorySettings?, key: SymmetricKey?
+        if case .settings(let settings, let opened) = preferences, (try? validateDirectory()) != nil { saved = settings; key = opened }
         // Preferences never loaded (the key was unavailable at launch) come from the manifest, migrated as an import would,
         // instead of committing defaults chosen meanwhile or deleting them. Loaded or since-committed ones stay as they are.
         var recovered: HistorySettings?
@@ -923,7 +943,7 @@ public actor HistoryStore {
             if readable && settings.retention != nil {
                 // Commit the empty manifest (settings kept) first; its full directory scan then deletes the old generations and
                 // staging files, and the catalog is replaced or removed. An interruption leaves the old store or the cleared one.
-                try persist()
+                try persist(using:key)
             } else {
                 // An unreadable store cannot be re-committed with its key, so Clear (its recovery path) deletes first.
                 if FileManager.default.fileExists(atPath:directory.path) {
@@ -984,6 +1004,7 @@ public actor HistoryStore {
     }
     private func enforce(now: Date, using loadKey: SymmetricKey? = nil) {
         guard failure == nil else { return }
+        let now = trusted(now)
         // Rollup eligibility (strict `<`) can still change after an exact minute boundary, so only a pass made strictly
         // inside a minute marks it complete.
         let minute = floor(now.timeIntervalSince1970 / 60)
@@ -1108,7 +1129,7 @@ public actor HistoryStore {
         memoryObserver?(.grouped, aggregateCount, 0)
         memoryObserver?(.encoded, aggregateCount, stagedWrites)
         func encodedManifest() throws -> Data {
-            try encrypt(Archive(settings:settings,aggregates:[],alerts:enabled ? keptAlerts : [],actions:enabled ? keptActions : [],shortenedByCap:capped,segmentFiles:next.values.map(\.path).sorted(),lastSample:enabled ? savedThrough : nil),using:key)
+            try encrypt(Archive(settings:settings,aggregates:[],alerts:enabled ? keptAlerts : [],actions:enabled ? keptActions : [],shortenedByCap:capped,segmentFiles:next.values.map(\.path).sorted(),lastSample:enabled ? savedThrough : nil,clock:clock),using:key)
         }
         // Built from the generations that survive sizing, so an evicted entity's ID and name never reach the catalog.
         func encodedCatalog() throws -> Data {
