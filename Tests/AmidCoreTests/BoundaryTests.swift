@@ -346,6 +346,36 @@ final class BoundaryTests: XCTestCase, @unchecked Sendable {
         let kept = await store.recordAlerts([event]); XCTAssertTrue(kept.isEmpty)
     }
 
+    func testChangingOneRuleDoesNotStartTheOthersAgain() async {
+        var settings = AlertSettings(); let engine = AlertEngine(settings: settings), start = Date(); var opened: [Date] = []
+        var server = process(1, "node", project: "/w/a", runtime: "Node.js", cpu: 0); server.endpoints = [Endpoint(address: "127.0.0.1", port: 3000, family: "IPv4", scope: "Loopback")]
+        for step in 0...720 {
+            if step == 700 { settings.diskThresholdBytes *= 2; settings.enabledRules.remove(.swapGrowth); await engine.updateSettings(settings) }
+            let time = start.addingTimeInterval(Double(step) * 10)
+            opened += await engine.evaluate(snapshot(time, [server], cadence: 10)).filter { $0.category == .lowActivityServer }.map(\.updatedAt)
+        }
+        XCTAssertEqual(opened.first, start.addingTimeInterval(7200))
+        // Excluding a project does start it again: what counted so far may have been part of it.
+        settings.excludedProjects = ["/w/b"]; let interrupted = await engine.updateSettings(settings); XCTAssertEqual(interrupted.map(\.category), [.lowActivityServer])
+    }
+    func testARuleThatIsOffDoesNotSayItsAlertIsOver() async {
+        for (category, other) in [(AlertCategory.memoryPressure, AlertCategory.swapGrowth), (.swapGrowth, .memoryPressure)] {
+            let engine = AlertEngine(settings: .init(enabledRules: [category])), start = Date(); var event = alert(category: category, startedAt: start); event.entityID = "system"
+            await engine.watchForTesting([event]); await engine.updateSettings(.init(enabledRules: [other]))
+            for step in 0...70 { var value = snapshot(start.addingTimeInterval(Double(step) * 5), []); value.system.memory.pressure = .normal; value.system.memory.swapUsed = 0; _ = await engine.evaluate(value) }
+            let left = await engine.events(); XCTAssertEqual(left.count, 1); XCTAssertNil(left.first?.recoveredAt, category.rawValue); XCTAssertEqual(left.first?.observationSuspended, true, category.rawValue)
+        }
+    }
+    func testAnAlertThatHistoryDroppedDoesNotComeBackAsTheSameOne() async {
+        let engine = AlertEngine(settings: .init(enabledRules: [.appCPU], lifetime: 900)), start = Date(); var ids: [UUID] = []
+        // Busy for six minutes, gone for twenty, busy again.
+        for step in 0...384 {
+            let seconds = Double(step) * 5, busy = seconds <= 360 || seconds >= 1560
+            ids += await engine.evaluate(snapshot(start.addingTimeInterval(seconds), busy ? [process(1, cpu: 400)] : [])).filter { !$0.observationSuspended }.map(\.id)
+        }
+        XCTAssertEqual(Set(ids).count, 2)
+    }
+
     // MARK: Agents, folders and Stop
     func testAProcessThatMovesIntoAnExcludedProjectIsNoticedAtOnce() async throws {
         for name in ["a", "b"] { try FileManager.default.createDirectory(at: directory.appendingPathComponent(name), withIntermediateDirectories: true) }

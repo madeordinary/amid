@@ -579,7 +579,8 @@ final class AppModel {
     private func stopWatchingAlerts() async { await store?.amendAlerts(await alerts.suspendObservation()) }
     /// Returns the open alerts nobody watches until the next sample. Where nothing is open yet, there are none to save.
     @discardableResult private func configureAlerts() async -> [AlertEvent] {
-        await alerts.updateSettings(AlertSettings(enabledRules: Set(settings.alertEnabledRules.compactMap(AlertCategory.init(rawValue:))), excludedApplications: settings.excludedApplications, excludedProjects: settings.excludedProjects, diskThresholdBytes: settings.diskThresholdBytes))
+        await alerts.updateSettings(AlertSettings(enabledRules: Set(settings.alertEnabledRules.compactMap(AlertCategory.init(rawValue:))), excludedApplications: settings.excludedApplications, excludedProjects: settings.excludedProjects, diskThresholdBytes: settings.diskThresholdBytes,
+                                                  lifetime: settings.retention.map { $0 == .off ? 900 : $0.seconds } ?? 900))
     }
     /// `selectionOnly` keeps the store's decoded rows, which stay valid for a new screen, group or range while the window shows
     /// history. Hiding, locking, sleeping, exclusions, retention and Clear drop them.

@@ -11,7 +11,9 @@ public struct AlertSettings: Sendable, Equatable {
     public var excludedApplications: Set<String>
     public var excludedProjects: Set<String>
     public var diskThresholdBytes: UInt64
-    public init(enabledRules: Set<AlertCategory> = Set(AlertCategory.allCases), excludedApplications: Set<String> = [], excludedProjects: Set<String> = [], diskThresholdBytes: UInt64 = 10 * 1024 * 1024 * 1024) { self.enabledRules = enabledRules; self.excludedApplications = excludedApplications; self.excludedProjects = excludedProjects; self.diskThresholdBytes = diskThresholdBytes }
+    /// How long history keeps an alert after its last change. One it has dropped must not come back as the same alert.
+    public var lifetime: TimeInterval
+    public init(enabledRules: Set<AlertCategory> = Set(AlertCategory.allCases), excludedApplications: Set<String> = [], excludedProjects: Set<String> = [], diskThresholdBytes: UInt64 = 10 * 1024 * 1024 * 1024, lifetime: TimeInterval = 2_592_000) { self.enabledRules = enabledRules; self.excludedApplications = excludedApplications; self.excludedProjects = excludedProjects; self.diskThresholdBytes = diskThresholdBytes; self.lifetime = lifetime }
 }
 /// Equatable lets @Observable skip reassigning unchanged alerts, so a sync does not invalidate the window every sample.
 public struct AlertEvent: Codable, Sendable, Identifiable, Equatable {
@@ -75,8 +77,17 @@ public actor AlertEngine {
     }
     private var listenerSince: [String:Date] = [:]
     public init(settings: AlertSettings = .init()) { self.settings = settings }
+    /// Starts again only what the change is about: a server watched for an hour stays watched when the disk limit changes.
     /// Returns the open alerts nobody watches until the next sample, or ever if their rule is now off.
-    @discardableResult public func updateSettings(_ value: AlertSettings) -> [AlertEvent] { guard settings != value else { return [] }; settings = value; return suspendObservation() }
+    @discardableResult public func updateSettings(_ value: AlertSettings) -> [AlertEvent] {
+        let old = settings; settings = value
+        var affected = old.enabledRules.symmetricDifference(value.enabledRules)
+        if old.diskThresholdBytes != value.diskThresholdBytes { affected.insert(.diskCapacity) }
+        if old.excludedApplications != value.excludedApplications || old.excludedProjects != value.excludedProjects { affected.formUnion([.appCPU, .appMemoryGrowth, .lowActivityServer]) }
+        windows = windows.filter { !affected.contains($0.key.category) }
+        if affected.contains(.lowActivityServer) { listenerSince.removeAll() }
+        return affected.flatMap { suspend($0) }
+    }
     public func events() -> [AlertEvent] { retained }
     public func dismiss(_ id: UUID, at date: Date = Date()) -> AlertEvent? {
         guard let i = retained.firstIndex(where: { $0.id == id }) else { return nil }
@@ -112,6 +123,7 @@ public actor AlertEngine {
         guard snapshot.availability == .available else { let stopped = suspendObservation(); lastSample = now; return stopped }
         var updates = discontinuity ? suspendObservation() : []
         self.lastSample = now
+        retained.removeAll { now.timeIntervalSince($0.updatedAt) > settings.lifetime }
         evaluation &+= 1
         let stamp = evaluation
         // Keys with an open event. Almost every entity has none, so most observations skip scanning `retained`.
@@ -158,9 +170,9 @@ public actor AlertEngine {
         }
         let pressure = snapshot.system.memory.pressure
         observe(.memoryPressure,"system", pressure == .unknown ? nil : (pressure == .normal ? 0 : 1),60,condition: { $0.allSatisfy { $0.value == 1 } },detail:localized("Warning or critical memory pressure sustained for 60 seconds.") + holders())
-        if pressure == .normal { if normalSince == nil { normalSince = now }; if now.timeIntervalSince(normalSince!) >= 300, let i = retained.lastIndex(where: { $0.category == .memoryPressure && $0.recoveredAt == nil }) { retained[i].observationSuspended = false; retained[i].recoveredAt = now; retained[i].updatedAt = now; retained[i].notificationEligible = false; updates.append(retained[i]) } } else { normalSince = nil }
+        if pressure == .normal, settings.enabledRules.contains(.memoryPressure) { if normalSince == nil { normalSince = now }; if now.timeIntervalSince(normalSince!) >= 300, let i = retained.lastIndex(where: { $0.category == .memoryPressure && $0.recoveredAt == nil }) { retained[i].observationSuspended = false; retained[i].recoveredAt = now; retained[i].updatedAt = now; retained[i].notificationEligible = false; updates.append(retained[i]) } } else { normalSince = nil }
         observe(.swapGrowth,"system", pressure == .warning || pressure == .critical ? snapshot.system.memory.swapUsed.map { Double($0) } : nil,900,condition: { ($0.last!.value - $0.first!.value) >= 1073741824 },detail:localized("Swap increased at least 1 GiB over 15 minutes with warning or critical pressure.") + holders())
-        if pressure == .normal, snapshot.system.memory.swapUsed != nil, let i = retained.lastIndex(where: { $0.category == .swapGrowth && $0.recoveredAt == nil }) {
+        if pressure == .normal, settings.enabledRules.contains(.swapGrowth), snapshot.system.memory.swapUsed != nil, let i = retained.lastIndex(where: { $0.category == .swapGrowth && $0.recoveredAt == nil }) {
             retained[i].observationSuspended = false; retained[i].recoveredAt = now; retained[i].updatedAt = now; retained[i].notificationEligible = false; updates.append(retained[i])
         }
         var appNames: [String:String] = [:]
@@ -226,7 +238,6 @@ public actor AlertEngine {
             updates[i].detail = localizedFormat("%@: five-minute average %.1f%% of one core (%.2f cores); %.1f%% of this Mac's %ld logical cores.",name,raw,raw / 100,raw / Double(max(1,snapshot.system.logicalCPUCount)),snapshot.system.logicalCPUCount)
             if let index = retained.firstIndex(where: { $0.id == updates[i].id }) { retained[index].detail = updates[i].detail }
         }
-        retained.removeAll { now.timeIntervalSince($0.updatedAt) > 2592000 }
         // An alert that stopped being observed and recovered in the same sample is reported once, as it ended up.
         guard updates.count > 1 else { return updates }
         var reported = Set<UUID>()
