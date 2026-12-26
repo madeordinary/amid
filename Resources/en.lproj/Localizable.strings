@@ -1086,7 +1086,7 @@
 "Names, exclusions and project folders" = "Names, exclusions and project folders";
 "Rename an app or project, or exclude it from saved history, in Applications or Projects. What you exclude still shows while it runs." = "Rename an app or project, or exclude it from saved history, in Applications or Projects. What you exclude still shows while it runs.";
 "Remove name" = "Remove name";
-"Project folder, such as /Users/you/work/site" = "Project folder, such as /Users/you/work/site";
+"Full path of a project folder" = "Full path of a project folder";
 "Add folder" = "Add folder";
 "Add a folder when Amid groups a project inside another one too broadly. Amid doesn't open the files in it." = "Add a folder when Amid groups a project inside another one too broadly. Amid doesn't open the files in it.";
 "How Amid measures" = "How Amid measures";

@@ -128,7 +128,7 @@ struct SettingsScreen: View {
                     HStack { Text(model.alias(id, fallback: URL(fileURLWithPath: id).lastPathComponent)).lineLimit(1); Spacer(); Button("Include project") { ask(AppModel.exclusion(id, projects: true, excluded: false)) } }
                 }
                 HStack {
-                    TextField("Project folder, such as /Users/you/work/site", text: $boundary).textFieldStyle(.roundedBorder)
+                    TextField("Full path of a project folder", text: $boundary).textFieldStyle(.roundedBorder)
                     Button("Add folder") {
                         let url = URL(fileURLWithPath: boundary).standardizedFileURL
                         if boundary.hasPrefix("/") && !model.settings.projectBoundaries.contains(url.path) { model.settings.projectBoundaries.append(url.path); boundary = ""; save() }
