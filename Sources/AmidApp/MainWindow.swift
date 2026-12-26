@@ -254,7 +254,7 @@ struct OverviewScreen: View {
             }
             if !presentation.agents.isEmpty {
                 VStack(spacing: 0) {
-                    AgentColumns(name: { Text("Agent") }, running: Text("Running"), quiet: nil, cpu: Text("CPU"), memory: Text("Memory"), ports: Text("Ports it opened"))
+                    AgentColumns(name: { Text("Agent") }, running: Text("Running"), quiet: nil, cpu: Text("CPU"), memory: Text("Memory"), ports: Text("Server ports"))
                         .font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.vertical, 7).accessibilityHidden(true)
                     ForEach(presentation.agents) { agent in
                         Divider()

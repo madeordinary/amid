@@ -150,7 +150,7 @@ struct AgentsScreen: View {
             if let project = session.projectPath { Button("Show project") { model.openGroup(project, projects: true) } }
         }
         Facts(values: [(localized("CPU, share of this Mac"), row.cpuDetail(cores: cores)), (localized("Memory"), row.memoryDetail),
-               (localized("Ports it opened"), row.portsSeen), (localized("Processes"), String(session.processes.count + session.unreadCount))])
+               (localized("Server ports"), row.portsSeen), (localized("Processes"), String(session.processes.count + session.unreadCount))])
         if let quiet = row.quiet { DetailNote(localizedFormat("Little CPU use for %@. It may be waiting for you, finished, or waiting for an answer from its service. Amid can only see what your Mac does.", quiet)) }
         if session.unreadCount > 0 {
             DetailNote(localizedFormat("%ld of its %ld processes can't be read. Its CPU and memory may be higher, and it may have other ports open.", session.unreadCount, session.processes.count + session.unreadCount))

@@ -121,6 +121,10 @@ final class ServerScreensTests: XCTestCase {
         XCTAssertEqual(model.portSections(filter: .leftRunning).flatMap(\.rows).map(\.port), [5433, 4000]); XCTAssertEqual(model.portSections(filter: .reachable).flatMap(\.rows).map(\.port), [8080, 7000])
         for (search, ports) in [("4000", [4000]), ("STOREFRONT", [3000, 57099]), ("codex", [4000]), ("postgres", [5433]), ("nothing", [])] as [(String, [UInt16])] { XCTAssertEqual(model.portSections(search: search).flatMap(\.rows).map(\.port), ports, search) }
     }
+    func testTheSystemGroupIsClosedOnlyWhileThereAreServersToSee() {
+        let model = mac(), all = model.portSections(); XCTAssertEqual(all.map { $0.folds(among: all, search: "") }, [false, false, false, false, true])
+        XCTAssertFalse(all[4].folds(among: all, search: "57099")); XCTAssertFalse(all[4].folds(among: [all[4]], search: ""), "Otherwise the screen is an empty box")
+    }
     func testAnAppAnAgentStartedStaysInSight() {
         let model = mac(); var app = process(700, "/Applications/Preview Server.app/Contents/MacOS/Server", nil, ports: [6006], app: "bundle:/Applications/Preview Server.app")
         app.parentPID = 100; model.snapshot.processes.append(app); XCTAssertEqual(model.portSections().last?.rows.map(\.port), [6006, 7000, 57099])

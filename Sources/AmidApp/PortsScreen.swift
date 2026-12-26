@@ -20,6 +20,8 @@ struct PortSection: Identifiable {
     let title: String
     let rows: [PortRow]
     var id: Kind { kind }
+    /// Closed so it doesn't bury the servers. A search looks everywhere, and with no servers this is all there is to see.
+    func folds(among sections: [PortSection], search: String) -> Bool { kind == .system && search.isEmpty && sections.count > 1 }
 }
 enum PortFilter: CaseIterable {
     case all, leftRunning, reachable
@@ -94,8 +96,7 @@ struct PortsScreen: View {
             } else {
                 List(selection: $selected) {
                     ForEach(sections) { section in
-                        // A search looks everywhere, so what it finds is never behind a closed group.
-                        let folds = section.kind == .system && search.isEmpty
+                        let folds = section.folds(among: sections, search: search)
                         Section {
                             if !folds || showsSystem { ForEach(section.rows) { line($0) } }
                         } header: { header(section, folds: folds) }

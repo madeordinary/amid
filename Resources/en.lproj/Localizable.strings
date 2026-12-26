@@ -907,7 +907,7 @@
 "Amid recognizes Claude Code, Codex, Antigravity, GitHub Copilot and opencode by their program file. An agent that runs inside Node.js, such as Gemini CLI, shows as Node.js in Applications." = "Amid recognizes Claude Code, Codex, Antigravity, GitHub Copilot and opencode by their program file. An agent that runs inside Node.js, such as Gemini CLI, shows as Node.js in Applications.";
 "Agent" = "Agent";
 "CPU (% of Mac)" = "CPU (% of Mac)";
-"Ports it opened" = "Ports it opened";
+"Server ports" = "Server ports";
 "None" = "None";
 "Running for %@" = "Running for %@";
 "CPU %@ of Mac" = "CPU %@ of Mac";
