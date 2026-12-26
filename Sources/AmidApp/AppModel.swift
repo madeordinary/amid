@@ -33,8 +33,11 @@ final class AppModel {
     @ObservationIgnored private var suspensionWork: Task<Void, Never>?
     func dismissLeftover(_ id: String) { dismissedLeftovers.insert(id) }
     /// Tests show made-up agents without sampling this Mac.
-    func showAgentsForTesting(_ activity: AgentActivity, applications groups: [ResourceGroup] = []) { agents = activity; applications = groups }
+    func showAgentsForTesting(_ activity: AgentActivity, applications groups: [ResourceGroup] = [], projects folders: [ResourceGroup] = []) { agents = activity; applications = groups; projects = folders }
     var selectedAgentID: String?
+    /// Counts Command-F; the screen in front answers it.
+    private(set) var searchRequest = 0
+    func requestSearch() { searchRequest += 1 }
     /// The shortest range that still shows when it began.
     func openHistory(_ entity: String, since start: Date, now: Date = Date()) {
         historyHours = [1.0, 24, 168].first { now.timeIntervalSince(start) < $0 * 3600 * 0.9 } ?? 720
@@ -318,10 +321,10 @@ final class AppModel {
     }
     /// Alias first, then a readable name for well-known shared services, then the observed name.
     func displayName(_ id: String, fallback: String) -> String { settings.aliases[id] ?? friendlyGroupName(fallback) }
-    var coverageDescription: String { localizedFormat("%ld observed · %ld inaccessible · %ld enumerated", snapshot.processes.count, snapshot.inaccessibleCount, snapshot.enumeratedCount) }
+    var coverageDescription: String { localizedFormat("%ld processes read, %ld that macOS keeps private or that just ended", snapshot.processes.count, snapshot.inaccessibleCount) }
     var cadenceDescription: String {
         guard let lastRefresh else { return localized("No sample yet") }
-        return localizedFormat("%@s actual cadence · %@", snapshot.cadence.formatted(.number.precision(.fractionLength(1))), lastRefresh.formatted(date: .omitted, time: .standard))
+        return localizedFormat("Updated %@, every %@ s", lastRefresh.formatted(date: .omitted, time: .standard), snapshot.cadence.formatted(.number.precision(.fractionLength(0...1))))
     }
     func alias(_ id: String, fallback: String) -> String { settings.aliases[id] ?? fallback }
     func historyDisplayName(entityID: String, fallback: String) -> String {
@@ -946,7 +949,7 @@ final class AppModel {
         await actions.resetObservation()
         if clears {
             let off = settings.retention == .off
-            await store?.clearMemory(records: off)
+            await store?.clearMemory(records: off); AppIcons.shared.forget()
             if off { await alerts.reset() } else { await stopWatchingAlerts() }
             await syncStore()
         }

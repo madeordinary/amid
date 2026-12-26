@@ -103,7 +103,7 @@ final class FinishedChildrenTests: XCTestCase, @unchecked Sendable {
     func testANewProcessCountsFromItsFirstReading() async throws {
         let shell = try Shell(), pid = shell.process.processIdentifier; _ = shell.ask("true")
         let sampler = Sampler(mode: .incremental()); _ = await sampler.sample(); let first = await sampler.sample()
-        shell.send("bash -c '\(burn); sleep 5'"); try await Task.sleep(for: .milliseconds(700))
+        shell.send("bash -c '\(burn); echo burned; sleep 5'"); _ = shell.output.fileHandleForReading.availableData
         let second = await sampler.sample(), child = try XCTUnwrap(second.processes.first { $0.parentPID == pid })
         let counted = try XCTUnwrap(child.cpuPercent, "Not unknown until the next sample") / 100 * second.timestamp.timeIntervalSince(first.timestamp)
         XCTAssertGreaterThan(counted, 0.05)
@@ -125,7 +125,7 @@ final class FinishedChildrenTests: XCTestCase, @unchecked Sendable {
     }
     func testAShortCommandCollectedLateStillCounts() async throws {
         // It starts and ends between two samples, and is still waiting to be collected at the second.
-        let perl = "$|=1; my $p; while(<STDIN>){ if(/go/){ $p=fork(); if(!$p){ my $i=0; $i++ while $i<6000000; exit 0 } sleep 1; print \"ended\\n\" } else { waitpid($p,0); print \"collected\\n\" } }"
+        let perl = "$|=1; my $p; while(<STDIN>){ if(/go/){ pipe(my $r,my $w); $p=fork(); if(!$p){ my $i=0; $i++ while $i<6000000; exit 0 } close $w; <$r>; select(undef,undef,undef,0.3); print \"ended\\n\" } else { waitpid($p,0); print \"collected\\n\" } }"
         let shell = try Shell("/usr/bin/perl", ["-e", perl]), pid = shell.process.processIdentifier
         let sampler = Sampler(mode: .incremental()); _ = await sampler.sample(); _ = await sampler.sample()
         shell.send("go"); _ = shell.output.fileHandleForReading.availableData
@@ -148,8 +148,9 @@ final class FinishedChildrenTests: XCTestCase, @unchecked Sendable {
         }
     }
     /// Perl starts one process, which runs `work` and ends; Perl collects it only when told, then prints its own count of that CPU.
+    /// The pipe closes when the last process doing `work` ends, however long a busy Mac takes over it.
     private func collectedLate(_ work: String, firstSampleAfterItEnded: Bool) async throws -> (shown: Double, truth: Double) {
-        let perl = "$|=1; my $p; while(<STDIN>){ if(/go/){ $p=fork(); if(!$p){ \(work); exit 0 } sleep 1; print \"ended\\n\" } else { waitpid($p,0); my @t=times; print $t[2]+$t[3],\"\\n\" } }"
+        let perl = "$|=1; my $p; while(<STDIN>){ if(/go/){ pipe(my $r,my $w); $p=fork(); if(!$p){ \(work); exit 0 } close $w; <$r>; select(undef,undef,undef,0.3); print \"ended\\n\" } else { waitpid($p,0); my @t=times; print $t[2]+$t[3],\"\\n\" } }"
         let shell = try Shell("/usr/bin/perl", ["-e", perl]), pid = shell.process.processIdentifier, sampler = Sampler(mode: .incremental())
         if !firstSampleAfterItEnded { _ = await sampler.sample() }
         shell.send("go"); _ = shell.output.fileHandleForReading.availableData; var last = await sampler.sample(), shown = 0.0
@@ -175,11 +176,14 @@ final class FinishedChildrenTests: XCTestCase, @unchecked Sendable {
         let sampler = Sampler(mode: .incremental()); _ = await sampler.sample(); var last = await sampler.sample()
         shell.send("go"); _ = shell.output.fileHandleForReading.availableData
         var watched = 0.0, collected = 0.0, truth = 0.0
-        for step in 0..<12 {
-            if step == 10 { shell.send("collect"); truth = Double(String(decoding: shell.output.fileHandleForReading.availableData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0 }
+        // Watch until the worker has ended, collect it, then look twice more.
+        var seen = false, left = 2
+        for _ in 0..<200 where left > 0 {
+            if seen && !last.processes.contains(where: { $0.parentPID == pid }) { left -= 1 }
+            if left == 1 && truth == 0 { shell.send("collect"); truth = Double(String(decoding: shell.output.fileHandleForReading.availableData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0 }
             try await Task.sleep(for: .milliseconds(150))
             let next = await sampler.sample(), interval = next.timestamp.timeIntervalSince(last.timestamp); last = next
-            let middle = Set(next.processes.filter { $0.parentPID == pid }.map(\.identity.pid))
+            let middle = Set(next.processes.filter { $0.parentPID == pid }.map(\.identity.pid)); if !middle.isEmpty { seen = true }
             watched += next.processes.filter { middle.contains($0.identity.pid) || middle.contains($0.parentPID) }.reduce(0) { $0 + ($1.cpuPercent ?? 0) } / 100 * interval
             collected += (next.processes.first { $0.identity.pid == pid }?.cpuPercent ?? 0) / 100 * interval
         }
@@ -188,12 +192,14 @@ final class FinishedChildrenTests: XCTestCase, @unchecked Sendable {
     }
     func testAnEndedProcessIsNotListedWhileItWaitsForItsParent() async throws {
         // The shell becomes `sleep`, which never collects the child it inherited.
-        let shell = try Shell("/bin/bash", ["-c", "sleep 0.6 & echo $!; exec sleep 30"]), pid = shell.process.processIdentifier
+        let shell = try Shell("/bin/bash", ["-c", "sleep 30 & echo $!; exec sleep 30"]), pid = shell.process.processIdentifier
         let child = try XCTUnwrap(Int32(String(decoding: shell.output.fileHandleForReading.availableData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)))
         // The second sampler treats the child as long known, so it takes the one-read path that a zombie still answers.
         let samplers = [Sampler(mode: .incremental()), Sampler(mode: .incremental(metadataRefresh: 3600, youngProcessAge: 0, markerRefresh: 3600))]
         for sampler in samplers { let running = await sampler.sample(); XCTAssertTrue(running.processes.contains { $0.identity.pid == child }) }
-        try await Task.sleep(for: .seconds(1)); XCTAssertEqual(kill(child, 0), 0, "Still held as a zombie")
+        kill(child, SIGTERM); var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        for _ in 0..<100 where proc_pidpath(child, &path, UInt32(path.count)) > 0 { try await Task.sleep(for: .milliseconds(100)) }
+        XCTAssertEqual(kill(child, 0), 0, "Still held as a zombie")
         for sampler in samplers + samplers { let later = await sampler.sample(); XCTAssertFalse(later.processes.contains { $0.identity.pid == child }); XCTAssertTrue(later.processes.contains { $0.identity.pid == pid }) }
     }
     func testAParentThatIgnoresItsChildrenIsNotCreditedTwiceTheirWork() async throws {

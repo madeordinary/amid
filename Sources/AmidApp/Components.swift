@@ -13,6 +13,20 @@ struct SectionHeading: View {
     }
 }
 
+/// The screen's search field. Command-F puts the cursor in it and Escape clears it.
+struct SearchField: View {
+    let prompt: String
+    @Binding var text: String
+    let request: Int
+    @FocusState private var focused: Bool
+    var body: some View {
+        TextField(text: $text, prompt: Text(verbatim: prompt)) { Text(verbatim: prompt) }
+            .textFieldStyle(.roundedBorder).labelsHidden().focused($focused)
+            .onChange(of: request) { focused = true }
+            .onExitCommand { text = "" }
+    }
+}
+
 struct MetricCard: View {
     let title: String
     let value: String
@@ -29,7 +43,7 @@ struct MetricCard: View {
             if let badge { badge }
             if let footnote { Text(verbatim: footnote).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
         }
-        .frame(maxWidth: .infinity, minHeight: 114, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 114, alignment: .topLeading)
         .padding(18)
         .background(.background, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.primary.opacity(0.09)))

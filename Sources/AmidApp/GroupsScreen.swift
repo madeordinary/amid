@@ -55,8 +55,7 @@ struct GroupsScreen: View {
         let cores = ProcessInfo.processInfo.processorCount
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                TextField(projects ? "Search projects or ports" : "Search applications or processes", text: $search)
-                    .textFieldStyle(.roundedBorder).accessibilityLabel(projects ? "Search projects or ports" : "Search applications or processes")
+                SearchField(prompt: projects ? localized("Search projects or ports") : localized("Search applications or processes"), text: $search, request: model.searchRequest)
                 if !projects {
                     Picker("Kind", selection: $kindFilter) {
                         Text("All").tag(GroupKind?.none)
@@ -66,12 +65,16 @@ struct GroupsScreen: View {
                 Text(localizedFormat("%ld shown", rows.count)).font(.caption).foregroundStyle(.secondary).monospacedDigit()
             }
             if rows.isEmpty {
-                EmptyState(title: search.isEmpty && kindFilter == nil ? (projects ? "No project folders observed" : "No applications observed") : "No matches", detail: projects ? "Projects come from the folder each process runs in, when macOS allows Amid to read it. Add a root boundary in Settings to resolve a workspace." : "Accessible processes appear after the first sample. Protected processes remain outside coverage.", symbol: projects ? "folder.badge.questionmark" : "app.dashed")
+                let filtered = !search.isEmpty || kindFilter != nil
+                EmptyState(title: filtered ? localized("No matches") : projects ? localized("No projects yet") : localized("Nothing to show yet"),
+                           detail: projects ? localized("Amid finds projects from the folder each process works in, when macOS lets it see that folder. You can add a folder in Settings.")
+                               : localized("Apps appear after the first measurement. Amid can't show processes that macOS keeps private."), symbol: projects ? "folder.badge.questionmark" : "app.dashed")
             } else {
                 Table(rows, selection: $model.selectedGroupID, sortOrder: $sortOrder) {
                     TableColumn(projects ? "Project" : "Application", value: \.name) { row in
                         HStack(spacing: 8) {
-                            Image(systemName: projects ? "folder" : "app").foregroundStyle(.teal).accessibilityHidden(true)
+                            if projects { Image(systemName: "folder").foregroundStyle(.teal).frame(width: 20).accessibilityHidden(true) }
+                            else { AppIcon(id: row.id, kind: row.kind) }
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack(spacing: 6) {
                                     Text(verbatim: row.name).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
@@ -80,30 +83,31 @@ struct GroupsScreen: View {
                                 if projects {
                                     let ports = OverviewPresentation.distinctPorts(row.group.processes)
                                     if !ports.isEmpty {
-                                        Text(verbatim: "TCP " + ports.map(String.init).joined(separator: " · "))
+                                        Text(verbatim: localizedFormat(ports.count == 1 ? "Port %@" : "Ports %@", ports.map(String.init).joined(separator: " · ")))
                                             .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                                     } else {
-                                        Text(row.group.processes.allSatisfy { $0.portAvailability == .available } ? "No listening ports observed" : "Listener coverage unavailable")
+                                        Text(row.group.processes.allSatisfy { $0.portAvailability == .available } ? "No open ports" : "Some ports can't be read")
                                             .font(.caption).foregroundStyle(.secondary)
                                     }
                                 }
                             }
                         }
                     }.width(min: 170, ideal: 260)
-                    TableColumn("CPU (% of Mac)", value: \.cpuSort) { row in Text(macShare(row.cpu, cores: cores)).monospacedDigit() }.width(min: 100, ideal: 110)
-                    TableColumn("Cores") { row in Text(coresText(row.cpu)).monospacedDigit().foregroundStyle(.secondary) }.width(min: 80, ideal: 90)
+                    TableColumn("CPU (% of Mac)", value: \.cpuSort) { row in Text(macShare(row.cpu, cores: cores)).monospacedDigit().help(coresText(row.cpu)) }.width(min: 100, ideal: 110)
                     TableColumn("Memory", value: \.memorySort) { row in
                         Text(bytes(row.memory) + (row.memoryMethod == .rss ? " RSS" : row.memoryMethod == .mixed ? " mixed" : "")).monospacedDigit()
                             .help(localized(row.memoryMethod.rawValue))
                     }.width(min: 90, ideal: 120)
-                    TableColumn("Processes", value: \.processCount) { row in Text(String(row.processCount)).monospacedDigit() }.width(75)
-                    TableColumn("Coverage") { row in Text(row.partial ? "Partial" : "Complete").foregroundStyle(.secondary) }.width(80)
+                    TableColumn("Processes", value: \.processCount) { row in
+                        Text(verbatim: row.partial ? localizedFormat("%ld, some unread", row.processCount) : String(row.processCount)).monospacedDigit()
+                            .help(row.partial ? localized("Some of its processes couldn't be read, so its CPU and memory may be higher.") : "")
+                    }.width(min: 80, ideal: 120)
                 }.frame(minHeight: 180)
                 if let row = rows.first(where: { $0.id == model.selectedGroupID }) {
                     // Its own identity per group, so a question asked for one group never opens over another.
                     GroupInspector(model: model, group: row.group, projects: projects).id(row.group.id).frame(minHeight: 200, maxHeight: .infinity)
                 } else {
-                    Text("Select a row to see its processes, grouping evidence and history.").font(.callout).foregroundStyle(.secondary)
+                    Text("Select a row to see its processes and history.").font(.callout).foregroundStyle(.secondary)
                 }
             }
         }.padding(24)
@@ -117,6 +121,8 @@ struct GroupInspector: View {
     let projects: Bool
     @State private var aliasText = ""
     @State private var pendingDeletion: PendingHistoryDeletion?
+    /// Why its processes are together. Said once when it is the same for all of them.
+    private var sharedReason: String? { Set(group.processes.map(\.groupingReason)).count == 1 ? group.processes.first?.groupingReason : nil }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -134,7 +140,7 @@ struct GroupInspector: View {
                                 HStack {
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text(process.name).font(.callout.weight(.medium))
-                                        Text(process.groupingReason).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                                        if sharedReason == nil { Text(process.groupingReason).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
                                     }
                                     Spacer()
                                     Text("PID \(process.identity.pid)").font(.caption.monospaced()).foregroundStyle(.secondary)
@@ -157,6 +163,7 @@ struct GroupInspector: View {
                             projects ? model.settings.excludedProjects.contains(group.id) : model.settings.excludedApplications.contains(group.id)
                         }, set: { excluded in Task { pendingDeletion = await model.changeOrAsk(AppModel.exclusion(group.id, projects: projects, excluded: excluded)) } }))
                             .confirmsHistoryDeletion($pendingDeletion, model: model)
+                        if let sharedReason { Text(verbatim: sharedReason).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
                         if projects { Text(group.id).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled) }
                         GroupHistorySummary(model: model, entityID: (projects ? "project:" : "app:") + group.id)
                     }.frame(maxWidth: .infinity, alignment: .leading)
@@ -177,7 +184,7 @@ struct GroupHistorySummary: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(model.settings.retention == .off ? "Last 15 minutes · memory only" : "Recorded interval").font(.caption.weight(.semibold))
+                Text(model.settings.retention == .off ? "Last 15 minutes, not saved" : "History").font(.caption.weight(.semibold))
                 if model.settings.retention != .off {
                 Picker("History range beside process breakdown", selection: $model.historyHours) {
                     Text("1 hour").tag(1.0); Text("24 hours").tag(24.0)
@@ -189,15 +196,13 @@ struct GroupHistorySummary: View {
             if points.isEmpty && model.inspectorHistoryPending { ProgressView("Loading history…").font(.caption) }
             else if let queryError = model.inspectorHistoryError { Text(verbatim: queryError).foregroundStyle(.secondary) }
             else if points.isEmpty {
-                Text(model.settings.retention == .off ? "No measurements in this interval. The processes shown are current observations." : "No saved measurements in this interval. A quiet background service is saved within Other quiet processes until it uses at least 1% of one core or 100 MB. The processes shown are current observations.")
+                Text(model.settings.retention == .off ? "Nothing measured in this time." : "Nothing saved in this time. Quiet background processes are saved together as Other quiet processes.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
                 let cpu = points.compactMap(\.cpu.maximum).max()
                 let memory = points.compactMap(\.memory.maximum).max()
-                Text(localizedFormat("Recorded CPU peak: %@ of Mac (%@) · memory peak: %@ · %ld records", macShare(cpu, cores: model.snapshot.system.logicalCPUCount), coresText(cpu), bytes(memory.map { UInt64(max(0, $0)) }), points.count))
+                Text(localizedFormat("Highest CPU: %@ of this Mac (%@). Highest memory: %@.", macShare(cpu, cores: model.snapshot.system.logicalCPUCount), coresText(cpu), bytes(memory.map { UInt64(max(0, $0)) })))
                     .font(.caption.monospacedDigit())
-                Text("Missing intervals stay gaps. The processes shown are current observations; View history shows this same range with metric methods and coverage.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -212,7 +217,7 @@ struct PortRow: Identifiable {
     let projectName: String
     var id: String { process.id + ":" + String(port) }
     var portSort: Int { Int(port) }
-    var cpuSort: Double { process.cpuPercent ?? -1 }
+    var pidSort: Int32 { process.identity.pid }
     var memorySort: Int64 { process.memoryBytes.map { Int64(clamping: $0) } ?? -1 }
     var listener: String { process.name }
 }
@@ -239,39 +244,42 @@ struct PortsScreen: View {
     }
     var body: some View {
         let rows = rows
-        let cores = ProcessInfo.processInfo.processorCount
         let processes = model.fullWindowVisible ? model.snapshot.processes : []
         VStack(alignment: .leading, spacing: 14) {
-            TextField("Search a port, process or project", text: $search).textFieldStyle(.roundedBorder)
-            Text("Amid reads local socket metadata only. It never connects to a service, inspects traffic or identifies a server by its port number. Socket metadata available for \(processes.filter { $0.portAvailability == .available }.count) of \(processes.count) observed processes.")
+            SearchField(prompt: localized("Search a port, process or project"), text: $search, request: model.searchRequest)
+            Text(verbatim: localizedFormat("Read from macOS for %ld of %ld processes. Amid never connects to a port or looks at traffic.", processes.count { $0.portAvailability == .available }, processes.count))
                 .font(.caption).foregroundStyle(.secondary)
             if rows.isEmpty {
-                EmptyState(title: localized("No matching listeners observed"), detail: localized("Inaccessible socket ownership remains unknown. Containers and hidden owners are outside coverage."), symbol: "network.slash")
+                EmptyState(title: search.isEmpty ? localized("No open ports found") : localized("No matches"), detail: localized("Amid can't see ports inside containers, or those of processes macOS keeps private."), symbol: "network.slash")
             } else {
                 Table(rows, selection: $selected, sortOrder: $sortOrder) {
-                    TableColumn("Port", value: \.portSort) { row in Text(String(row.port)).fontWeight(.semibold).monospacedDigit() }.width(60)
-                    TableColumn("Listener", value: \.listener) { row in Text(row.process.name).lineLimit(1) }.width(min: 100, ideal: 150)
-                    TableColumn("Project", value: \.projectName) { row in Text(row.projectName).lineLimit(1) }.width(min: 90, ideal: 130)
+                    TableColumn("Port", value: \.portSort) { row in Text(String(row.port)).fontWeight(.semibold).monospacedDigit() }.width(50)
+                    TableColumn("Process", value: \.listener) { row in Text(row.process.name).lineLimit(1) }.width(min: 90, ideal: 120)
+                    TableColumn("Project", value: \.projectName) { row in Text(row.projectName).lineLimit(1) }.width(min: 80, ideal: 110)
                     TableColumn("Addresses") { row in
                         VStack(alignment: .leading, spacing: 2) {
                             ForEach(row.endpoints) { endpoint in
-                                Text("\(endpoint.family) \(endpoint.address) · \(endpoint.scope)").font(.caption.monospaced())
+                                Text(verbatim: "\(endpoint.address) · \(endpoint.family) · \(portReach(endpoint.scope))").font(.caption.monospacedDigit()).lineLimit(1).truncationMode(.middle)
+                                    .help(Text(verbatim: "\(endpoint.family) \(endpoint.address)"))
                             }
                         }
-                    }.width(min: 170, ideal: 230)
-                    TableColumn("CPU (% of Mac)", value: \.cpuSort) { row in Text(macShare(row.process.cpuPercent, cores: cores)).monospacedDigit() }.width(min: 90, ideal: 100)
-                    TableColumn("Memory", value: \.memorySort) { row in Text(bytes(row.process.memoryBytes) + (row.process.memoryMethod == .rss ? " RSS" : "")).monospacedDigit() }.width(min: 80, ideal: 90)
-                    TableColumn("Owner") { row in Text("UID \(row.process.identity.uid) · PID \(row.process.identity.pid)").font(.caption.monospaced()) }.width(min: 110, ideal: 130)
+                    }.width(min: 160, ideal: 185)
+                    TableColumn("Memory", value: \.memorySort) { row in Text(bytes(row.process.memoryBytes) + (row.process.memoryMethod == .rss ? " RSS" : "")).monospacedDigit() }.width(min: 70, ideal: 75)
+                    TableColumn("PID", value: \.pidSort) { row in Text(String(row.process.identity.pid)).monospacedDigit() }.width(min: 50, ideal: 55)
                 }.frame(minHeight: 180, maxHeight: .infinity)
+                    // Return and double-click open what the button below opens.
+                    .contextMenu(forSelectionType: String.self) { ids in
+                        if let row = rows.first(where: { ids.contains($0.id) }) { Button("Show process") { model.selectedProcess = row.process } }
+                    } primaryAction: { ids in model.selectedProcess = rows.first { ids.contains($0.id) }?.process }
                 if let row = rows.first(where: { $0.id == selected }) {
                     HStack {
-                        Text("TCP \(row.port) · \(row.process.name) · \(row.projectName)").font(.callout)
+                        Text(verbatim: localizedFormat("%@ on port %@, %@", row.process.name, String(row.port), row.projectName)).font(.callout)
                         Spacer()
-                        Button("Inspect listener") { model.selectedProcess = row.process }.buttonStyle(.borderedProminent)
+                        Button("Show process") { model.selectedProcess = row.process }.buttonStyle(.borderedProminent)
                     }
                 }
             }
-            Text("Stop is offered only for supported development servers, after current ownership checks and your confirmation. Other listeners are read-only.")
+            Text("Amid can stop only development servers it recognizes, and asks you first.")
                 .font(.caption).foregroundStyle(.secondary)
         }.padding(24)
     }
@@ -318,12 +326,12 @@ struct ProcessDetail: View {
                     KeyValue(name: localized(process.memoryMethod.rawValue), value: bytes(process.memoryBytes))
                     KeyValue(name: localized("Executable"), value: process.executable)
                     KeyValue(name: localized("Project"), value: process.projectPath ?? "Unknown / inaccessible")
-                    Text("Grouping evidence").font(.headline)
+                    Text("Why it's in this group").font(.headline)
                     Text(process.groupingReason).font(.callout).textSelection(.enabled)
-                    Text("Listening endpoints").font(.headline)
+                    Text("Open ports").font(.headline)
                     if process.endpoints.isEmpty { Text("No endpoints observed · \(process.portAvailability.rawValue)").foregroundStyle(.secondary) }
                     ForEach(process.endpoints) { endpoint in
-                        Text("TCP \(endpoint.family) \(endpoint.address):\(endpoint.port) · \(endpoint.scope)").font(.callout.monospaced())
+                        Text(verbatim: "\(endpoint.address):\(endpoint.port) · \(endpoint.family) · \(portReach(endpoint.scope))").font(.callout.monospacedDigit()).textSelection(.enabled)
                     }
                     if live == nil {
                         Notice(title: localized("No current observation"), detail: localized("This identity is no longer in the latest accessible sample. It may have exited or become inaccessible. Values above are the last captured reading."), symbol: "clock.badge.questionmark")

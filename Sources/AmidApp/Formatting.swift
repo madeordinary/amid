@@ -14,7 +14,17 @@ func stopResultDetail(_ result: StopResult) -> String {
 
 func bytes(_ value: UInt64?) -> String {
     guard let value else { return localized("Unavailable") }
+    // ByteCountFormatter writes "1,003 MB" beside "1.28 GB".
+    if (1000 << 20..<1 << 30).contains(value) { return localizedFormat("%@ GB", (Double(value) / 1_073_741_824).formatted(.number.precision(.fractionLength(0...2)))) }
     return ByteCountFormatter.string(fromByteCount: Int64(clamping: value), countStyle: .memory)
+}
+/// Who can reach a listening port, from the address it is bound to.
+func portReach(_ scope: String) -> String {
+    switch scope {
+    case "Loopback": localized("this Mac only")
+    case "All interfaces": localized("your network too")
+    default: localized("one network address")
+    }
 }
 func percent(_ value: Double?) -> String {
     guard let value, value.isFinite else { return localized("Unavailable") }

@@ -16,14 +16,14 @@ struct OnboardingScreen: View {
                     Text("Welcome to Amid by Made Ordinary.").foregroundStyle(.secondary)
                 }
             }
-            Text("Amid connects observed processes to applications, accessible projects and listening ports. It works offline, without an account.").font(.body)
-            Notice(title: localized("Metadata, with a clear boundary"), detail: localized("Amid reads process identity, executable paths, resource counters, accessible working directories and project-marker existence. It never reads arguments, environment variables, source contents, prompts, credentials or network payloads."), symbol: "hand.raised")
+            Text("Amid shows what your coding agents, apps and projects are doing to your Mac. It works offline, without an account.").font(.body)
+            Notice(title: localized("What Amid reads"), detail: localized("Which programs run, where they are, the folder each one works in, its CPU and memory, and the ports it opens. Amid never reads your prompts, your code, a program's arguments or environment, passwords or network traffic."), symbol: "hand.raised")
             VStack(alignment: .leading, spacing: 12) {
-                Text("Choose your local history").font(.headline)
+                Text("How long should Amid keep history?").font(.headline)
                 Picker("History duration", selection: $retention) {
                     ForEach(HistoryRetention.allCases, id: \.rawValue) { option in Text(option == .week ? "7 days · recommended" : option.title).tag(option) }
                 }.pickerStyle(.segmented).labelsHidden().frame(height: 30)
-                Text(retention == .off ? "Off keeps a 15-minute memory ring only, cleared on lock or quit. Your preferences and aliases are encrypted locally." : "Only compact aggregates are retained, encrypted with a per-install Keychain key. Change retention or clear history at any time.")
+                Text(retention == .off ? "Amid keeps the last 15 minutes in memory only, and forgets them when you lock the screen or quit." : "History stays on this Mac, encrypted with a key in your Keychain. You can change this or clear it at any time.")
                     .font(.callout).foregroundStyle(.secondary)
             }
             VStack(alignment: .leading, spacing: 6) {
@@ -37,7 +37,7 @@ struct OnboardingScreen: View {
                     .font(.callout).foregroundStyle(.secondary)
             }
             HStack {
-                Text("Nothing is sampled before you continue.").font(.caption).foregroundStyle(.secondary)
+                Text("Amid measures nothing before you continue.").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button("Start observing") { Task { await model.acceptHistory(retention, updateChecks: updateChecks, launchAtLogin: launchAtLogin, notifications: notifications) } }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
             }
@@ -57,16 +57,16 @@ struct SettingsScreen: View {
         Form {
             if model.storeError != nil { StoreErrorNotice(model: model) }
             Section("History & privacy") {
-                Picker("Retain aggregate history", selection: Binding(get: { model.settings.retention ?? .week }, set: { choice in ask { $0.retention = choice } })) {
+                Picker("Keep history for", selection: Binding(get: { model.settings.retention ?? .week }, set: { choice in ask { $0.retention = choice } })) {
                     ForEach(HistoryRetention.allCases, id: \.rawValue) { option in Text(localized(option.title)).tag(option) }
                 }.disabled(model.settingsLocked)
-                KeyValue(name: localized("Encrypted storage"), value: bytes(UInt64(model.storageBytes)))
+                KeyValue(name: localized("Space used, encrypted"), value: bytes(UInt64(model.storageBytes)))
                 Toggle("Pause monitoring", isOn: Binding(get: { model.paused }, set: { _ in model.togglePause() })).disabled(model.settingsLocked)
                 HStack {
                     Button("Clear History…", role: .destructive) { clearConfirm = true }
                     Button("Preview diagnostics…") { showDiagnostics = true }
                 }
-                Text("Clear removes app-managed measurements, alerts, action records and caches. It preserves preferences and aliases. Exported files, backups and OS crash dumps remain outside this deletion.")
+                Text("Clearing deletes measurements, alerts and records of what you stopped. Your settings and the names you chose stay. It can't reach files you exported, backups or macOS crash reports.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Appearance & startup") {
@@ -75,7 +75,7 @@ struct SettingsScreen: View {
                 }.onChange(of: model.settings.numericMenuMetric) { _, _ in save() }
                 Toggle("Launch at login", isOn: Binding(get: { model.settings.launchAtLogin }, set: { enabled in Task { await model.launchAtLogin(enabled) } }))
                 Toggle("Deliver macOS notifications", isOn: Binding(get: { model.settings.notificationsEnabled }, set: { enabled in Task { await model.notifications(enabled) } }))
-                Text("In-app alerts work without notification permission. Denying permission does not disable monitoring.").font(.caption).foregroundStyle(.secondary)
+                Text("Alerts still show in Amid when notifications are off.").font(.caption).foregroundStyle(.secondary)
                 if model.updatesSupported {
                     Toggle("Check for updates weekly", isOn: Binding(get: { model.settings.updateChecks }, set: { model.settings.updateChecks = $0; save() }))
                         .disabled(model.settingsLoading)
@@ -109,16 +109,16 @@ struct SettingsScreen: View {
                         else { model.settings.alertEnabledRules.removeAll { $0 == category.rawValue } }; save()
                     })).help(ruleDescription(category))
                 }
-                Stepper("Startup capacity threshold: \(model.settings.diskThresholdBytes / 1073741824) GiB", value: Binding(get: { Int(model.settings.diskThresholdBytes / 1073741824) }, set: { model.settings.diskThresholdBytes = UInt64($0) * 1073741824; save() }), in: 1...500)
-                Text("Published durations, cooldown and recovery rules are listed in Alerts. Disabling a rule stops evaluation; retained events remain until their retention expires or you clear history.").font(.caption).foregroundStyle(.secondary)
+                Stepper("Alert when the startup disk has less than \(model.settings.diskThresholdBytes / 1073741824) GB free", value: Binding(get: { Int(model.settings.diskThresholdBytes / 1073741824) }, set: { model.settings.diskThresholdBytes = UInt64($0) * 1073741824; save() }), in: 1...500)
+                Text("The Alerts screen explains each one. Turning one off keeps the alerts you already have.").font(.caption).foregroundStyle(.secondary)
             }.disabled(model.settingsLocked)
-            Section("Projects, aliases & exclusions") {
-                Text("Rename a group or exclude it from saved history in Applications or Projects. Exclusions do not hide current live readings.").font(.callout).foregroundStyle(.secondary)
+            Section("Names, exclusions and project folders") {
+                Text("Rename an app or project, or exclude it from saved history, in Applications or Projects. What you exclude still shows while it runs.").font(.callout).foregroundStyle(.secondary)
                 ForEach(model.settings.aliases.keys.sorted(), id: \.self) { key in
                     HStack {
                         Text(model.settings.aliases[key] ?? "").font(.callout)
                         Spacer()
-                        Button("Remove alias") { model.settings.aliases.removeValue(forKey: key); save() }
+                        Button("Remove name") { model.settings.aliases.removeValue(forKey: key); save() }
                     }
                 }
                 ForEach(model.settings.excludedApplications.sorted(), id: \.self) { id in
@@ -128,8 +128,8 @@ struct SettingsScreen: View {
                     HStack { Text(model.alias(id, fallback: URL(fileURLWithPath: id).lastPathComponent)).lineLimit(1); Spacer(); Button("Include project") { ask(AppModel.exclusion(id, projects: true, excluded: false)) } }
                 }
                 HStack {
-                    TextField("Absolute project root boundary", text: $boundary).textFieldStyle(.roundedBorder)
-                    Button("Add root") {
+                    TextField("Project folder, such as /Users/you/work/site", text: $boundary).textFieldStyle(.roundedBorder)
+                    Button("Add folder") {
                         let url = URL(fileURLWithPath: boundary).standardizedFileURL
                         if boundary.hasPrefix("/") && !model.settings.projectBoundaries.contains(url.path) { model.settings.projectBoundaries.append(url.path); boundary = ""; save() }
                     }.disabled(!boundary.hasPrefix("/") || boundary == "/")
@@ -137,20 +137,20 @@ struct SettingsScreen: View {
                 ForEach(model.settings.projectBoundaries, id: \.self) { path in
                     HStack { Text(path).font(.caption.monospaced()); Spacer(); Button("Remove") { model.settings.projectBoundaries.removeAll { $0 == path }; save() } }
                 }
-                Text("Root boundaries resolve nested workspace attribution without opening source files. Separate worktree paths remain distinct.").font(.caption).foregroundStyle(.secondary)
+                Text("Add a folder when Amid groups a project inside another one too broadly. Amid doesn't open the files in it.").font(.caption).foregroundStyle(.secondary)
             }.disabled(model.settingsLocked)
-            Section("Sampling & units") {
-                Text("5 seconds in the background; 2 seconds in detail; 10 seconds on battery or elevated thermal state. Sleep, a locked screen and fast user switching stop collection; the time is shown as a gap. Wake starts fresh counter baselines.")
-                Text("CPU is shown as a share of this Mac (all logical cores = 100%) and as cores in use (one fully busy core = 1.00). Physical footprint is preferred; RSS fallback is labeled. Memory used is app + wired + compressed memory; memory pressure, not how full memory looks, drives warnings.")
-                Text("Local volumes are shown individually; shared APFS capacities are never added. Virtual network interfaces can overlap. GPU, temperatures, per-app I/O and container internals are outside this build's coverage.")
+            Section("How Amid measures") {
+                Text("Every 5 seconds, every 2 while you look at Amid, and every 10 on battery or when your Mac is hot. It stops while your Mac sleeps, is locked or shows another user, and History shows a break.")
+                Text("100% CPU means every core of this Mac is busy. Memory used is app, wired and compressed memory together. Memory pressure, not how full memory looks, decides when Amid warns you.")
+                Text("Amid doesn't measure the GPU, temperatures, disk or network use per app, or what runs inside a container.")
             }.font(.callout)
         }.formStyle(.grouped).disabled(model.settingsLoading)
             .confirmsHistoryDeletion($pendingDeletion, model: model)
             .sheet(isPresented: $showDiagnostics) { DiagnosticsScreen(model: model) }
-            .confirmationDialog("Clear app-managed history?", isPresented: $clearConfirm, titleVisibility: .visible) {
+            .confirmationDialog("Clear history?", isPresented: $clearConfirm, titleVisibility: .visible) {
                 Button("Clear History", role: .destructive) { Task { await model.clearHistory() } }
                 Button("Cancel", role: .cancel) {}
-            } message: { Text("Measurements, alerts, action records and in-memory caches will be removed. Preferences and aliases remain. This does not erase exports or backups.") }
+            } message: { Text("This deletes all measurements, alerts and records of what you stopped. Your settings and the names you chose stay. Exports and backups are not touched.") }
             .confirmationDialog("Nothing was cleared", isPresented: $model.clearRefused, titleVisibility: .visible) {
                 Button("Try Again") { Task { await model.clearHistory() } }
                 Button("Delete Everything and Start Over", role: .destructive) { Task { await model.clearHistory(resettingPreferences: true) } }
@@ -166,7 +166,7 @@ struct DiagnosticsScreen: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             Text("Review before exporting").font(.title2.weight(.semibold))
-            Text("These are the exact fields in the local JSON export. Aliases may contain names you chose; review them here. Nothing is uploaded.").foregroundStyle(.secondary)
+            Text("This is exactly what the exported file contains, including names you chose. Nothing is uploaded.").foregroundStyle(.secondary)
             ScrollView { Text(preview).font(.system(.caption, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
                 .padding(14).background(.background, in: RoundedRectangle(cornerRadius: 10))
             HStack {

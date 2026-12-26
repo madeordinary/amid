@@ -33,19 +33,16 @@
 "A little clarity for your Mac." = "A little clarity for your Mac.";
 
 /* HistoryScreen.swift:100 */
-"A recognized native listener observed continuously for two hours, with average CPU below 1% of one core over the last 30 minutes. In-app only; this does not mean unused or safe to stop." = "A recognized native listener observed continuously for two hours, with average CPU below 1% of one core over the last 30 minutes. In-app only; this does not mean unused or safe to stop.";
 
 /* GroupsScreen.swift:196 */
 "A signal requires a valid target and your confirmation. Active requests can be interrupted; no force-kill fallback is available." = "A signal requires a valid target and your confirmation. Active requests can be interrupted; no force-kill fallback is available.";
 
 /* SettingsScreen.swift:93 */
-"Absolute project root boundary" = "Absolute project root boundary";
 
 /* MainWindow.swift:106 */
 "Accessible processes will appear after sampling." = "Accessible processes will appear after sampling.";
 
 /* HistoryScreen.swift:75, MainWindow.swift:141, display labels */
-"Active" = "Active";
 
 /* HistoryScreen.swift:52, display labels */
 "Active pages" = "Active pages";
@@ -54,7 +51,6 @@
 "Active requests may be interrupted. Only the exact previewed identity receives one SIGTERM. No retry or force kill." = "Active requests may be interrupted. Only the exact previewed identity receives one SIGTERM. No retry or force kill.";
 
 /* SettingsScreen.swift:94 */
-"Add root" = "Add root";
 
 /* GroupsScreen.swift:120 */
 "Address" = "Address";
@@ -69,16 +65,13 @@
 "Amid" = "Amid";
 
 /* SettingsScreen.swift:16 */
-"Amid connects observed processes to applications, accessible projects and listening ports. It works offline, without an account." = "Amid connects observed processes to applications, accessible projects and listening ports. It works offline, without an account.";
 
 /* HistoryScreen.swift:30 */
-"Amid enforced its 250 MiB cap after retention and rollups. Older aggregates were removed." = "Amid enforced its 250 MiB cap after retention and rollups. Older aggregates were removed.";
 
 /* GroupsScreen.swift:111 */
 "Amid reads local socket metadata. It does not connect to services, inspect traffic or infer ownership from a port number." = "Amid reads local socket metadata. It does not connect to services, inspect traffic or infer ownership from a port number.";
 
 /* SettingsScreen.swift:17 */
-"Amid reads process identity, executable paths, resource counters, accessible working directories and project-marker existence. It never reads arguments, environment variables, source contents, prompts, credentials or network payloads." = "Amid reads process identity, executable paths, resource counters, accessible working directories and project-marker existence. It never reads arguments, environment variables, source contents, prompts, credentials or network payloads.";
 
 /* AppModel.swift:276 */
 "AmidFixture" = "AmidFixture";
@@ -102,10 +95,8 @@
 "Applications" = "Applications";
 
 /* HistoryScreen.swift:97 */
-"At least 1 GiB and 25% growth over 30 continuously observed minutes using a consistent memory method. This is not a leak diagnosis." = "At least 1 GiB and 25% growth over 30 continuously observed minutes using a consistent memory method. This is not a leak diagnosis.";
 
 /* HistoryScreen.swift:98 */
-"At least 1 GiB swap growth over 15 minutes while pressure is warning or critical. Swap alone does not establish trouble." = "At least 1 GiB swap growth over 15 minutes while pressure is warning or critical. Swap alone does not establish trouble.";
 
 /* HistoryScreen.swift:96 */
 "At least 25% of total logical CPU capacity on average for five minutes. Raw CPU uses 100% per logical core." = "At least 25% of total logical CPU capacity on average for five minutes. Raw CPU uses 100% per logical core.";
@@ -146,13 +137,11 @@
 "Choose export location…" = "Choose export location…";
 
 /* SettingsScreen.swift:19 */
-"Choose your local history" = "Choose your local history";
 
 /* MenuPanel.swift:16 */
 "Choose your local history preference to begin." = "Choose your local history preference to begin.";
 
 /* SettingsScreen.swift:110 */
-"Clear app-managed history?" = "Clear app-managed history?";
 
 /* SettingsScreen.swift:111 */
 "Clear History" = "Clear History";
@@ -161,7 +150,6 @@
 "Clear History…" = "Clear History…";
 
 /* SettingsScreen.swift:54 */
-"Clear removes app-managed measurements, alerts, action records and caches. It preserves preferences and aliases. Exported files, backups and OS crash dumps remain outside this deletion." = "Clear removes app-managed measurements, alerts, action records and caches. It preserves preferences and aliases. Exported files, backups and OS crash dumps remain outside this deletion.";
 
 /* MainWindow.swift:129 */
 "Compressed memory" = "Compressed memory";
@@ -218,10 +206,8 @@
 "Each mark represents a measured bucket. Height shows its average; whiskers retain the recorded range." = "Each mark represents a measured bucket. Height shows its average; whiskers retain the recorded range.";
 
 /* SettingsScreen.swift:48 */
-"Encrypted storage" = "Encrypted storage";
 
 /* HistoryScreen.swift:66 */
-"Evidence, not a diagnosis" = "Evidence, not a diagnosis";
 
 /* GroupsScreen.swift:63 */
 "Exclude from saved history" = "Exclude from saved history";
@@ -239,7 +225,6 @@
 "Free" = "Free";
 
 /* GroupsScreen.swift:171 */
-"Grouping evidence" = "Grouping evidence";
 
 /* AmidApp.swift:52 */
 "History" = "History";
@@ -260,10 +245,8 @@
 "Identity" = "Identity";
 
 /* SettingsScreen.swift:63 */
-"In-app alerts work without notification permission. Denying permission does not disable monitoring." = "In-app alerts work without notification permission. Denying permission does not disable monitoring.";
 
 /* GroupsScreen.swift:115 */
-"Inaccessible socket ownership remains unknown. Containers and hidden owners are outside coverage." = "Inaccessible socket ownership remains unknown. Containers and hidden owners are outside coverage.";
 
 /* MainWindow.swift:142 */
 "Inactive" = "Inactive";
@@ -275,7 +258,6 @@
 "Include project" = "Include project";
 
 /* GroupsScreen.swift:129 */
-"Inspect listener" = "Inspect listener";
 
 /* MainWindow.swift:157 */
 "Interface byte deltas only. Virtual interfaces may overlap; these rates are not added together." = "Interface byte deltas only. Virtual interfaces may overlap; these rates are not added together.";
@@ -293,19 +275,15 @@
 "Launch at login could not be changed. Review Login Items in System Settings." = "Launch at login could not be changed. Review Login Items in System Settings.";
 
 /* GroupsScreen.swift:119 */
-"Listener" = "Listener";
 
 /* GroupsScreen.swift:173 */
-"Listening endpoints" = "Listening endpoints";
 
 /* GroupsScreen.swift:111 */
 "Listening endpoints only" = "Listening endpoints only";
 
 /* AmidApp.swift:71 */
-"Listening TCP endpoints and the processes that own them." = "Listening TCP endpoints and the processes that own them.";
 
 /* HistoryScreen.swift:28 */
-"Live samples stay in a bounded 15-minute memory ring and are cleared on lock or quit. Choose retention in Settings to begin saving aggregates." = "Live samples stay in a bounded 15-minute memory ring and are cleared on lock or quit. Choose retention in Settings to begin saving aggregates.";
 
 /* HistoryScreen.swift:53, MainWindow.swift:131 */
 "Load · 1 / 5 / 15 min" = "Load · 1 / 5 / 15 min";
@@ -314,7 +292,6 @@
 "Local volumes" = "Local volumes";
 
 /* SettingsScreen.swift:107 */
-"Local volumes are shown individually; shared APFS capacities are never added. Virtual network interfaces can overlap. GPU, temperatures, per-app I/O and container internals are outside this build's coverage." = "Local volumes are shown individually; shared APFS capacities are never added. Virtual network interfaces can overlap. GPU, temperatures, per-app I/O and container internals are outside this build's coverage.";
 
 /* MainWindow.swift:22 */
 "Local. Private. On your Mac." = "Local. Private. On your Mac.";
@@ -323,7 +300,6 @@
 "Low observed CPU" = "Low observed CPU";
 
 /* AmidApp.swift:72 */
-"Measured activity, with coverage and gaps kept visible." = "Measured activity, with coverage and gaps kept visible.";
 
 /* MainWindow.swift:82 */
 "Measurements resume when monitoring is available. Missing readings are never shown as zero." = "Measurements resume when monitoring is available. Missing readings are never shown as zero.";
@@ -332,7 +308,6 @@
 "Measurements unavailable" = "Measurements unavailable";
 
 /* SettingsScreen.swift:113 */
-"Measurements, alerts, action records and in-memory caches will be removed. Preferences and aliases remain. This does not erase exports or backups." = "Measurements, alerts, action records and in-memory caches will be removed. Preferences and aliases remain. This does not erase exports or backups.";
 
 /* GroupsScreen.swift:32 */
 "Memory" = "Memory";
@@ -356,10 +331,8 @@
 "Menu bar metric" = "Menu bar metric";
 
 /* SettingsScreen.swift:17 */
-"Metadata, with a clear boundary" = "Metadata, with a clear boundary";
 
 /* HistoryScreen.swift:68 */
-"Missing or stale measurements do not trigger events. In-app alerts work without notification permission." = "Missing or stale measurements do not trigger events. In-app alerts work without notification permission.";
 
 /* Models.swift:10 */
 "Mixed footprint / RSS" = "Mixed footprint / RSS";
@@ -374,7 +347,6 @@
 "Monitoring paused" = "Monitoring paused";
 
 /* AmidApp.swift:70 */
-"Native workloads connected to accessible project roots." = "Native workloads connected to accessible project roots.";
 
 /* MainWindow.swift:157 */
 "Network interfaces" = "Network interfaces";
@@ -383,7 +355,6 @@
 "No current observation" = "No current observation";
 
 /* GroupsScreen.swift:115 */
-"No matching listeners observed" = "No matching listeners observed";
 
 /* MainWindow.swift:118, display labels */
 "No observed listeners" = "No observed listeners";
@@ -392,13 +363,11 @@
 "No project roots observed. Hidden or inaccessible working directories remain unattributed." = "No project roots observed. Hidden or inaccessible working directories remain unattributed.";
 
 /* HistoryScreen.swift:68 */
-"No recorded alerts" = "No recorded alerts";
 
 /* AppModel.swift:69 */
 "No sample yet" = "No sample yet";
 
 /* HistoryScreen.swift:32 */
-"No saved measurements in this range" = "No saved measurements in this range";
 
 /* display labels */
 "Normal" = "Normal";
@@ -407,7 +376,6 @@
 "Normalized CPU capacity" = "Normalized CPU capacity";
 
 /* SettingsScreen.swift:29 */
-"Nothing is sampled before you continue." = "Nothing is sampled before you continue.";
 
 /* AppModel.swift:229 */
 "Notification delivery failed. The event remains in Alerts." = "Notification delivery failed. The event remains in Alerts.";
@@ -422,13 +390,11 @@
 "Notifications, launch at login and update checks start off. You can choose notifications and launch at login in Settings. This local build makes no update requests." = "Notifications, launch at login and update checks start off. You can choose notifications and launch at login in Settings. This local build makes no update requests.";
 
 /* HistoryScreen.swift:75, display labels */
-"Observation interrupted" = "Observation interrupted";
 
 /* GroupsScreen.swift:34, display labels */
 "Observed" = "Observed";
 
 /* AmidApp.swift:69 */
-"Observed processes, grouped by their application evidence." = "Observed processes, grouped by their application evidence.";
 
 /* GroupsScreen.swift:165 */
 "Observed since" = "Observed since";
@@ -437,7 +403,6 @@
 "Off" = "Off";
 
 /* SettingsScreen.swift:23 */
-"Off keeps a 15-minute memory ring only, cleared on lock or quit. Your preferences and aliases are encrypted locally." = "Off keeps a 15-minute memory ring only, cleared on lock or quit. Your preferences and aliases are encrypted locally.";
 
 /* SettingsScreen.swift:64 */
 "Off · no update endpoint in this local build" = "Off · no update endpoint in this local build";
@@ -446,7 +411,6 @@
 "On battery" = "On battery";
 
 /* SettingsScreen.swift:23 */
-"Only compact aggregates are retained, encrypted with a per-install Keychain key. Change retention or clear history at any time." = "Only compact aggregates are retained, encrypted with a per-install Keychain key. Change retention or clear history at any time.";
 
 /* GroupsScreen.swift:197 */
 "Open Activity Monitor" = "Open Activity Monitor";
@@ -464,10 +428,8 @@
 "Overview" = "Overview";
 
 /* GroupsScreen.swift:123 */
-"Owner" = "Owner";
 
 /* GroupsScreen.swift:34, display labels */
-"Partial" = "Partial";
 
 /* MenuPanel.swift:32 */
 "Pause" = "Pause";
@@ -515,13 +477,10 @@
 "Projects & ports" = "Projects & ports";
 
 /* SettingsScreen.swift:77 */
-"Projects, aliases & exclusions" = "Projects, aliases & exclusions";
 
 /* SettingsScreen.swift:75 */
-"Published durations, cooldown and recovery rules are listed in Alerts. Disabling a rule stops evaluation; retained events remain until their retention expires or you clear history." = "Published durations, cooldown and recovery rules are listed in Alerts. Disabling a rule stops evaluation; retained events remain until their retention expires or you clear history.";
 
 /* HistoryScreen.swift:82 */
-"Published rules" = "Published rules";
 
 /* MenuPanel.swift:33 */
 "Quit" = "Quit";
@@ -533,7 +492,6 @@
 "Read-only process" = "Read-only process";
 
 /* HistoryScreen.swift:75, display labels */
-"Recovered" = "Recovered";
 
 /* AmidApp.swift:21 */
 "Refresh Now" = "Refresh Now";
@@ -545,10 +503,8 @@
 "Remove" = "Remove";
 
 /* SettingsScreen.swift:83 */
-"Remove alias" = "Remove alias";
 
 /* SettingsScreen.swift:78 */
-"Rename a group or exclude it from saved history in Applications or Projects. Exclusions do not hide current live readings." = "Rename a group or exclude it from saved history in Applications or Projects. Exclusions do not hide current live readings.";
 
 /* Models.swift:9 */
 "Resident size (RSS)" = "Resident size (RSS)";
@@ -566,7 +522,6 @@
 "Resume monitoring" = "Resume monitoring";
 
 /* SettingsScreen.swift:45 */
-"Retain aggregate history" = "Retain aggregate history";
 
 /* SettingsScreen.swift:123 */
 "Review before exporting" = "Review before exporting";
@@ -578,10 +533,8 @@
 "Review this server stop" = "Review this server stop";
 
 /* SettingsScreen.swift:102 */
-"Root boundaries resolve nested workspace attribution without opening source files. Separate worktree paths remain distinct." = "Root boundaries resolve nested workspace attribution without opening source files. Separate worktree paths remain distinct.";
 
 /* HistoryScreen.swift:66 */
-"Rules require sustained measurements. Notifications are limited to one per category and entity per hour. Exclude expected build or render workloads in Applications." = "Rules require sustained measurements. Notifications are limited to one per category and entity per hour. Exclude expected build or render workloads in Applications.";
 
 /* AppModel.swift:53 */
 "Sample stale" = "Sample stale";
@@ -590,7 +543,6 @@
 "Samples" = "Samples";
 
 /* SettingsScreen.swift:104 */
-"Sampling & units" = "Sampling & units";
 
 /* GroupsScreen.swift:62 */
 "Save name" = "Save name";
@@ -635,7 +587,6 @@
 "Startup available" = "Startup available";
 
 /* HistoryScreen.swift:99 */
-"Startup available capacity below your threshold (10 GiB by default) for five minutes." = "Startup available capacity below your threshold (10 GiB by default) for five minutes.";
 
 /* AlertEngine.swift:5 */
 "Startup capacity" = "Startup capacity";
@@ -650,7 +601,6 @@
 "Stop unavailable" = "Stop unavailable";
 
 /* HistoryScreen.swift:30 */
-"Storage cap shortened this history" = "Storage cap shortened this history";
 
 /* AmidApp.swift:73 */
 "Sustained changes worth a closer look." = "Sustained changes worth a closer look.";
@@ -680,7 +630,6 @@
 "Thermal state" = "Thermal state";
 
 /* SettingsScreen.swift:124 */
-"These are the exact fields in the local JSON export. Aliases may contain names you chose; review them here. Nothing is uploaded." = "These are the exact fields in the local JSON export. Aliases may contain names you chose; review them here. Nothing is uploaded.";
 
 /* GroupsScreen.swift:184 */
 "This bundled server may support one identity-bound SIGTERM after its running code, ownership, project and endpoints are validated. Review the exact target first." = "This bundled server may support one identity-bound SIGTERM after its running code, ownership, project and endpoints are validated. Review the exact target first.";
@@ -728,7 +677,6 @@
 "Warning" = "Warning";
 
 /* HistoryScreen.swift:95 */
-"Warning or critical pressure for 60 seconds. Recover after five minutes of normal pressure." = "Warning or critical pressure for 60 seconds. Recover after five minutes of normal pressure.";
 
 /* SettingsScreen.swift:13 */
 "Welcome to Amid by Made Ordinary." = "Welcome to Amid by Made Ordinary.";
@@ -788,16 +736,10 @@
 "Token-bound executable path validation failed." = "Token-bound executable path validation failed.";
 "Trusted executable metadata no longer matches; no signal sent." = "Trusted executable metadata no longer matches; no signal sent.";
 "Trusted fixture scope or endpoint ownership is incomplete." = "Trusted fixture scope or endpoint ownership is incomplete.";
-"%ld observed · %ld inaccessible · %ld enumerated" = "%ld observed · %ld inaccessible · %ld enumerated";
-"%@s actual cadence · %@" = "%@s actual cadence · %@";
 "Observation reset; review a new preview. No signal sent." = "Observation reset; review a new preview. No signal sent.";
 "SIGTERM was sent once; observation ended after reset. No retry." = "SIGTERM was sent once; observation ended after reset. No retry.";
-"Last 15 minutes · memory only" = "Last 15 minutes · memory only";
-"No observations in the memory window" = "No observations in the memory window";
 "No line is drawn across gaps. %ld raw observations in memory; cleared on lock or quit." = "No line is drawn across gaps. %ld raw observations in memory; cleared on lock or quit.";
 "No line is drawn across gaps. One-minute buckets through 24 hours; hourly buckets after that. %ld retained buckets." = "No line is drawn across gaps. One-minute buckets through 24 hours; hourly buckets after that. %ld retained buckets.";
-"Each mark is one observation from the memory window. Missing intervals remain gaps." = "Each mark is one observation from the memory window. Missing intervals remain gaps.";
-"No measurements in this interval. The processes shown are current observations." = "No measurements in this interval. The processes shown are current observations.";
 "Recorded CPU peak: %@ · memory peak: %@ · %ld records" = "Recorded CPU peak: %@ · memory peak: %@ · %ld records";
 "Monitoring is suspended; review after resuming." = "Monitoring is suspended; review after resuming.";
 "Preview expires after two minutes; an expired or changed target is refused." = "Preview expires after two minutes; an expired or changed target is refused.";
@@ -888,24 +830,14 @@
 "Software Update (softwareupdated)" = "Software Update (softwareupdated)";
 "%ld shown" = "%ld shown";
 "%@ of Mac (%@) · %@ · %@" = "%@ of Mac (%@) · %@ · %@";
-"Recorded CPU peak: %@ of Mac (%@) · memory peak: %@ · %ld records" = "Recorded CPU peak: %@ of Mac (%@) · memory peak: %@ · %ld records";
 "No project" = "No project";
 "CPU, cores in use" = "CPU, cores in use";
 "Background processes that have not used at least 1% of one core or 100 MB recently are saved together as this one row. An app or service is saved on its own once it becomes active, and installed apps and projects are always saved on their own." = "Background processes that have not used at least 1% of one core or 100 MB recently are saved together as this one row. An app or service is saved on its own once it becomes active, and installed apps and projects are always saved on their own.";
-"Sleep, lock and missing samples are gaps; no earlier activity is reconstructed." = "Sleep, lock and missing samples are gaps; no earlier activity is reconstructed.";
-"History begins after your choice. Sleep, quit and missing samples are gaps; no earlier activity is reconstructed. Quiet background processes are saved within Other quiet processes until they become active." = "History begins after your choice. Sleep, quit and missing samples are gaps; no earlier activity is reconstructed. Quiet background processes are saved within Other quiet processes until they become active.";
-"Each mark is a saved bucket: its average, with a line for the recorded range." = "Each mark is a saved bucket: its average, with a line for the recorded range.";
 "CPU average %@ of Mac; coverage %ld percent" = "CPU average %@ of Mac; coverage %ld percent";
 "% of Mac" = "% of Mac";
-"Memory, active pages" = "Memory, active pages";
-"System memory history records macOS active pages, not memory used." = "System memory history records macOS active pages, not memory used.";
-"Physical footprint, or RSS where macOS allows only that (see details)." = "Physical footprint, or RSS where macOS allows only that (see details).";
 "Memory average %@" = "Memory average %@";
-"GiB" = "GiB";
 "Swap used" = "Swap used";
-"Memory macOS moved to disk, with the pressure levels seen in each bucket." = "Memory macOS moved to disk, with the pressure levels seen in each bucket.";
 "Swap %@; pressure %@" = "Swap %@; pressure %@";
-"Measurement details" = "Measurement details";
 "CPU average" = "CPU average";
 "peak %@ of Mac" = "peak %@ of Mac";
 "Active memory average" = "Active memory average";
@@ -913,12 +845,6 @@
 "peak %@" = "peak %@";
 "Swap peak" = "Swap peak";
 "Pressure seen: %@" = "Pressure seen: %@";
-"No recorded gaps" = "No recorded gaps";
-"Gaps in %ld buckets · %@" = "Gaps in %ld buckets · %@";
-"Cadence %@" = "Cadence %@";
-"RSS fallback in %ld buckets" = "RSS fallback in %ld buckets";
-"Partial coverage in %ld buckets" = "Partial coverage in %ld buckets";
-"An application averages at least 25% of this Mac's total CPU (a quarter of all cores) for five minutes." = "An application averages at least 25% of this Mac's total CPU (a quarter of all cores) for five minutes.";
 "Saved history is unavailable" = "Saved history is unavailable";
 "Something needs attention" = "Something needs attention";
 "CPU" = "CPU";
@@ -997,7 +923,6 @@
 "Encrypted history could not be read. Unlock your login Keychain and try again." = "Encrypted history could not be read. Unlock your login Keychain and try again.";
 "All of these start off. You can change them in Settings." = "All of these start off. You can change them in Settings.";
 "Both start off. You can change them in Settings. This build makes no update requests." = "Both start off. You can change them in Settings. This build makes no update requests.";
-"5 seconds in the background; 2 seconds in detail; 10 seconds on battery or elevated thermal state. Sleep, a locked screen and fast user switching stop collection; the time is shown as a gap. Wake starts fresh counter baselines." = "5 seconds in the background; 2 seconds in detail; 10 seconds on battery or elevated thermal state. Sleep, a locked screen and fast user switching stop collection; the time is shown as a gap. Wake starts fresh counter baselines.";
 "Saved totals are included because one app or project can't be taken out of them afterwards." = "Saved totals are included because one app or project can't be taken out of them afterwards.";
 
 /* MemoryHolders.swift, AlertEngine.swift */
@@ -1074,13 +999,9 @@
 "Kind" = "Kind";
 "All" = "All";
 "Kind filter" = "Kind filter";
-"Cores" = "Cores";
-"Select a row to see its processes, grouping evidence and history." = "Select a row to see its processes, grouping evidence and history.";
 "History range beside process breakdown" = "History range beside process breakdown";
-"Missing intervals stay gaps. The processes shown are current observations; View history shows this same range with metric methods and coverage." = "Missing intervals stay gaps. The processes shown are current observations; View history shows this same range with metric methods and coverage.";
 "Search a port, process or project" = "Search a port, process or project";
 "Addresses" = "Addresses";
-"Stop is offered only for supported development servers, after current ownership checks and your confirmation. Other listeners are read-only." = "Stop is offered only for supported development servers, after current ownership checks and your confirmation. Other listeners are read-only.";
 "Amid does not read launch arguments. It cannot tell a development server from a model server, notebook or editor service running under the same runtime, so this declaration is yours. A process manager may restart the server." = "Amid does not read launch arguments. It cannot tell a development server from a model server, notebook or editor service running under the same runtime, so this declaration is yours. A process manager may restart the server.";
 "Stopping…" = "Stopping…";
 "CPU avg / max, % of Mac" = "CPU avg / max, % of Mac";
@@ -1099,7 +1020,97 @@
 "Install Update…" = "Install Update…";
 "Check Now" = "Check Now";
 "This build makes no update requests." = "This build makes no update requests.";
-"CPU is shown as a share of this Mac (all logical cores = 100%) and as cores in use (one fully busy core = 1.00). Physical footprint is preferred; RSS fallback is labeled. Memory used is app + wired + compressed memory; memory pressure, not how full memory looks, drives warnings." = "CPU is shown as a share of this Mac (all logical cores = 100%) and as cores in use (one fully busy core = 1.00). Physical footprint is preferred; RSS fallback is labeled. Memory used is app + wired + compressed memory; memory pressure, not how full memory looks, drives warnings.";
 "Nothing was cleared" = "Nothing was cleared";
 "Delete Everything and Start Over" = "Delete Everything and Start Over";
 "macOS won't give Amid the key to its history, usually because your login Keychain is locked. Unlock it and try again. If it never opens, you can start over instead: that also deletes your names, exclusions and every other setting." = "macOS won't give Amid the key to its history, usually because your login Keychain is locked. Unlock it and try again. If it never opens, you can start over instead: that also deletes your names, exclusions and every other setting.";
+"Find" = "Find";
+"%ld processes read, %ld that macOS keeps private or that just ended" = "%ld processes read, %ld that macOS keeps private or that just ended";
+"Updated %@, every %@ s" = "Updated %@, every %@ s";
+"%@ GB" = "%@ GB";
+"Search applications or processes" = "Search applications or processes";
+"Some of its processes couldn't be read, so its CPU and memory may be higher." = "Some of its processes couldn't be read, so its CPU and memory may be higher.";
+"No open ports found" = "No open ports found";
+"No matches" = "No matches";
+"Amid can't see ports inside containers, or those of processes macOS keeps private." = "Amid can't see ports inside containers, or those of processes macOS keeps private.";
+"%ld, some unread" = "%ld, some unread";
+"Highest CPU: %@ of this Mac (%@). Highest memory: %@." = "Highest CPU: %@ of this Mac (%@). Highest memory: %@.";
+"Read from macOS for %ld of %ld processes. Amid never connects to a port or looks at traffic." = "Read from macOS for %ld of %ld processes. Amid never connects to a port or looks at traffic.";
+"%@ on port %@, %@" = "%@ on port %@, %@";
+"Select a row to see its processes and history." = "Select a row to see its processes and history.";
+"Process" = "Process";
+"PID" = "PID";
+"Amid can stop only development servers it recognizes, and asks you first." = "Amid can stop only development servers it recognizes, and asks you first.";
+"Why it's in this group" = "Why it's in this group";
+"Open ports" = "Open ports";
+"Amid keeps the last 15 minutes in memory only, and forgets them when you lock the screen or quit. Choose how long to keep history in Settings." = "Amid keeps the last 15 minutes in memory only, and forgets them when you lock the screen or quit. Choose how long to keep history in Settings.";
+"Older history was removed to save space" = "Older history was removed to save space";
+"Amid never uses more than 250 MB for history, so it removed the oldest measurements." = "Amid never uses more than 250 MB for history, so it removed the oldest measurements.";
+"Nothing measured in the last 15 minutes" = "Nothing measured in the last 15 minutes";
+"Nothing saved in this range" = "Nothing saved in this range";
+"Nothing is measured while your Mac sleeps or is locked." = "Nothing is measured while your Mac sleeps or is locked.";
+"Nothing is measured while your Mac sleeps or is locked, or while Amid isn't running. Quiet background processes are saved together as Other quiet processes until they become active." = "Nothing is measured while your Mac sleeps or is locked, or while Amid isn't running. Quiet background processes are saved together as Other quiet processes until they become active.";
+"The line is the average, and the band runs from the lowest to the highest reading. Breaks are times nothing was measured." = "The line is the average, and the band runs from the lowest to the highest reading. Breaks are times nothing was measured.";
+"Active memory" = "Active memory";
+"Memory in recent use. It is lower than the memory used that Overview shows." = "Memory in recent use. It is lower than the memory used that Overview shows.";
+"What each process holds itself, or its resident memory where macOS gives only that." = "What each process holds itself, or its resident memory where macOS gives only that.";
+"GB" = "GB";
+"Memory macOS moved to disk. Color and shape show the highest memory pressure at the time." = "Memory macOS moved to disk. Color and shape show the highest memory pressure at the time.";
+"Every measurement in this range" = "Every measurement in this range";
+"Nothing missing between measurements" = "Nothing missing between measurements";
+"No alerts" = "No alerts";
+"Amid tells you here when something stays high for a while. A short spike is not an alert." = "Amid tells you here when something stays high for a while. A short spike is not an alert.";
+"When Amid alerts you" = "When Amid alerts you";
+"Memory pressure is at warning or critical for a minute. It ends after five normal minutes." = "Memory pressure is at warning or critical for a minute. It ends after five normal minutes.";
+"An app averages at least a quarter of this Mac's total CPU for five minutes." = "An app averages at least a quarter of this Mac's total CPU for five minutes.";
+"An app grows by at least 1 GB and a quarter of its size in 30 minutes. That alone doesn't mean it leaks." = "An app grows by at least 1 GB and a quarter of its size in 30 minutes. That alone doesn't mean it leaks.";
+"Swap grows by at least 1 GB in 15 minutes while memory pressure is at warning or critical." = "Swap grows by at least 1 GB in 15 minutes while memory pressure is at warning or critical.";
+"Free space on the startup disk stays under your limit for five minutes. The limit is 10 GB unless you change it in Settings." = "Free space on the startup disk stays under your limit for five minutes. The limit is 10 GB unless you change it in Settings.";
+"A development server has been open for two hours and used almost no CPU in the last 30 minutes. It may still be in use, so Amid only lists it here and sends no notification." = "A development server has been open for two hours and used almost no CPU in the last 30 minutes. It may still be in use, so Amid only lists it here and sends no notification.";
+"%@ not measured, in %ld places" = "%@ not measured, in %ld places";
+"Measured every %@" = "Measured every %@";
+"Resident memory (RSS) in %ld rows" = "Resident memory (RSS) in %ld rows";
+"Some processes unread in %ld rows" = "Some processes unread in %ld rows";
+"Began %@, last seen %@" = "Began %@, last seen %@";
+"Last 15 minutes, not saved" = "Last 15 minutes, not saved";
+"An alert reports what was measured. It doesn't tell you what is wrong. You get at most one notification an hour for the same thing. If heavy work is normal for an app, exclude it in Applications." = "An alert reports what was measured. It doesn't tell you what is wrong. You get at most one notification an hour for the same thing. If heavy work is normal for an app, exclude it in Applications.";
+"What Amid reads" = "What Amid reads";
+"Which programs run, where they are, the folder each one works in, its CPU and memory, and the ports it opens. Amid never reads your prompts, your code, a program's arguments or environment, passwords or network traffic." = "Which programs run, where they are, the folder each one works in, its CPU and memory, and the ports it opens. Amid never reads your prompts, your code, a program's arguments or environment, passwords or network traffic.";
+"Space used, encrypted" = "Space used, encrypted";
+"Amid shows what your coding agents, apps and projects are doing to your Mac. It works offline, without an account." = "Amid shows what your coding agents, apps and projects are doing to your Mac. It works offline, without an account.";
+"How long should Amid keep history?" = "How long should Amid keep history?";
+"Amid measures nothing before you continue." = "Amid measures nothing before you continue.";
+"Keep history for" = "Keep history for";
+"Clearing deletes measurements, alerts and records of what you stopped. Your settings and the names you chose stay. It can't reach files you exported, backups or macOS crash reports." = "Clearing deletes measurements, alerts and records of what you stopped. Your settings and the names you chose stay. It can't reach files you exported, backups or macOS crash reports.";
+"Alerts still show in Amid when notifications are off." = "Alerts still show in Amid when notifications are off.";
+"The Alerts screen explains each one. Turning one off keeps the alerts you already have." = "The Alerts screen explains each one. Turning one off keeps the alerts you already have.";
+"Names, exclusions and project folders" = "Names, exclusions and project folders";
+"Rename an app or project, or exclude it from saved history, in Applications or Projects. What you exclude still shows while it runs." = "Rename an app or project, or exclude it from saved history, in Applications or Projects. What you exclude still shows while it runs.";
+"Remove name" = "Remove name";
+"Project folder, such as /Users/you/work/site" = "Project folder, such as /Users/you/work/site";
+"Add folder" = "Add folder";
+"Add a folder when Amid groups a project inside another one too broadly. Amid doesn't open the files in it." = "Add a folder when Amid groups a project inside another one too broadly. Amid doesn't open the files in it.";
+"How Amid measures" = "How Amid measures";
+"Every 5 seconds, every 2 while you look at Amid, and every 10 on battery or when your Mac is hot. It stops while your Mac sleeps, is locked or shows another user, and History shows a break." = "Every 5 seconds, every 2 while you look at Amid, and every 10 on battery or when your Mac is hot. It stops while your Mac sleeps, is locked or shows another user, and History shows a break.";
+"100% CPU means every core of this Mac is busy. Memory used is app, wired and compressed memory together. Memory pressure, not how full memory looks, decides when Amid warns you." = "100% CPU means every core of this Mac is busy. Memory used is app, wired and compressed memory together. Memory pressure, not how full memory looks, decides when Amid warns you.";
+"Amid doesn't measure the GPU, temperatures, disk or network use per app, or what runs inside a container." = "Amid doesn't measure the GPU, temperatures, disk or network use per app, or what runs inside a container.";
+"Clear history?" = "Clear history?";
+"This deletes all measurements, alerts and records of what you stopped. Your settings and the names you chose stay. Exports and backups are not touched." = "This deletes all measurements, alerts and records of what you stopped. Your settings and the names you chose stay. Exports and backups are not touched.";
+"This is exactly what the exported file contains, including names you chose. Nothing is uploaded." = "This is exactly what the exported file contains, including names you chose. Nothing is uploaded.";
+"Port %@" = "Port %@";
+"No open ports" = "No open ports";
+"Some ports can't be read" = "Some ports can't be read";
+"Nothing measured in this time." = "Nothing measured in this time.";
+"Nothing saved in this time. Quiet background processes are saved together as Other quiet processes." = "Nothing saved in this time. Quiet background processes are saved together as Other quiet processes.";
+"Over" = "Over";
+"No longer watched" = "No longer watched";
+"Happening now" = "Happening now";
+"Amid keeps the last 15 minutes in memory only, and forgets them when you lock the screen or quit." = "Amid keeps the last 15 minutes in memory only, and forgets them when you lock the screen or quit.";
+"History stays on this Mac, encrypted with a key in your Keychain. You can change this or clear it at any time." = "History stays on this Mac, encrypted with a key in your Keychain. You can change this or clear it at any time.";
+"Alert when the startup disk has less than %lld GB free" = "Alert when the startup disk has less than %lld GB free";
+"this Mac only" = "this Mac only";
+"your network too" = "your network too";
+"one network address" = "one network address";
+"No projects yet" = "No projects yet";
+"Nothing to show yet" = "Nothing to show yet";
+"Amid finds projects from the folder each process works in, when macOS lets it see that folder. You can add a folder in Settings." = "Amid finds projects from the folder each process works in, when macOS lets it see that folder. You can add a folder in Settings.";
+"Apps appear after the first measurement. Amid can't show processes that macOS keeps private." = "Apps appear after the first measurement. Amid can't show processes that macOS keeps private.";

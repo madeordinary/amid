@@ -47,6 +47,10 @@ struct AmidCommands: Commands {
     var body: some Commands {
         CommandGroup(replacing: .newItem) {}
         CommandGroup(replacing: .appSettings) { Button("Settings…") { show(.settings) }.keyboardShortcut(",", modifiers: .command) }
+        CommandGroup(after: .pasteboard) {
+            Divider()
+            Button("Find") { show(model.destination); model.requestSearch() }.keyboardShortcut("f", modifiers: .command).disabled(!model.destination.hasSearch)
+        }
         CommandMenu("Monitor") {
             Button(model.paused ? localized("Resume Monitoring") : localized("Pause Monitoring")) { model.togglePause() }
                 .keyboardShortcut("p", modifiers: [.command, .shift]).disabled(model.settingsLocked)
@@ -137,15 +141,16 @@ enum Destination: String, CaseIterable, Identifiable {
         case .settings: "slider.horizontal.3"
         }
     }
+    var hasSearch: Bool { [.applications, .projects, .ports].contains(self) }
     var shortcut: KeyEquivalent { KeyEquivalent(Character(String(Self.allCases.firstIndex(of: self)! + 1))) }
     var subtitle: String {
         let key: String = switch self {
         case .overview: "A clear view of what your Mac is doing."
         case .agents: "Each running agent and everything it started."
-        case .applications: "Observed processes, grouped by their application evidence."
-        case .projects: "Native workloads connected to accessible project roots."
-        case .ports: "Listening TCP endpoints and the processes that own them."
-        case .history: "Measured activity, with coverage and gaps kept visible."
+        case .applications: "Every program Amid can read, grouped by app."
+        case .projects: "What runs in each of your project folders."
+        case .ports: "Open ports on this Mac and the process behind each one."
+        case .history: "What was measured, with breaks where nothing was."
         case .alerts: "Sustained changes worth a closer look."
         case .settings: "Your data, your defaults."
         }
