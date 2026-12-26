@@ -1,6 +1,6 @@
 """Add a finished release to Amid's signed update feed.
 
-Usage: AMID_TEAM_ID=<team> make-appcast.py <release directory from dmg.sh> --notes "Plain-text notes"
+Usage: AMID_TEAM_ID=<team> make-appcast.py <release directory from dmg.sh> --notes "Markdown notes"
                        [--feed appcast.xml] [--download-base URL]
 
 Signs the release disk image, Amid.dmg (the file people download), with Amid's own update key (Keychain account
@@ -141,7 +141,8 @@ def main():
     ET.SubElement(item, f"{{{SPARKLE}}}minimumSystemVersion").text = info["LSMinimumSystemVersion"]
     if channel_name == "preview":
         ET.SubElement(item, f"{{{SPARKLE}}}channel").text = "preview"
-    ET.SubElement(item, "description", {f"{{{SPARKLE}}}descriptionFormat": "plain-text"}).text = args.notes
+    # Sparkle reads sparkle:format and shows a description without it as HTML, which joins every line into one paragraph.
+    ET.SubElement(item, "description", {f"{{{SPARKLE}}}format": "markdown"}).text = args.notes
     ET.SubElement(item, "enclosure", {
         "url": f"{base}/{archive.name}", "length": str(archive.stat().st_size),
         "type": "application/octet-stream", f"{{{SPARKLE}}}edSignature": signature,

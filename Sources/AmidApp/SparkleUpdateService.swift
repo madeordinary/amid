@@ -87,7 +87,7 @@ final class SparkleUpdateService: NSObject, UpdateService, SPUUpdaterDelegate {
 
     func feedURLString(for updater: SPUUpdater) -> String? { feed }
 
-    /// Notes are inline plain text in the signed feed; Sparkle never fetches a notes page.
+    /// Notes are inline Markdown in the signed feed; Sparkle never fetches a notes page.
     func updater(_ updater: SPUUpdater, shouldDownloadReleaseNotesForUpdate updateItem: SUAppcastItem) -> Bool { false }
 
     /// Refuses Sparkle's scheduled background checks outright; only Amid's own calls reach the network.
