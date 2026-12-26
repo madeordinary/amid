@@ -288,7 +288,7 @@ struct OverviewScreen: View {
     }
     private func spoken(_ agent: OverviewPresentation.AgentLine) -> String {
         [localizedFormat("Running for %@", agent.running), agent.quiet.map { localizedFormat("quiet %@", $0) }, localizedFormat("CPU %@ of Mac", agent.spokenCPU),
-         localizedFormat("Memory %@", agent.memory), agent.ports.map { localizedFormat("Ports %@", $0) } ?? localized(agent.portsRead ? "No ports opened" : "Some ports can't be read")].compactMap { $0 }.joined(separator: ", ")
+         localizedFormat("Memory %@", agent.memory), agent.ports.map { localizedFormat("Ports %@", $0) } ?? localized(agent.portsRead ? "No server ports" : "Some ports can't be read")].compactMap { $0 }.joined(separator: ", ")
     }
 
     // MARK: Memory and CPU

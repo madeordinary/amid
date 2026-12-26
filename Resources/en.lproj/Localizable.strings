@@ -913,7 +913,7 @@
 "CPU %@ of Mac" = "CPU %@ of Mac";
 "Memory %@" = "Memory %@";
 "Ports %@" = "Ports %@";
-"No ports opened" = "No ports opened";
+"No server ports" = "No server ports";
 "%@, started %@" = "%@, started %@";
 "at %@" = "at %@";
 "on %@" = "on %@";

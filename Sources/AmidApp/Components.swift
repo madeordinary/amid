@@ -57,7 +57,7 @@ struct Notice: View {
     var symbol: String = "info.circle"
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: symbol).foregroundStyle(.secondary).padding(.top, 2)
+            Image(systemName: symbol).foregroundStyle(.secondary).padding(.top, 2).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 5) {
                 Text(verbatim: title).font(.subheadline.weight(.semibold))
                 Text(verbatim: detail).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
@@ -65,7 +65,8 @@ struct Notice: View {
             }
             Spacer(minLength: 0)
         }.padding(14).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
-        .accessibilityElement(children: .ignore).accessibilityLabel(title).accessibilityValue(detail)
+        // Combined, not a label with a value: a view with no control in it never passes its value on to VoiceOver.
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -123,7 +124,7 @@ struct KeyValue: View {
             Text(verbatim: name).foregroundStyle(.secondary)
             Spacer()
             Text(verbatim: value).multilineTextAlignment(.trailing).textSelection(.enabled)
-        }.font(.callout).accessibilityElement(children: .ignore).accessibilityLabel(name).accessibilityValue(value)
+        }.font(.callout).accessibilityElement(children: .combine)
     }
 }
 
