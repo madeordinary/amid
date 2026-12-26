@@ -347,6 +347,21 @@ final class BoundaryTests: XCTestCase, @unchecked Sendable {
     }
 
     // MARK: Agents, folders and Stop
+    func testAProcessThatMovesIntoAnExcludedProjectIsNoticedAtOnce() async throws {
+        for name in ["a", "b"] { try FileManager.default.createDirectory(at: directory.appendingPathComponent(name), withIntermediateDirectories: true) }
+        // Not sh, which becomes bash: a process that runs another program is read again anyway.
+        let child = Process(); child.executableURL = URL(fileURLWithPath: "/bin/bash"); child.currentDirectoryURL = directory.appendingPathComponent("a")
+        child.arguments = ["-c", "until [ -e ../go ]; do sleep 0.02; done; cd ../b; : > ../moved; while :; do sleep 0.05; done"]
+        try child.run(); defer { child.terminate(); child.waitUntilExit() }
+        // Nothing is due for a refresh by itself.
+        let sampler = Sampler(mode: .incremental(metadataRefresh: 1e6, youngProcessAge: 0, idleRefresh: 1e6)), pid = child.processIdentifier
+        func folder(following: Bool) async -> String? { await sampler.sample(followingFolders: following).processes.first { $0.identity.pid == pid }?.workingDirectory.map { ($0 as NSString).lastPathComponent } }
+        var now = await folder(following: true); XCTAssertEqual(now, "a")
+        FileManager.default.createFile(atPath: directory.appendingPathComponent("go").path, contents: nil)
+        for _ in 0..<500 where !FileManager.default.fileExists(atPath: directory.appendingPathComponent("moved").path) { try await Task.sleep(for: .milliseconds(10)) }
+        now = await folder(following: false); XCTAssertEqual(now, "a", "Folders are otherwise read again later")
+        now = await folder(following: true); XCTAssertEqual(now, "b")
+    }
     func testAnAgentThatCannotBeReadHasNotEnded() {
         var tracker = AgentTracker(); let start = Date(), agent = process(10, "claude", project: "/w/a", runtime: "Claude Code CLI"), server = process(11, "node", parent: 10, project: "/w/a")
         XCTAssertEqual(tracker.observe(snapshot(start, [agent, server])).sessions.count, 1)

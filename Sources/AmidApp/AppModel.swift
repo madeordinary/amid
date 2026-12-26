@@ -421,11 +421,11 @@ final class AppModel {
         let collectionToken = pipelineProfile?.begin(.collection)
         var collected: Snapshot
         if pipelineProfile?.isMeasuring == true {
-            let result = await sampler.profiledSample(cadence: requestedCadence, projectBoundaries: settings.projectBoundaries)
+            let result = await sampler.profiledSample(cadence: requestedCadence, projectBoundaries: settings.projectBoundaries, followingFolders: !settings.excludedProjects.isEmpty)
             collected = result.snapshot
             pipelineProfile?.recordCollectionThread(result.measurement)
             pipelineProfile?.recordSamplerBreakdown(result.breakdown)
-        } else { collected = await sampler.sample(cadence: requestedCadence, projectBoundaries: settings.projectBoundaries) }
+        } else { collected = await sampler.sample(cadence: requestedCadence, projectBoundaries: settings.projectBoundaries, followingFolders: !settings.excludedProjects.isEmpty) }
         pipelineProfile?.end(collectionToken)
         guard activeGeneration == generation, !sleeping, !locked, !paused else { await sampler.resetBaselines(); return }
         collected.expectedCadence = requestedCadence

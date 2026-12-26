@@ -129,19 +129,21 @@ public actor Sampler {
     /// The next sample reads every process's folder, project and ports again. CPU is still measured since the last one.
     public func rereadDetails() { projectCache = nil; for entry in tracked.values { entry.metadata?.refreshed = -.infinity } }
     /// Verification-only synchronous own-current-thread attribution; sampling behavior is unchanged.
-    public func profiledSample(cadence: Double = 5, projectBoundaries: [String] = []) -> (snapshot: Snapshot, measurement: OwnCurrentThreadMeasurement.Report, breakdown: SamplerProfile.Report) {
+    public func profiledSample(cadence: Double = 5, projectBoundaries: [String] = [], followingFolders: Bool = false) -> (snapshot: Snapshot, measurement: OwnCurrentThreadMeasurement.Report, breakdown: SamplerProfile.Report) {
         let measurement = OwnCurrentThreadMeasurement()
         let profile = SamplerProfile(measurement: measurement)
-        let snapshot = sample(cadence: cadence, projectBoundaries: projectBoundaries, profile: profile)
+        let snapshot = sample(cadence: cadence, projectBoundaries: projectBoundaries, followingFolders: followingFolders, profile: profile)
         return (snapshot, measurement.report(), profile.finish())
     }
-    public func sample(cadence: Double = 5, projectBoundaries: [String] = []) -> Snapshot {
-        sample(cadence: cadence, projectBoundaries: projectBoundaries, profile: nil)
+    /// `followingFolders` notices at once when a process moves to another folder, not at its next refresh: while a project is
+    /// excluded, nothing measured inside it may be saved under the project the process came from.
+    public func sample(cadence: Double = 5, projectBoundaries: [String] = [], followingFolders: Bool = false) -> Snapshot {
+        sample(cadence: cadence, projectBoundaries: projectBoundaries, followingFolders: followingFolders, profile: nil)
     }
-    private func sample(cadence: Double, projectBoundaries: [String], profile: SamplerProfile?) -> Snapshot {
+    private func sample(cadence: Double, projectBoundaries: [String], followingFolders: Bool, profile: SamplerProfile?) -> Snapshot {
         profile?.begin(.enumeration)
         let start = ProcessInfo.processInfo.systemUptime
-        let date = Date()
+        let date = Date(), steady = ClockWatch.Reading.now().steady
         initializeCollectionResources()
         guard let bootID else { profile?.end(.enumeration); return Snapshot(timestamp: date, cadence: cadence, expectedCadence: cadence, availability: .unavailable) }
         var policy: (metadataRefresh: Double, youngProcessAge: Double, idleRefresh: Double)?
@@ -205,7 +207,8 @@ public actor Sampler {
                 if status == 1, known.imageHigh == usage.image_hi, known.imageLow == usage.image_lo {
                     let age = start - known.refreshed
                     let due = age >= policy.metadataRefresh || date.timeIntervalSince1970 - Double(row.seconds) < policy.youngProcessAge
-                    if !due || (usage.cpu == known.cpu && age < policy.idleRefresh) {
+                    let still = usage.cpu == known.cpu
+                    if (!due || (still && age < policy.idleRefresh)) && (still || !followingFolders || amid_in_folder(pid, known.sample.workingDirectory ?? "") == 1) {
                         var sample = known.sample
                         sample.parentPID = row.parent; sample.cpuPercent = prior.percent(usage.cpu, at: start)
                         sample.memoryBytes = usage.memory; sample.memoryMethod = .footprint
@@ -269,7 +272,7 @@ public actor Sampler {
             if raw.cpu_known != 1 { entry.cpu = nil }
             let endpoints = Self.endpoints(ports.prefix(Int(portCount)))
             let portAvailability: Availability = portStatus == 1 ? .available : portStatus == 2 ? .denied : .unavailable
-            var sample = ProcessSample(identity: identity, parentPID: raw.parent, executable: executable, name: name, runtime: runtime, cpuPercent: cpu, memoryBytes: raw.memory_method == 0 ? nil : raw.memory, memoryMethod: raw.memory_method == 1 ? .footprint : raw.memory_method == 2 ? .rss : .unavailable, workingDirectory: cwd, projectPath: project, applicationID: app.0, applicationName: app.1, groupingReason: app.2, endpoints: endpoints, portAvailability: portAvailability, observedSince: entry.seen)
+            var sample = ProcessSample(identity: identity, parentPID: raw.parent, executable: executable, name: name, runtime: runtime, cpuPercent: cpu, memoryBytes: raw.memory_method == 0 ? nil : raw.memory, memoryMethod: raw.memory_method == 1 ? .footprint : raw.memory_method == 2 ? .rss : .unavailable, workingDirectory: cwd, projectPath: project, applicationID: app.0, applicationName: app.1, groupingReason: app.2, endpoints: endpoints, portAvailability: portAvailability, observedSince: entry.seen, program: counters.image_hi == 0 ? nil : counters.image_hi)
             if let policy {
                 if let old { sample.shareDetails(with: old) }
                 // First reads are backdated by a per-process fraction so cached processes do not all refresh together.
@@ -297,6 +300,7 @@ public actor Sampler {
         if policy != nil, let epoch = projectCache?.epoch { projectCache = (epoch, projectsByCWD, markerCache) }
         let system = collectSystem(time: start, profile: profile)
         var snapshot = Snapshot(timestamp: date, system: system, processes: processes, enumeratedCount: count, inaccessibleCount: inaccessible, duration: ProcessInfo.processInfo.systemUptime - start, cadence: cadence, expectedCadence: cadence, availability: .available, notes: ["CPU is percent of one logical core; first samples and reset counters are unknown.", "Project attribution uses explicit containing roots or marker existence within twelve ancestors.", "Application grouping uses outer bundle path or exact executable path; ancestry is not inferred."])
+        snapshot.steadyTime = steady
         if !ownUnread.isEmpty { snapshot.unread = ownUnread }
         if !stillUnreadable.isEmpty { snapshot.unreadParents = stillUnreadable.mapValues(\.parent) }
         return snapshot

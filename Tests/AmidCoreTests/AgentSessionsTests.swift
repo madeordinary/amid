@@ -103,6 +103,43 @@ final class AgentSessionsTests: XCTestCase, @unchecked Sendable {
             XCTAssertEqual(activity.sessions.map { pids($0.processes) }, [[100, 101]], "\(second)"); XCTAssertTrue(activity.leftovers.isEmpty)
         }
     }
+    func testADetachedServerThatCannotBeReadForAMomentKeepsItsAgent() {
+        var tracker = AgentTracker(); let server = process(101, port: 3000)
+        _ = tracker.observe(snapshot(0, [claude(100), process(101, parent: 100, port: 3000), process(102, parent: 100)]))
+        _ = tracker.observe(snapshot(5, [claude(100), server, process(102)]))
+        var missed = snapshot(10, [claude(100), process(102)]); missed.unread = [server.identity]
+        let during = tracker.observe(missed).sessions
+        XCTAssertEqual(during.map { pids($0.processes) }, [[100, 102]]); XCTAssertEqual(during.first?.unreadCount, 1, "It still runs, so the totals are at least these")
+        XCTAssertEqual(tracker.observe(snapshot(15, [claude(100), server, process(102)])).sessions.map { pids($0.processes) }, [[100, 101, 102]])
+        // The agent ends, and then nothing of it can be read for a while.
+        _ = tracker.observe(snapshot(20, [server])); missed = snapshot(25, [process(900)]); missed.unread = [server.identity]
+        XCTAssertTrue(tracker.observe(missed).leftovers.isEmpty)
+        let left = tracker.observe(snapshot(620, [server])).leftovers
+        XCTAssertEqual(left.map { pids($0.processes) }, [[101]]); XCTAssertEqual(left.first?.endedBy, base.addingTimeInterval(20))
+        _ = tracker.observe(snapshot(625, [])); XCTAssertTrue(tracker.observe(snapshot(630, [server])).leftovers.isEmpty, "Neither read nor running: it has ended")
+    }
+    func testAnAgentThatBecomesAnotherProgramHasEnded() {
+        for (program, stays) in [(UInt64(7), true), (8, false), (nil, true)] {
+            var tracker = AgentTracker(); var agent = claude(100); agent.program = 7
+            _ = tracker.observe(snapshot(0, [agent, process(101, parent: 100)]))
+            agent.runtime = nil; agent.program = program
+            for second in [5.0, 300] {
+                let activity = tracker.observe(snapshot(second, [agent, process(101, parent: 100)]))
+                XCTAssertEqual(activity.sessions.count, stays ? 1 : 0, "\(String(describing: program))"); XCTAssertTrue(activity.leftovers.isEmpty)
+            }
+            let left = tracker.observe(snapshot(605, [agent, process(101, parent: 100)])).leftovers
+            XCTAssertEqual(left.map { pids($0.processes) }, stays ? [] : [[100, 101]], "\(String(describing: program))")
+        }
+    }
+    func testSettingTheClockAheadLeavesNothingOver() {
+        var tracker = AgentTracker(); let server = process(101)
+        /// `passed` seconds after the start, with the Mac's clock `ahead`.
+        func sample(_ passed: Double, ahead: Double = 0, _ processes: [ProcessSample]) -> Snapshot { var value = snapshot(passed + ahead, processes); value.steadyTime = 50_000 + passed; return value }
+        _ = tracker.observe(sample(0, [claude(100), process(101, parent: 100)])); _ = tracker.observe(sample(5, [server]))
+        XCTAssertTrue(tracker.observe(sample(10, ahead: 660, [server])).leftovers.isEmpty, "Eleven minutes by the clock, five seconds in fact")
+        XCTAssertTrue(tracker.observe(sample(600, ahead: -3600, [server])).leftovers.isEmpty)
+        XCTAssertEqual(tracker.observe(sample(605, ahead: -3600, [server])).leftovers.count, 1)
+    }
     func testAFailedReadingEndsNothingAndResetForgetsEverything() {
         var tracker = AgentTracker()
         _ = tracker.observe(snapshot(0, [claude(100), process(101, parent: 100)]))
@@ -193,6 +230,15 @@ final class AgentQuietTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(observe(&tracker, 70, idle)?.quietSince, base.addingTimeInterval(70))
         XCTAssertNil(observe(&tracker, 75, [], .unavailable)); XCTAssertEqual(observe(&tracker, 80, idle)?.quietSince, base.addingTimeInterval(70), "One failed sample is not work")
         XCTAssertNil(observe(&tracker, 85, idle, unread: [900: 100])?.quietSince, "What it started may be busy")
+    }
+    func testQuietStartsAgainWhenTheClockIsSet() {
+        var tracker = AgentTracker(); let idle = [process(100, agent: true)]
+        func observe(_ passed: Double, ahead: Double) -> Date? {
+            var snapshot = Snapshot(timestamp: base.addingTimeInterval(passed + ahead), processes: idle, cadence: 5, expectedCadence: 5, availability: .available); snapshot.steadyTime = 50_000 + passed
+            return tracker.observe(snapshot).sessions.first?.quietSince
+        }
+        _ = observe(0, ahead: 0); XCTAssertEqual(observe(5, ahead: 0), base); XCTAssertEqual(observe(10, ahead: 0.2), base, "macOS corrects its clock a little all the time")
+        XCTAssertEqual(observe(15, ahead: 660), base.addingTimeInterval(675)); XCTAssertEqual(observe(20, ahead: 660), base.addingTimeInterval(675))
     }
     func testQuietStartsAgainAfterTheAgentItselfCouldNotBeRead() {
         var tracker = AgentTracker(); let agent = process(100, agent: true), child = process(101, parent: 100)

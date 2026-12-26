@@ -58,10 +58,11 @@ public struct ProcessSample: Codable, Sendable, Identifiable {
         var endpoints: [Endpoint]
         var portAvailability: Availability
         var observedSince: Date
+        var program: UInt64?
         /// Byte for byte, not Swift's canonical string equality: a changed name must never keep its old spelling.
         func isIdentical(to other: Details) -> Bool {
             func same(_ a: String?, _ b: String?) -> Bool { if let a, let b { sameBytes(a, b) } else { a == nil && b == nil } }
-            return identity == other.identity && observedSince == other.observedSince && portAvailability == other.portAvailability
+            return identity == other.identity && observedSince == other.observedSince && program == other.program && portAvailability == other.portAvailability
                 && sameBytes(executable, other.executable) && sameBytes(name, other.name) && same(runtime, other.runtime)
                 && same(workingDirectory, other.workingDirectory) && same(projectPath, other.projectPath)
                 && sameBytes(applicationID, other.applicationID) && sameBytes(applicationName, other.applicationName)
@@ -86,6 +87,8 @@ public struct ProcessSample: Codable, Sendable, Identifiable {
     public var endpoints: [Endpoint] { get { shared.details.endpoints } set { change { $0.endpoints = newValue } } }
     public var portAvailability: Availability { get { shared.details.portAvailability } set { change { $0.portAvailability = newValue } } }
     public var observedSince: Date { get { shared.details.observedSince } set { change { $0.observedSince = newValue } } }
+    /// Which program the process runs, whatever its file is called now: part of the UUID macOS keeps for it. Nil when unknown.
+    public var program: UInt64? { get { shared.details.program } set { change { $0.program = newValue } } }
     private mutating func change(_ edit: (inout Details) -> Void) { var details = shared.details; edit(&details); shared = Shared(details) }
     /// Shares the earlier sample's copy when nothing in it has changed.
     mutating func shareDetails(with earlier: ProcessSample) {
@@ -98,10 +101,10 @@ public struct ProcessSample: Codable, Sendable, Identifiable {
                 memoryMethod: MemoryMethod = .unavailable, workingDirectory: String? = nil,
                 projectPath: String? = nil, applicationID: String, applicationName: String,
                 groupingReason: String, endpoints: [Endpoint] = [], portAvailability: Availability = .unavailable,
-                observedSince: Date = Date()) {
+                observedSince: Date = Date(), program: UInt64? = nil) {
         shared = Shared(Details(identity: identity, executable: executable, name: name, runtime: runtime, workingDirectory: workingDirectory,
                                 projectPath: projectPath, applicationID: applicationID, applicationName: applicationName, groupingReason: groupingReason,
-                                endpoints: endpoints, portAvailability: portAvailability, observedSince: observedSince))
+                                endpoints: endpoints, portAvailability: portAvailability, observedSince: observedSince, program: program))
         self.parentPID = parentPID; self.cpuPercent = cpuPercent; self.memoryBytes = memoryBytes; self.memoryMethod = memoryMethod
     }
     /// One flat object, as before the details were shared.
@@ -209,6 +212,8 @@ public struct Snapshot: Codable, Sendable {
     public var unread: Set<ProcessIdentity>? = nil
     /// Every running process that could not be read this time, with its parent. Those macOS itself started are left out.
     public var unreadParents: [Int32: Int32]? = nil
+    /// Seconds on a clock that counts through sleep and that nobody can set, for what depends on time passed.
+    public var steadyTime: TimeInterval? = nil
     public init(timestamp: Date = Date(), system: SystemSnapshot = .init(), processes: [ProcessSample] = [],
                 enumeratedCount: Int = 0, inaccessibleCount: Int = 0, duration: Double = 0,
                 cadence: Double = 5, expectedCadence: Double? = nil, availability: Availability = .unavailable, notes: [String] = []) {

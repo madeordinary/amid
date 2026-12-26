@@ -36,6 +36,8 @@ int amid_metadata(int32_t pid,uint32_t uid,uint64_t seconds,uint64_t micros,Amid
 int amid_identity_matches(int32_t pid,uint32_t uid,uint64_t seconds,uint64_t micros);
 // As above, but also 1 for a process that has ended and that its parent has not yet collected.
 int amid_present(int32_t pid,uint32_t uid,uint64_t seconds,uint64_t micros);
+// 1 while the process's working directory is `folder`; "" stands for one that can't be read.
+int amid_in_folder(int32_t pid,const char *folder);
 int amid_ports(int32_t pid,AmidPort *ports,int capacity,int *status);
 void amid_system(AmidSystem *out);
 int amid_interfaces(AmidInterface *out,int capacity);

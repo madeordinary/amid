@@ -106,6 +106,11 @@ int amid_metadata(int32_t pid,uint32_t uid,uint64_t seconds,uint64_t micros,Amid
  if(proc_pidinfo(pid,PROC_PIDTBSDINFO,0,&check,sizeof(check))!=sizeof(check)||check.pbi_start_tvsec!=seconds||check.pbi_start_tvusec!=micros||check.pbi_uid!=uid) return 3;
  return 1;
 }
+int amid_in_folder(int32_t pid,const char *folder) {
+ struct proc_vnodepathinfo v;
+ int read=proc_pidinfo(pid,PROC_PIDVNODEPATHINFO,0,&v,sizeof(v))==sizeof(v);
+ return strcmp(read?v.pvi_cdir.vip_path:"",folder)==0;
+}
 int amid_ports(int32_t pid,AmidPort *ports,int capacity,int *status) {
  *status=1; errno=0; int size=proc_pidinfo(pid,PROC_PIDLISTFDS,0,NULL,0);
  if(size<=0 && errno!=0) { *status=errno==EPERM||errno==EACCES?2:3; return 0; }
