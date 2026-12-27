@@ -52,6 +52,7 @@ final class AppModel {
     func forgetWithoutHistory() {
         forgetAgents(); AppIcons.shared.forget(); selectedProcess = nil; stopTarget = nil; selectedGroupID = nil; historyEntity = "system"
         notificationEpoch += 1; notifier?.withdrawAll(); dismissedAlertIDs.removeAll(); alertEvents = []
+        invalidateHistoryPresentation()
     }
     @ObservationIgnored private var suspensionWork: Task<Void, Never>?
     func dismissLeftover(_ id: String) {
@@ -116,7 +117,7 @@ final class AppModel {
         return holder.title
     }
     func startKeepAwake(_ choice: KeepAwakeChoice) {
-        guard !settingsLocked, !quitting else { return }
+        guard !settingsLocked, !clearingHistory, !quitting else { return }
         keepAwake.start(choice, batteryFloor: settings.keepAwakeBatteryFloor, display: settings.keepAwakeDisplay)
     }
     /// Until the next time the clock reads the hour and minute of `time`.
@@ -127,7 +128,7 @@ final class AppModel {
     }
     func extendKeepAwake() { if let end = keepAwake.endsAt { startKeepAwake(until: end.addingTimeInterval(3600)) } }
     private func startKeepAwake(until end: Date) {
-        guard !settingsLocked, !quitting else { return }
+        guard !settingsLocked, !clearingHistory, !quitting else { return }
         keepAwake.start(until: end, batteryFloor: settings.keepAwakeBatteryFloor, display: settings.keepAwakeDisplay)
     }
     func setKeepAwakeDisplay(_ on: Bool) {
@@ -143,6 +144,7 @@ final class AppModel {
     var settings = HistorySettings() {
         didSet {
             settingsRevision += 1
+            if settings.retention != oldValue.retention { readingEpoch += 1 }
             // A running session follows them however they change.
             if settings.keepAwakeDisplay != oldValue.keepAwakeDisplay || settings.keepAwakeBatteryFloor != oldValue.keepAwakeBatteryFloor {
                 keepAwake.update(batteryFloor: settings.keepAwakeBatteryFloor, display: settings.keepAwakeDisplay)
@@ -239,12 +241,14 @@ final class AppModel {
     private var sessionInactive = false
     private var screenLocked = false
     private var generation = 0
-    /// Counts what `expireMemoryHistory` forgets: a reading under way still holds it, and is dropped. Nothing else is.
-    @ObservationIgnored private var forgets = 0
+    /// Changes when a reading under way must be dropped and nothing else: what it holds was just forgotten, or it began
+    /// under another choice of history.
+    @ObservationIgnored private var readingEpoch = 0
+    @ObservationIgnored private var clears = 0
     /// Changes on pause, lock, sleep, Clear and quit. A Stop review made before then is over, however soon that is undone.
     var observationID: Int { generation }
-    @ObservationIgnored private var reviewed: (id: UUID, observation: Int)?
-    func track(_ preview: StopPreview) { if let id = preview.operationID { reviewed = (id, generation) } }
+    /// A confirmed Stop is under way or its result is on screen, so the window it is in stays.
+    @ObservationIgnored var holdsStopResult = false
     private var settingsRevision = 0
     private var savingSettings = false
     // True while saved settings load; the draft holds only defaults until importSavedSettings().
@@ -503,9 +507,8 @@ final class AppModel {
         pipelineProfile?.end(expiryToken)
         // Quit may have begun during the expiry awaits; from here to the generation capture nothing suspends.
         guard settings.retention != nil, !quitting, !paused, !sleeping, !locked, !busy, !clearingHistory else { return }
-        let activeGeneration = generation, savedNothing = settings.retention == .off, remembered = forgets
-        // Measured before saving was turned on: neither saved, nor where an alert that is saved may begin.
-        func isTooEarly() -> Bool { savedNothing && settings.retention != .off }
+        let activeGeneration = generation, activeEpoch = readingEpoch
+        func isCurrent() -> Bool { activeGeneration == generation && activeEpoch == readingEpoch && !sleeping && !locked && !paused }
         busy = true
         defer { busy = false }
         let requestedCadence = cadence
@@ -537,7 +540,7 @@ final class AppModel {
             return (ResourceGroup.applications(acceptedSnapshot), ResourceGroup.projects(acceptedSnapshot), activity, tracker)
         }.value
         pipelineProfile?.end(groupingToken)
-        guard activeGeneration == generation, remembered == forgets, !sleeping, !locked, !paused else { return }
+        guard isCurrent() else { return }
         let publicationToken = pipelineProfile?.begin(.publication)
         if resuming { resuming = false }
         snapshot = collected
@@ -546,26 +549,25 @@ final class AppModel {
         overviewSourceCleared = false
         updateOverviewPresentation()
         pipelineProfile?.end(publicationToken)
-        guard !isTooEarly() else { return }
         let ingestToken = pipelineProfile?.begin(.historyIngest)
         if pipelineProfile?.isMeasuring == true {
             if let threadReport = await store?.profiledIngest(collected, applications: groups.0, projects: groups.1) { pipelineProfile?.recordIngestionThread(threadReport) }
         } else { await store?.ingest(collected, applications: groups.0, projects: groups.1) }
         pipelineProfile?.end(ingestToken)
-        let lead = await store?.clockLead() ?? 0
-        guard activeGeneration == generation, !sleeping, !locked, !paused, !isTooEarly() else { return }
+        let lead = await store?.clockLead(at: collected) ?? 0
+        guard isCurrent() else { return }
         let alertsToken = pipelineProfile?.begin(.alerts)
         let observedEpoch = notificationEpoch
         let events = await alerts.evaluate(collected, applications: groups.0, sessions: groups.2.sessions, lead: lead)
         pipelineProfile?.end(alertsToken)
-        guard activeGeneration == generation, !sleeping, !locked, !paused else { return }
+        guard isCurrent() else { return }
         let recordToken = pipelineProfile?.begin(.alertRecord)
         let recorded = await store?.recordAlerts(events) ?? events
         pipelineProfile?.end(recordToken)
         let syncToken = pipelineProfile?.begin(.storeSync)
         await syncStore()
         pipelineProfile?.end(syncToken)
-        guard activeGeneration == generation, !sleeping, !locked, !paused else { return }
+        guard isCurrent() else { return }
         benchmarkSession?.observe(available: collected.availability == .available && error == nil && storeError == nil,
                                   cadence: requestedCadence, processCount: collected.processes.count)
         refreshCount += 1
@@ -665,7 +667,8 @@ final class AppModel {
     /// Every saved alert, dismissed ones too: the engine must know them, or the same condition would open and notify again.
     private func restoreAlerts() async {
         guard let store else { return }
-        await store.amendAlerts(await alerts.restore(events: store.metadata().alerts, now: Date().addingTimeInterval(-store.clockLead())))
+        let now = await store.trustedNow()
+        await store.amendAlerts(await alerts.restore(events: store.metadata().alerts, now: now.date, steady: now.steady))
         await syncStore()
     }
     /// Nothing is watching the open alerts until sampling goes on, and the Alerts screen says so.
@@ -816,14 +819,16 @@ final class AppModel {
         if stale {
             // It keeps its time, so turning history Off later still knows how old everything is.
             snapshot = Snapshot(timestamp: snapshot.timestamp, availability: .stale)
-            applications = []; projects = []; agents = AgentActivity(); selectedProcess = nil
+            applications = []; projects = []; agents = AgentActivity()
+            if !holdsStopResult { selectedProcess = nil; stopTarget = nil }
         }
         // With history Off nothing outlives 15 minutes without a sample, however the last one ended.
-        if settings.retention == .off, now.timeIntervalSince(snapshot.timestamp) > 900, forgottenSample != snapshot.timestamp {
-            forgets += 1; forgottenSample = snapshot.timestamp; forgetWithoutHistory(); await alerts.reset()
+        let forgot = settings.retention == .off && now.timeIntervalSince(snapshot.timestamp) > 900 && forgottenSample != snapshot.timestamp
+        if forgot {
+            readingEpoch += 1; forgottenSample = snapshot.timestamp; forgetWithoutHistory(); await alerts.reset()
         }
         // The store may just have saved what it could not before, so its notice is refreshed.
-        guard expired || stale else { if storeError != nil { await syncStore() }; return }
+        guard expired || stale || forgot else { if storeError != nil { await syncStore() }; return }
         if expired {
             memoryHistoryRevision += 1
             // With history Off a notification goes when the alert it is about does.
@@ -893,7 +898,7 @@ final class AppModel {
         if !resettingPreferences, await store?.refusesClear() == true { clearRefused = true; return }
         benchmarkSession?.invalidate("History was cleared during the run.")
         generation += 1
-        clearingHistory = true; resuming = false
+        clearingHistory = true; clears += 1; resuming = false
         // Starting over hides its controls until the first question is answered.
         if resettingPreferences { keepAwake.stop() }
         notificationEpoch += 1
@@ -945,10 +950,10 @@ final class AppModel {
         guard activeGeneration == generation, !paused, !sleeping, !locked, !clearingHistory else {
             return .unavailable(process: process, reason: localized("Monitoring is suspended; review after resuming."))
         }
-        let preview = await actions.preview(process: snapshot.processes.first { $0.identity == process.identity } ?? process, snapshot: snapshot, projectBoundaries: settings.projectBoundaries,
+        var preview = await actions.preview(process: snapshot.processes.first { $0.identity == process.identity } ?? process, snapshot: snapshot, projectBoundaries: settings.projectBoundaries,
                                             leftByAgent: leftover(holding: process) != nil)
         guard activeGeneration == generation else { return .unavailable(process: process, reason: localized("Monitoring is suspended; review after resuming.")) }
-        track(preview)
+        preview.observation = activeGeneration
         return preview
     }
     func confirmStop(_ preview: StopPreview, confirmed: Bool, developmentConfirmed: Bool = false) async -> StopResult {
@@ -960,21 +965,22 @@ final class AppModel {
         stopsInFlight += 1
         defer { stopsInFlight -= 1; resumeHeldRelaunch() }
         let activeGeneration = generation
-        let isOver = reviewed.map { $0.id == preview.operationID && $0.observation != generation } ?? false
+        let activeClears = clears, isOver = preview.observation.map { $0 != generation } ?? false
         guard !isOver, !paused, !sleeping, !locked, !clearingHistory, !quitting else {
             let refused = StopPreview.unavailable(process: preview.process, reason: localized("Monitoring is suspended; review after resuming."))
             return ActionSafety.confirm(preview: refused, current: .empty, confirmed: confirmed)
         }
         let result = await operation()
-        // Only quit may have replaced the generation since this Stop began; then it still records what it did.
-        guard activeGeneration == generation || (quitting && activeGeneration == quitFromGeneration),
-              !paused, !sleeping, !locked, !clearingHistory else { return result }
-        if confirmed {
+        guard !paused, !clearingHistory, activeClears == clears else { return result }
+        // Quit waits for this. A lock or sleep meanwhile doesn't undo what was done either, unless nothing is saved.
+        let undisturbed = activeGeneration == (quitting ? quitFromGeneration : generation) && !sleeping && !locked
+        let saves = settings.retention != nil && settings.retention != .off && result.signalsSent > 0
+        if confirmed, undisturbed || (saves && !quitting) {
             // The previewed owner is checked against exclusions too: the target may have left every later snapshot.
             await store?.recordAction(ActionRecord(operation: "gracefulStop", result: result.message, targetID: result.targetID),
                                       applicationID: preview.process.applicationID, projectPath: preview.process.projectPath)
             // Its ports may be gone while it still runs, so nothing remembered about it is shown again.
-            if !quitting { await refreshNow() }
+            if undisturbed, !quitting { await refreshNow() }
         }
         return result
     }
@@ -1068,7 +1074,8 @@ final class AppModel {
             snapshot = .empty; snapshot.availability = sleeping ? .sleeping : .unavailable
             applications = []; projects = []; agents = AgentActivity()
             recentHistoryPoints = []; recentHistoryNames = ["system": "System"]
-            selectedProcess = nil; selectedGroupID = nil
+            if settings.retention == .off || !holdsStopResult { selectedProcess = nil }
+            selectedGroupID = nil
             historyEntity = "system"
         }
         // One after another, so a lock never clears what the unlock after it has just measured.

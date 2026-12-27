@@ -33,7 +33,8 @@ struct ClockWatch: Codable, Equatable, Sendable {
     mutating func lead(_ now: Reading) -> TimeInterval {
         let ahead = now.wall.timeIntervalSince(wall) - (now.steady - steady)
         let since = (ahead > 0 ? aheadSince : behindSince) ?? now.steady
-        guard now.boot == boot, now.steady >= steady, abs(ahead) > Self.tolerance, now.steady - since < Self.patience else { self = Self(now); return 0 }
+        // A sample can be older than the last look, and is judged by its own time all the same.
+        guard now.boot == boot, abs(ahead) > Self.tolerance, now.steady - since < Self.patience else { self = Self(now); return 0 }
         aheadSince = ahead > 0 ? since : nil; behindSince = ahead > 0 ? nil : since
         return max(0, ahead)
     }

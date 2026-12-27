@@ -29,6 +29,7 @@ public actor HistoryStore {
     private let clockReading: @Sendable () -> ClockWatch.Reading
     /// Kept in the manifest too, so quitting while the date is wrong changes nothing.
     private var clock: ClockWatch?
+    private var sampleLead: (date: Date, seconds: TimeInterval)?
     private var settings = HistorySettings() {
         didSet { if settings.excludedApplications != oldValue.excludedApplications || settings.excludedProjects != oldValue.excludedProjects { exclusions = Exclusions(settings) } }
     }
@@ -629,6 +630,7 @@ public actor HistoryStore {
     /// They are used only when nothing is excluded, because exclusions remove processes before grouping.
     public func ingest(_ snapshot: Snapshot, applications: [ResourceGroup]? = nil, projects: [ResourceGroup]? = nil) {
         guard settings.retention != nil else { return }
+        _ = clockLead(at: snapshot)
         if let last = recent.last?.timestamp, snapshot.timestamp <= last {
             guard snapshot.timestamp < last else { return }
             // The clock was set back. What it called the last 15 minutes is no longer that, and recording goes on from here.
@@ -857,11 +859,26 @@ public actor HistoryStore {
         }
         if changed, settings.retention != .off, settings.retention != nil { save() }
     }
-    /// `date` as it would be had the clock not been moved ahead.
-    private func trusted(_ date: Date) -> Date { date.addingTimeInterval(-clockLead()) }
-    /// Seconds the Mac's clock is ahead of the time that really passed; 0 while it can be trusted.
-    public func clockLead() -> TimeInterval {
+    /// `date` as it would be had the clock not been moved ahead. The last sample's is compared with the time it was taken at:
+    /// the clock may have been corrected since.
+    private func trusted(_ date: Date) -> Date {
+        date.addingTimeInterval(-(sampleLead.flatMap { $0.date == date ? $0.seconds : nil } ?? lead(clockReading())))
+    }
+    /// Seconds the Mac's clock was ahead of the time that really passed when this was sampled; 0 while it can be trusted.
+    public func clockLead(at snapshot: Snapshot) -> TimeInterval {
+        if let known = sampleLead, known.date == snapshot.timestamp { return known.seconds }
+        var reading = clockReading()
+        if let steady = snapshot.steadyTime { reading.wall = snapshot.timestamp; reading.steady = steady }
+        let seconds = lead(reading)
+        sampleLead = (snapshot.timestamp, seconds)
+        return seconds
+    }
+    /// Now as it would be had the clock not been moved ahead, and on the clock nobody can set.
+    public func trustedNow() -> (date: Date, steady: TimeInterval) {
         let reading = clockReading()
+        return (reading.wall.addingTimeInterval(-lead(reading)), reading.steady)
+    }
+    private func lead(_ reading: ClockWatch.Reading) -> TimeInterval {
         var watch = clock ?? ClockWatch(reading)
         let lead = watch.lead(reading)
         clock = watch

@@ -229,6 +229,16 @@ final class BoundaryTests: XCTestCase, @unchecked Sendable {
         clock.setAhead(0); await second.expireRecent(now: clock.now); await second.flush()
         let kept = await reload(); XCTAssertGreaterThanOrEqual(kept.aggregates.count, before); XCTAssertEqual(kept.alerts.count, 2)
     }
+    func testADateCorrectedWhileASampleIsTakenDeletesNothing() async {
+        for looksBetween in [false, true] {
+            let clock = Clock(), store = await seeded(clock); clock.setAhead(8 * 86_400); await store.expireRecent(now: clock.now); clock.pass(120)
+            var late = snapshot(clock.now, [process(1)]); late.steadyTime = clock.read().steady; clock.setAhead(0)
+            if looksBetween { clock.pass(1); await store.expireRecent(now: clock.now) }
+            await store.ingest(late); let lead = await store.clockLead(at: late); XCTAssertEqual(lead, 8 * 86_400, accuracy: 1); await store.recordAlerts([alert(startedAt: late.timestamp)]); await store.flush()
+            let kept = await reload(); XCTAssertGreaterThan(kept.aggregates.count, 1); XCTAssertEqual(kept.alerts.count, 2)
+            let now = await store.trustedNow(); XCTAssertEqual(now.date.timeIntervalSince(clock.now), 0, accuracy: 1)
+        }
+    }
     func testADateSetBackAndCorrectedKeepsNothingTooLong() async {
         let clock = Clock(), store = await seeded(clock); clock.setAhead(-2 * 86_400); await store.expireRecent(now: clock.now); clock.pass(600); clock.setAhead(0)
         let impact = await store.deletionImpact(of: .init(retention: .day), now: clock.now.addingTimeInterval(86_400)); XCTAssertNotNil(impact.olderThan)
@@ -267,6 +277,13 @@ final class BoundaryTests: XCTestCase, @unchecked Sendable {
         // Sent under a wrong date that has been corrected: it can't hold later ones back.
         let engine = AlertEngine(settings: .init(enabledRules: [.appCPU])), start = Date(); var old = alert(startedAt: start.addingTimeInterval(-60)); old.recoveredAt = start; old.lastNotificationAt = start.addingTimeInterval(8 * 86_400)
         await engine.restore(events: [old], now: start); let sent = await watch(engine, start, from: 0, minutes: 6, busy: true).filter(\.notificationEligible).count; XCTAssertEqual(sent, 1)
+        // Opened again ten minutes after a notice, but paused or locked before the first sample: that time counts too.
+        for (minutes, sends) in [(20.0, false), (50, true)] {
+            let engine = AlertEngine(settings: .init(enabledRules: [.appCPU])); old.lastNotificationAt = start.addingTimeInterval(-600); await engine.restore(events: [old], now: start, steady: 1000)
+            var failed = snapshot(start.addingTimeInterval(7200), []); failed.availability = .denied; _ = await engine.evaluate(failed) // A failed reading under a wrong date says nothing.
+            let opened = await watch(engine, start, from: minutes, minutes: 6, busy: true); XCTAssertEqual(Set(opened.map(\.id)).count, 1); XCTAssertEqual(opened.first?.notificationEligible, sends, "\(minutes)")
+            XCTAssertEqual(opened.first?.lastNotificationAt == old.lastNotificationAt, !sends, "A held back one says when the last was really sent")
+        }
     }
     func testADateThatStaysIsBelievedAndHistoryStillExpires() async {
         for restarted in [true, false] {

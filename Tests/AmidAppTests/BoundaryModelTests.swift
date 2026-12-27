@@ -197,7 +197,7 @@ final class BoundaryModelTests: XCTestCase {
         let holder = Holder(), model = AppModel(arguments: ["Amid"], keepAwake: KeepAwakeController(holder: holder, reading: { PowerReading(onBattery: false, batteryPercent: nil, heat: .nominal, hasBattery: false) }))
         model.settings = .init(retention: .week, paused: true); model.setKeepAwakeDisplay(true); model.startKeepAwake(.indefinitely)
         await model.clearHistory(); XCTAssertNotNil(model.keepAwake.session, "Clear History alone is about history")
-        await model.clearHistory(resettingPreferences: true); XCTAssertNil(model.keepAwake.session, "Its controls are hidden until the first question is answered"); XCTAssertEqual(holder.releases, 1)
+        let over = Task { await model.clearHistory(resettingPreferences: true) }; while !model.clearingHistory { await Task.yield() }; model.startKeepAwake(.oneHour); model.startKeepAwake(untilTimeOf: Date()); await over.value; XCTAssertNil(model.keepAwake.session, "Its controls are hidden until the first question is answered"); XCTAssertEqual(holder.releases, 1)
     }
     func testAReadingUnderWayDoesNotBringBackWhatWasJustForgotten() async {
         await seed(.init(retention: .off)); let (model, _) = await open(); await model.refresh()
@@ -210,7 +210,11 @@ final class BoundaryModelTests: XCTestCase {
         await seed(.init(retention: .off)); let (model, store) = await open(); await model.refresh()
         let reading = Task { await model.refresh() }; await untilReading(model)
         model.settings.retention = .week; await model.saveSettings(); await reading.value; await store.flush()
-        let rows = await store.state().aggregates; XCTAssertTrue(rows.isEmpty); let judged = await model.alerts.hasSampled; XCTAssertFalse(judged, "An alert that began then would never be saved")
+        var rows = await store.state().aggregates; XCTAssertTrue(rows.isEmpty); let judged = await model.alerts.hasSampled; XCTAssertFalse(judged, "An alert that began then would never be saved")
+        // Off and on again, all within one reading.
+        await model.refresh(); let again = Task { await model.refresh() }; await untilReading(model)
+        model.settings.retention = .off; await model.saveSettings(); model.settings.retention = .week; await model.saveSettings(); await again.value; await store.flush()
+        rows = await store.state().aggregates; XCTAssertTrue(rows.isEmpty)
     }
     func testWakingUpBehindTheLockScreenMeasuresNothing() async {
         await seed(.init(retention: .week)); let (model, _) = await open()

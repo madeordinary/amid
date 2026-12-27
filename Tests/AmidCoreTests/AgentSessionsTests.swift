@@ -105,6 +105,15 @@ final class AgentSessionsTests: XCTestCase, @unchecked Sendable {
         tracker = AgentTracker(); _ = tracker.observe(snapshot(0, [claude(100), codex, process(130, parent: 110, port: 3000)]))
         var missed = snapshot(5, [codex, process(130, parent: 110, port: 3000)]); missed.unread = [claude(100).identity]; _ = tracker.observe(missed)
         for second in [10.0, 700] { let activity = tracker.observe(snapshot(second, [claude(100), server])); XCTAssertEqual(activity.sessions.map { pids($0.processes) }, [[100, 130]], "\(second)"); XCTAssertTrue(activity.leftovers.isEmpty) }
+        // One of the two ends while the other can't be read for a long time. Once that has ended too, the server was left.
+        for (unread, first) in [(claude(100), [codex, process(130, parent: 110, port: 3000)]), (codex, [process(130, parent: 110, port: 3000)])] {
+            tracker = AgentTracker(); _ = tracker.observe(snapshot(0, [claude(100), codex, process(130, parent: 110, port: 3000)]))
+            for (second, processes) in [(5.0, first), (10, [server]), (700, [server]), (1400, [server])] { var missed = snapshot(second, processes); missed.unread = [unread.identity]; XCTAssertTrue(tracker.observe(missed).leftovers.isEmpty, "\(unread.name) \(second)") }
+            _ = tracker.observe(snapshot(1405, [server])); XCTAssertEqual(tracker.observe(snapshot(2100, [server])).leftovers.map { pids($0.processes) }, [[130]], unread.name)
+        }
+        // Detached from its own starter, the inner agent hands what it left to the outer one, which still runs.
+        tracker = AgentTracker(); _ = tracker.observe(snapshot(0, [claude(100), codex, process(130, parent: 110, port: 3000)])); _ = tracker.observe(snapshot(5, [claude(100), process(110, runtime: "Codex CLI"), process(130, parent: 110, port: 3000)]))
+        for second in [10.0, 700] { XCTAssertTrue(tracker.observe(snapshot(second, [claude(100), server])).leftovers.isEmpty, "\(second)") }
     }
     func testAnAgentThatBecameAnotherProgramStaysEnded() {
         var agent = claude(100); agent.program = 7; let work = process(101, parent: 100)

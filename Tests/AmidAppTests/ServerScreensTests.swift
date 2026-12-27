@@ -104,10 +104,30 @@ final class ServerScreensTests: XCTestCase {
     func testAReviewFromBeforeAnInterruptionStopsNothing() async {
         let interruptions: [(String, Bool, (AppModel) async -> Void)] = [("nothing", true, { _ in }), ("pause", false, { $0.togglePause(); $0.togglePause() }), ("lock", false, { await $0.setSuspension("screen", enabled: true); await $0.setSuspension("screen", enabled: false) })]
         for (name, stops, happen) in interruptions {
-            let model = mac(), process = model.snapshot.processes[1], preview = StopPreview(process: process, descendants: [], createdAt: base, disabledReason: "", canStop: true, operationID: UUID())
-            model.stopTarget = process; model.track(preview); await happen(model); var asked = false
+            let model = mac(), process = model.snapshot.processes[1]; var preview = StopPreview(process: process, descendants: [], createdAt: base, disabledReason: "", canStop: true, operationID: UUID()); preview.observation = model.observationID
+            model.stopTarget = process; await happen(model); var asked = false
             let result = await model.finishStop(preview, confirmed: true) { asked = true; return StopResult(targetID: process.id, validation: .unchanged, message: "", signalsSent: 1) }
-            XCTAssertEqual(asked, stops, name); XCTAssertEqual(result.signalsSent, stops ? 1 : 0, name); XCTAssertNotNil(model.stopTarget, "The window stays for the result of a Stop under way: " + name); model.settings.paused = true
+            XCTAssertEqual(asked, stops, name); XCTAssertEqual(result.signalsSent, stops ? 1 : 0, name); model.settings.paused = true
+        }
+    }
+    func testTheWindowOfAStopStaysThroughALockAndWhatWasDoneIsSaved() async {
+        for (retention, holds, stays, saved) in [(HistoryRetention.week, true, true, 1), (.week, false, false, 1), (.off, true, false, 0)] {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("amid-stop-lock-\(UUID())"); defer { try? FileManager.default.removeItem(at: directory) }
+            let store = HistoryStore(directory: directory, keyProvider: EphemeralHistoryKeyProvider()); await store.updateSettings(.init(retention: retention)); let model = AppModel(store: store); model.settings = .init(retention: retention)
+            let process = mac().snapshot.processes[1]; model.selectedProcess = process; model.holdsStopResult = holds
+            _ = await model.finishStop(.unavailable(process: process, reason: ""), confirmed: true) { await model.setSuspension("screen", enabled: true); return StopResult(targetID: process.id, validation: .stale, message: "Sent", signalsSent: 1) }
+            XCTAssertEqual(model.selectedProcess != nil, stays, "\(retention) \(holds)"); let actions = await store.state().actions; XCTAssertEqual(actions.count, saved, "\(retention)")
+            // A Clear in the same ten seconds leaves nothing of it.
+            guard retention == .week else { continue }
+            let other = AppModel(store: store); other.settings = .init(retention: .week)
+            _ = await other.finishStop(.unavailable(process: process, reason: ""), confirmed: true) { await other.clearHistory(); return StopResult(targetID: process.id, validation: .stale, message: "Sent", signalsSent: 1) }
+            let cleared = await store.state().actions; XCTAssertTrue(cleared.isEmpty)
+        }
+    }
+    func testAnOldReviewClosesButNotTheResultOfAStop() async {
+        for holds in [false, true] {
+            let model = mac(); model.stopTarget = model.snapshot.processes[1]; model.selectedProcess = model.stopTarget; model.holdsStopResult = holds
+            await model.expireMemoryHistory(now: model.snapshot.timestamp.addingTimeInterval(901)); XCTAssertEqual(model.stopTarget != nil, holds); XCTAssertEqual(model.selectedProcess != nil, holds)
         }
     }
     func testOpeningWhatWasLeftShowsItsTab() {

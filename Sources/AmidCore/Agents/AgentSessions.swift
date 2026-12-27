@@ -145,14 +145,15 @@ public struct AgentTracker: Sendable {
             }
             return living[start]
         }
+        func isRunning(_ identity: ProcessIdentity) -> Bool { index[identity.pid].map { processes[$0].identity == identity } ?? false || snapshot.unread?.contains(identity) == true }
         var nextOwners: [ProcessIdentity: ProcessIdentity] = [:], nextOrigins: [ProcessIdentity: Origin] = [:], nextStarters: [ProcessIdentity: [ProcessIdentity]] = [:]
         for position in processes.indices {
             let identity = processes[position].identity
             if let root = agent(position) {
                 let session = processes[root]
                 nextOwners[identity] = session.identity
-                // An outer agent that ended, or can't be read right now, is above these no longer but did start them.
-                nextStarters[identity] = above[position] + (starters[session.identity] ?? []).filter { !above[position].contains($0) }
+                // An outer agent that still runs but is above these no longer, or can't be read right now, did start them.
+                nextStarters[identity] = above[position] + (starters[session.identity] ?? []).filter { !above[position].contains($0) && isRunning($0) }
                 if nextOrigins[session.identity] == nil, let tool = tool(root) {
                     nextOrigins[session.identity] = Origin(tool: tool, projectPath: session.projectPath, program: session.program ?? origins[session.identity]?.program, lastSeen: now, seenAt: clock)
                 }
@@ -182,6 +183,8 @@ public struct AgentTracker: Sendable {
                 else if origin.ended.map({ $0.by > now }) ?? true { origin.ended = (now, origin.ended?.at ?? clock) }
                 nextOrigins[owner] = origin
             }
+            // Nor is anything left behind while another agent that started it runs, readable or not.
+            if starters[source]?.contains(where: { $0 != owner && snapshot.unread?.contains($0) == true }) == true { nextOrigins[owner]?.ended = nil }
             nextOwners[identity] = owner; nextStarters[identity] = starters[source]
         }
         for position in processes.indices where living[position] == nil {

@@ -13,6 +13,8 @@ public struct StopPreview: Sendable {
     public var exposedToNetwork: Bool = false
     /// Executable basenames of observed ancestors, outermost first.
     public var ancestors: [String] = []
+    /// Which stretch of monitoring it was made in, when it has to be confirmed in the same one.
+    public var observation: Int? = nil
     public var identities: [ProcessIdentity] { [process.identity] + descendants }
     public var endpoints: [Endpoint] { process.endpoints }
     public static func unavailable(process: ProcessSample, reason: String) -> StopPreview {

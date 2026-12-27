@@ -39,6 +39,7 @@ struct StopReviewSheet: View {
         }.padding(26).frame(width: 580).interactiveDismissDisabled(busy)
             // Paused or locked, there is nothing left to confirm. A Stop that was confirmed still says what came of it.
             .onChange(of: model.observationID) { if !busy, result == nil { dismiss() } }
+            .onDisappear { model.holdsStopResult = false }
             .task {
                 guard preview == nil else { return }
                 let reviewed = await model.previewStop(process)
@@ -52,7 +53,7 @@ struct StopReviewSheet: View {
     private func withdraw(_ preview: StopPreview) { Task { _ = await model.confirmStop(preview, confirmed: false) } }
     private func stop(_ preview: StopPreview) {
         guard !busy, !closed else { return }
-        busy = true
+        busy = true; model.holdsStopResult = true
         let declaration = declared
         Task { result = await model.confirmStop(preview, confirmed: true, developmentConfirmed: declaration); busy = false }
     }
