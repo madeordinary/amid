@@ -4,6 +4,32 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
   <channel>
     <title>Amid</title>
     <item>
+      <title>Amid 0.1.0 (build 9)</title>
+      <pubDate>Sun, 27 Dec 2026 16:36:53 +0000</pubDate>
+      <sparkle:version>9</sparkle:version>
+      <sparkle:shortVersionString>0.1.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <sparkle:channel>preview</sparkle:channel>
+      <description sparkle:format="markdown">## What's new
+
+- **Left running** shows what ended agents left behind. Stop Node.js and Python servers there, or copy a list for your agent to clean up the rest.
+- **Projects and Ports** show agents, servers and who started them in one place.
+- **Keep awake** has more lengths, **Indefinitely**, and an option to keep the display on.
+
+## Fixed
+
+- **Running agents** no longer disappear when Claude Code updates itself.
+- **Saved history** is kept when the Mac's date is wrong for a while.
+- **Excluded projects** are noticed at once when a process moves into them.
+
+## Updating from build 5 or earlier
+
+If you excluded a tool that keeps one folder per version, such as Claude Code or Node, this update also deletes saved project totals and "Other quiet processes".
+
+Development preview. Needs an Apple silicon Mac with macOS 15 or later.</description>
+      <enclosure url="https://github.com/madeordinary/amid/releases/download/v0.1.0-build9/Amid.dmg" length="3152884" type="application/octet-stream" sparkle:edSignature="NlUO2G/pR3ZRMHT2/VwM/apHKStpPkGlVVrOHh/gkjbUXlAyR21DRXmFESU5x3tjfZHjTQ98SGSNMXARbcRxDg=="></enclosure>
+    </item>
+    <item>
       <title>Amid 0.1.0 (build 8)</title>
       <pubDate>Sat, 26 Dec 2026 15:50:28 +0000</pubDate>
       <sparkle:version>8</sparkle:version>
@@ -72,6 +98,6 @@ Development preview. Needs an Apple silicon Mac with macOS 15 or later.</descrip
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: aen0yfMxW+61Z/koAf3ab8eWoRS1w45ZaRaotNVNd+DghzNY56Uw7Rv/+y8AJs9eaAgR078STPLtH966yteiDg==
-length: 6272
+edSignature: irGNWrdbjfduwggyDeWq11+UiAycRLV/9laqHRRnGzvVgYF7DC3kJlq+ADb6+OON3ZX6nuoWcYwVJPoSXPvEDA==
+length: 7798
 -->

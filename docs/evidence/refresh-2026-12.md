@@ -243,3 +243,29 @@ One 30-minute hidden run of the ad-hoc signed `9661d34` beside build 7's code (`
 - **No heavier than build 7.** The two differ by less than 1%.
 - **Runs that do not count.** An earlier 30-minute run of `db57c6c` ended after about 6.5 minutes when both test copies were asked to quit. Up to then build 8 had used 0.643% and build 7 0.538%, with about 900 processes. A 180 s run of `9661d34` on a heavily loaded host measured 0.438% beside 0.434%, with collection gaps over 15 s.
 - **Not the reference Mac.** The release gate names an M1 Air with 8 GB and about 1,000 processes, which was not available.
+
+## Left running, ports and keep awake (0.1.0 build 9)
+
+Source `7c0e21b` shows what ended agents left running, lets a person stop a Node.js or Python server that an ended agent left, copies a cleanup list for an agent, groups projects and ports by who started them, and gives keep awake more lengths, no end time and a choice for the display. It fixes agents that disappeared when Claude Code updated itself, and history deleted under a wrong date. The published image comes from `b22c359`, which adds only the version number.
+
+- **Tests.** The full suite at `b22c359`: 590 run, 27 opt-in skips, 0 failures. The full-disk, Keychain and nine live Stop fixtures were run separately at `7c0e21b` and passed.
+- **Review.** Gemini Neon reviewed the changes since build 8 three times and asked for changes each time. The third review raised 13 points about the second round's fixes. The most important: a date corrected while a sample was being taken could still delete saved history, a confirmation could outlive a pause when two reviews were open, a Stop interrupted by a lock was not recorded, and a server could be offered for Stop while an unreadable agent that started it was still running. `7c0e21b` changes 12 of them and most of the last; Neon has not seen those changes.
+- **Left as it is.** When the Mac's clock is set back and Amid is opened again within the hour, one notification can come early or late.
+- **Broken on purpose.** Undoing 13, 11 and 12 pieces of the three rounds' fixes in a separate copy made at least one test fail each time. Four small fixes of the first round have no test of their own.
+- **Real app.** In the packaged `7c0e21b`, pausing closed an open Stop review and nothing was stopped. A confirmed Stop of Amid's own test server sent one signal, the server exited, and the result stayed on screen through a pause. Before the reviews, in an earlier package of this branch, a stand-in agent's server was listed as left running ten minutes after the agent ended.
+- **Signing.** The same release scripts as build 8, from a clean export. Apple accepted the app and then `Amid.dmg`; both are stapled. The image and its mounted app passed Gatekeeper (`source=Notarized Developer ID`) and the pre-distribution check, and the mounted app matched the release app file for file (157 entries). The signed app opened and quit in a verification launch.
+- **Hash.** `Amid.dmg` SHA-256 `013e9863678e105721bea63f04d114fdc55146f27652cbfc1ce3e5a80ac9e0be`.
+- **Published.** The draft's assets were downloaded again and checked against the signed feed, then published on 2026-12-27 as the latest release, `v0.1.0-build9`, tagged at `b22c359`. The release link and `releases/latest/download/Amid.dmg` returned the same bytes without GitHub credentials.
+- **Not checked.** Updating an installed build through the published feed to build 9; MacBook lid, battery and heat; a full overnight session; macOS 15; an 8 GB Mac; a clean Mac; VoiceOver.
+
+### CPU target met by build 9
+
+One 30-minute hidden run of the ad-hoc signed `7c0e21b` beside build 8's code on the 16 GB M1 Mac mini, macOS 27.3.1, with the same seeded 7-day history. Both saw the same load (1.46 at the start, 1.19 at the end), clock speed (1.15 GHz) and processes (579 at the end). Both completed with no unavailable samples and a longest gap of 5.54 s.
+
+| Build | Samples | CPU (% of one core) | CPU per sample | Instructions per second | Peak RSS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 9 | 345 | 0.413 | 21.5 ms | 6.98 million | 95.6 MiB |
+| 8 | 346 | 0.413 | 21.5 ms | 6.88 million | 95.3 MiB |
+
+- **Before the last fixes.** A 30-minute run of `0705a59`, just before the third review, measured 0.352% beside 0.340% for build 8, with 98.3 MiB for both and about 600 processes.
+- **Not the reference Mac.** The release gate names an M1 Air with 8 GB and about 1,000 processes, which was not available.
